@@ -15,6 +15,7 @@ LOCAL NESTED bdn = StoreTask.TaskBatch();
 LOCAL NESTED b0 = StoreTask.TaskBatch();
 LOCAL NESTED bz = StoreTask.TaskBatch();
 LOCAL NESTED bz2 = StoreTask.TaskBatch();
+LOCAL NESTED bt = StoreTask.TaskBatch();
 LOCAL NESTED tt = StoreTask.TaskType();
 LOCAL NESTED created = StoreTask.Task();
 
@@ -78,6 +79,11 @@ NEW b = StoreTask.TaskBatch {
 NEW b = StoreTask.TaskBatch {
     bz() <- b; StoreTask.dimension(b) <- dm(); StoreTask.value(b) <- 'ZZZНетТакогоГорода';
 }
+NEW b = StoreTask.TaskBatch {
+    bt() <- b; StoreTask.name(b) <- 'ZZZ Пересчёт'; StoreTask.type(b) <- StoreTask.taskType('recount');
+}
+StoreTask.name(StoreTask.TaskBatch b) <- 'ZZZ Пачка' WHERE b = ba() OR b = bdn() OR b = b0() OR b = bz();
+StoreTask.type(StoreTask.TaskBatch b) <- tt() WHERE b = ba() OR b = bdn() OR b = b0() OR b = bz();
 
 n() <- n() + 1;
 IF NOT StoreTask.countInBatch(ba()) = 3 THEN fails() <- CONCAT '\n', fails(), 'A1. активные: ожидалось 3 места (из 4 мест один закрыт), получено ' + STRING(StoreTask.countInBatch(ba()));
@@ -115,6 +121,8 @@ IF NOT StoreTask.countInBatch(bm()) = 1 THEN fails() <- CONCAT '\n', fails(), 'F
 
 n() <- n() + 1;
 IF NOT StoreTask.batchDenied(b0()) = r'Критерий пачки не задан' THEN fails() <- CONCAT '\n', fails(), 'G0. без критерия: отказ «Критерий пачки не задан», получено ' + (OVERRIDE STRING(StoreTask.batchDenied(b0())), 'NULL');
+n() <- n() + 1;
+IF NOT StoreTask.batchDenied(bt()) = StoreTask.templateMissing(StoreTask.taskType('recount')) THEN fails() <- CONCAT '\n', fails(), 'G1. без критерия и без бланка у бланкового типа: отказ про бланк, получено ' + (OVERRIDE STRING(StoreTask.batchDenied(bt())), 'NULL');
 
 StoreTask.batchLimit() <- 1;
 
@@ -183,6 +191,7 @@ IF NOT StoreTask.batchDenied(bd()) = r'Задачи по этой пачке у�
 
 NEW b = StoreTask.TaskBatch {
     bz2() <- b; StoreTask.activeOnly(b) <- TRUE;
+    StoreTask.name(b) <- 'ZZZ Пачка'; StoreTask.type(b) <- tt();
 }
 StoreTask.hostClosed(s1()) <- TRUE;
 StoreTask.hostClosed(s3()) <- TRUE;

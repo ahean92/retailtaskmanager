@@ -4,17 +4,17 @@ REQUIRE TaskBatch, StoreTaskRights;
 
 NAMESPACE StoreTask;
 
-batchTypeOption (TaskType tt, TaskBatch b) = TRUE IF id(tt)
-    AND ((template(b) AND usesTemplate(tt)) OR (NOT template(b) AND NOT usesTemplate(tt)));
-
 nameBatchType 'Тип задачи' (TaskBatch b) = name(type(b));
 nameBatchTemplate 'Бланк' (TaskBatch b) = name(template(b));
 nameBatchDimension 'Разрез' (TaskBatch b) = dimensionCaption(dimension(b));
 nameBatchPriority 'Приоритет' (TaskBatch b) = name(priority(b));
 
 changeBatchType (TaskBatch b) {
-    INPUT tt = type(b) CHANGE LIST name(tt) WHERE batchTypeOption(tt, b);
+    INPUT tt = type(b) CHANGE LIST name(tt) WHERE id(tt) DO
+        IF NOT usesTemplate(tt) THEN template(b) <- NULL;
 }
+
+templateHint 'Внимание' (TaskBatch b) = templateMissing(type(b)) IF NOT template(b) CHARWIDTH 50;
 
 changeBatchTemplate (TaskBatch b) {
     INPUT tp = template(b) LIST name(tp) WHERE published(tp) DO template(b) <- tp;
@@ -30,21 +30,23 @@ changeBatchValue (TaskBatch b) {
 
 FORM taskBatch 'Пачка задач'
     OBJECTS b = TaskBatch PANEL
-    PROPERTIES(b) name,
+    PROPERTIES(b) READONLYIF countBatchTask(b) name,
                  nameBatchType ON CHANGE changeBatchType(b),
-                 nameBatchTemplate ON CHANGE changeBatchTemplate(b),
+                 nameBatchTemplate ON CHANGE changeBatchTemplate(b) SHOWIF usesTemplate(type(b))
+                     BACKGROUND RGB(255, 200, 200) IF NOT template(b),
                  deadline, nameBatchPriority, requirePhoto, description
-    PROPERTIES(b) nameBatchDimension ON CHANGE changeBatchDimension(b),
+    PROPERTIES(b) READONLY templateHint SHOWIF templateHint(b)
+    PROPERTIES(b) READONLYIF countBatchTask(b) nameBatchDimension ON CHANGE changeBatchDimension(b),
                  value ON CHANGE changeBatchValue(b) SHOWIF dimension(b),
                  activeOnly
     PROPERTIES(b) READONLY batchCriterion, countInBatch, countToCreate, countNoPerformer
-    PROPERTIES(b) READONLY batchDenied SHOWIF batchDenied(b)
+    PROPERTIES(b) READONLY batchDenied SHOWIF batchDenied(b) AND NOT batchDenied(b) = templateHint(b)
     PROPERTIES(b) READONLY countBatchTask SHOWIF countBatchTask(b)
 
     OBJECTS o = CheckObject
     PROPERTIES(o) READONLY name, address, nameBatchPerformer
     PROPERTIES READONLY noPerformer(b, o)
-    PROPERTIES excluded(b, o)
+    PROPERTIES excluded(b, o) READONLYIF countBatchTask(b)
     FILTERS inBatch(b, o)
     ORDERS name(o)
 
@@ -63,6 +65,9 @@ DESIGN taskBatch {
             MOVE PROPERTY(deadline(b));
             MOVE PROPERTY(nameBatchPriority(b));
             MOVE PROPERTY(requirePhoto(b));
+        }
+        MOVE PROPERTY(templateHint(b)) {
+            alignment = STRETCH;
         }
         MOVE PROPERTY(description(b)) {
             charHeight = 3;

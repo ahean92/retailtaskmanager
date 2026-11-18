@@ -46,7 +46,7 @@ nameBatchPerformer 'Ответственный' (CheckObject o) = name(batchPerf
 
 noPerformer 'Нет ответственного' (TaskBatch b, CheckObject o) =
     TRUE IF inBatch(b, o) AND NOT batchPerformer(o) CHARWIDTH 16;
-countNoPerformer 'Без ответственного' (TaskBatch b) = GROUP SUM 1 IF noPerformer(b, CheckObject o);
+countNoPerformer 'Без ответственного' (TaskBatch b) = GROUP SUM 1 IF noPerformer(b, CheckObject o) AND NOT excluded(b, o);
 
 batchLimit 'Задач в одной пачке, не больше' = DATA INTEGER ();
 batchLimitOrDefault () = OVERRIDE (batchLimit() IF batchLimit() > 0), 50;
@@ -74,6 +74,11 @@ batchCriterion 'Критерий пачки' (TaskBatch b) = batchCriterion(dime
 
 batchDenied 'Почему нельзя' (TaskBatch b) = CASE
     WHEN NOT canCreateBatch() THEN 'Нет права на массовое создание задач'
+    WHEN NOT name(b) THEN 'Не указано название задачи'
+    WHEN NOT type(b) THEN 'Не указан тип задачи'
+    WHEN template(b) AND NOT usesTemplate(type(b)) THEN
+        ISTRING[250](CONCAT ' ', 'Тип', '«' + name(type(b)) + '»', 'не заполняется по бланку — уберите бланк или смените тип')
+    WHEN NOT template(b) AND usesTemplate(type(b)) THEN templateMissing(type(b))
     WHEN NOT batchGiven(b) THEN 'Критерий пачки не задан'
     WHEN countBatchTask(b) THEN 'Задачи по этой пачке уже созданы'
     WHEN NOT countInBatch(b) THEN
@@ -82,15 +87,13 @@ batchDenied 'Почему нельзя' (TaskBatch b) = CASE
     WHEN countToCreate(b) > batchLimitOrDefault() THEN
         ISTRING[250](CONCAT ' ', 'В пачке',
             ISTRING[250]('по критерию «' + batchCriterion(b) + '»') IF batchCriterion(b),
-            '—', countToCreate(b), 'задач, потолок —', batchLimitOrDefault())
-    WHEN NOT name(b) THEN 'Не указано название задачи'
-    WHEN NOT type(b) THEN 'Не указан тип задачи'
-    WHEN template(b) AND NOT usesTemplate(type(b)) THEN
-        ISTRING[250](CONCAT ' ', 'Тип', '«' + name(type(b)) + '»', 'не заполняется по бланку — уберите бланк или смените тип')
-    WHEN NOT template(b) AND usesTemplate(type(b)) THEN templateMissing(type(b));
+            '—', countToCreate(b), 'задач, потолок —', batchLimitOrDefault());
 
 createBatch 'Создать' (TaskBatch b) {
-    IF batchDenied(b) THEN RETURN;
+    IF batchDenied(b) THEN {
+        MESSAGE batchDenied(b);
+        RETURN;
+    }
     FOR inBatch(b, CheckObject o) AND NOT excluded(b, o) ORDER name(o), o DO {
         doCreateTask(type(b), o, name(b), template(b), batchPerformer(o),
                      NULL, deadline(b), priority(b), description(b), requirePhoto(b), NULL, NULL);
@@ -100,6 +103,13 @@ createBatch 'Создать' (TaskBatch b) {
     IF createRefusal() THEN {
         MESSAGE createRefusal() NOWAIT;
         FOR batch(Task t) = b DO DELETE t;
-    } ELSE
+    } ELSE {
         APPLY;
+        IF NOT canceled() THEN
+            MESSAGE CONCAT '\n',
+                'Создано задач: ' + countBatchTask(b),
+                'Выброшено из пачки: ' + (countInBatch(b) (-) countToCreate(b)),
+                'Без ответственного: ' + (GROUP SUM 1 IF batch(Task t) = b AND NOT assignedTo(t))
+                    + ' — задачи созданы без исполнителя';
+    }
 }
