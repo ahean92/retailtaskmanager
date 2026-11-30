@@ -334,6 +334,12 @@ class ChatConversationController extends ConversationController {
   @override
   void queueChanged() => onQueueChanged?.call();
 
+  /// Забрать список чатов с сервера в кэш (ChatListController.refresh). Диалог по
+  /// [userId] сервер заводит первым сообщением, а id его телефон узнаёт только из
+  /// списка: без этого отправленное исчезает из очереди и не находит своего чата.
+  /// Подключает экран, у которого есть список.
+  Future<void> Function()? refreshChats;
+
   /// Ключ этой переписки в очередях: id серверного чата, пока его нет — «u<peer>».
   String get outboxKey => chatOutboxKey(chatId, userId ?? 0);
 
@@ -615,9 +621,16 @@ class ChatConversationController extends ConversationController {
   @override
   Future<void> post(Map<String, dynamic> body) => api.addChatMessage(body);
 
-  /// Ушло — у сообщений теперь серверные id; диалог без связи мог стать серверным.
+  /// Ушло — у сообщений теперь серверные id; диалог по userId стал серверным —
+  /// переписка переходит на его ключ, как только список принёс его id.
   @override
-  Future<void> refreshAfterSend() => _fetchPage(limit: 50);
+  Future<void> refreshAfterSend() async {
+    if (chatId == null) {
+      await refreshChats?.call();
+      await _resolveAddress();
+    }
+    await _fetchPage(limit: 50);
+  }
 
   /// Слать нечего — ни индикатора, ни перерисовки: опрос заходит сюда каждые 10
   /// секунд.

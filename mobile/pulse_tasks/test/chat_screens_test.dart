@@ -37,6 +37,9 @@ class _Server {
   /// Параметры принятых запросов apiChatMessages — по порядку.
   final pageQueries = <Map<String, String>>[];
 
+  /// Что сервер делает с принятым POST (действие, тело) — например, заводит диалог.
+  void Function(String action, Map<String, dynamic> body)? onPost;
+
   late final Session session;
   late final ApiClient api;
 
@@ -50,7 +53,11 @@ class _Server {
     );
     api = ApiClient(settings, session, client: MockClient((request) async {
       final action = actionOf(request);
-      if (request.method == 'POST') return http.Response('', 200);
+      if (request.method == 'POST') {
+        onPost?.call(
+            action, (jsonDecode(request.body) as Map).cast<String, dynamic>());
+        return http.Response('', 200);
+      }
       switch (action) {
         case 'apiChats':
           return okJson(jsonEncode(chats));
@@ -223,6 +230,85 @@ void main() {
       expect(find.byType(TextField), findsOneWidget);
       expect(find.byIcon(Icons.done_all), findsOneWidget,
           reason: 'прочитанное — ✓✓ цветом');
+      app.dispose();
+    });
+  });
+
+  testWidgets('новый диалог: первое сообщение после отправки остаётся на экране, '
+      'диалог — в списке, без синхронизации', (tester) async {
+    await tester.runAsync(() async {
+      // диалога нет: сервер заводит его первым сообщением, адресованным userId
+      server.onPost = (action, body) {
+        if (action != 'apiAddChatMessage' || body['userId'] != 42) return;
+        final mine = {
+          'id': 30,
+          'clientId': body['clientId'],
+          'authorId': 7,
+          'author': 'Кузнецов К.К.',
+          'mine': true,
+          'dateTime': '2026-11-02 10:00:00',
+          'text': body['text'],
+          'status': 'sent',
+        };
+        server.chats = [
+          {
+            'id': 9,
+            'kind': 'dialog',
+            'name': 'Иванов И.И.',
+            'peerId': 42,
+            'members': 2,
+            'today': '2026-11-02',
+            'last': [mine],
+          },
+        ];
+        server.messages[9] = [mine];
+      };
+      final app = await _app(settings, server);
+      await app.chat.refresh();
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: const MaterialApp(home: ChatScreen(userId: 42)),
+      ));
+      await tester.pump();
+      const empty = 'Сообщений пока нет — напишите первым';
+      await _waitFor(tester, find.text(empty));
+      expect(find.text(empty), findsOneWidget);
+
+      // страница с серверной копией придержана: сообщение уже снято из очереди, а
+      // лента не должна мигнуть пустой, пока копия в пути
+      server.hold = Completer<void>();
+      await tester.enterText(find.byType(TextField), 'привет');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Отправить'));
+      await tester.pump();
+      for (var i = 0; i < 100 && server.pageQueries.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
+      }
+      await _settle(tester);
+      expect(server.pageQueries, isNotEmpty, reason: 'страница запрошена');
+      expect(find.text('привет'), findsOneWidget,
+          reason: 'пока копия в пути — на экране свой пузырь');
+      expect(find.text(empty), findsNothing);
+      expect(find.byIcon(Icons.schedule), findsOneWidget,
+          reason: 'не на сервере — часики');
+      expect(find.textContaining('не отправлено'), findsNothing,
+          reason: 'без подписи словами');
+
+      server.hold!.complete();
+      server.hold = null;
+      await _waitFor(tester, find.byIcon(Icons.done));
+      await _settle(tester);
+
+      expect(find.text('привет'), findsOneWidget,
+          reason: 'ушедшее сообщение не пропадает с экрана');
+      expect(find.text(empty), findsNothing);
+      expect(find.byIcon(Icons.done), findsOneWidget,
+          reason: 'серверное сообщение — с галкой «отправлено»');
+      expect(find.byIcon(Icons.schedule), findsNothing,
+          reason: 'часики сменились галкой');
+      expect(app.chat.chats.map((c) => c.id), [9],
+          reason: 'диалог сразу в списке чатов');
       app.dispose();
     });
   });

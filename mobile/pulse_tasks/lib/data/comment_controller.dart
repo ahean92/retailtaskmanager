@@ -89,6 +89,32 @@ class TaskCommentsController extends ConversationController {
     return x.compareTo(y);
   }
 
+  /// Лента отстала от сервера: на баннере «Офлайн» или своё сообщение ещё не ушло.
+  /// Отвергнутое сервером не в счёт — его повтор ничего не изменит.
+  bool get behind =>
+      !online || items.any((c) => c.pending && c.sendError == null);
+
+  bool _catchingUp = false;
+
+  /// Догнать то, что сделали без этой ленты: её очередь мог увезти фоновый дренаж
+  /// (связь вернулась, автоповтор) — другой контроллер над той же очередью. Своё,
+  /// если осталось, — первым (за общим замком, дважды не уедет), затем лента с
+  /// сервера. Тихо: неудача — только вердикт о сети на баннере.
+  Future<void> catchUp() async {
+    if (_catchingUp || loading || syncing || disposed) return;
+    _catchingUp = true;
+    try {
+      final failure = await drain.attempt(() async {
+        await syncAll();
+        await _refresh();
+      });
+      if (failure == null) error = null;
+    } finally {
+      _catchingUp = false;
+    }
+    notifyListeners();
+  }
+
   Future<void> _refresh() async {
     final fetched = await api.fetchTaskComments(taskId);
     final orphans = await db.comments.replaceComments(taskId, fetched);

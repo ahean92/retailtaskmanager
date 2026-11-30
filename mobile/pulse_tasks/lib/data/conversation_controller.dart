@@ -84,7 +84,7 @@ abstract class ConversationController extends ChangeNotifier
   Future<void> sendReadMarks();
 
   /// Сообщение ушло — перечитать с сервера то, что от этого поменялось (серверные
-  /// время и id).
+  /// время и id). Зовётся в том же проходе, что отправка, до перерисовки ленты.
   @protected
   Future<void> refreshAfterSend();
 
@@ -130,17 +130,7 @@ abstract class ConversationController extends ChangeNotifier
     // QuietAfterDispose
     notifyListeners();
     queueChanged();
-    unawaited(_sendAndRefresh());
-  }
-
-  Future<void> _sendAndRefresh() async {
-    final sent = await syncAll();
-    if (!sent || disposed) return;
-    try {
-      await refreshAfterSend();
-      drain.online = true;
-    } catch (_) {}
-    notifyListeners();
+    unawaited(syncAll());
   }
 
   /// Убрать из очереди сообщение, которое сервер отверг: ретраить его бесполезно, а
@@ -185,6 +175,15 @@ abstract class ConversationController extends ChangeNotifier
         sendErrors[e['clientId'] as String] = '$ex';
       });
       await sendReadMarks();
+      // серверная копия — в ленту до перерисовки: строка уже снята из очереди, и
+      // без копии лента показала бы ушедшее пропавшим, пока ответ в пути
+      if (sent && !disposed) {
+        try {
+          await refreshAfterSend();
+        } catch (_) {
+          // связь оборвалась после отправки — копию привезёт следующий проход
+        }
+      }
     } finally {
       syncing = false;
       if (!disposed) {

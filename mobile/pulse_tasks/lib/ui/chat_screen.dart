@@ -19,13 +19,13 @@ import 'widgets/task_photo.dart';
 
 /// Переписка одного чата (#37369): пузыри как в ленте задачи — свои справа, чужие
 /// слева, в группе — с именем автора; между днями разделители. ✓ — отправлено,
-/// ✓✓ — доставлено, ✓✓ цветом — прочитано. Долгое нажатие — меню сообщения:
-/// «Ответить» и «Создать задачу» (#37441, дизайн-док этап 2: сообщение превращается
+/// ✓✓ — доставлено, ✓✓ цветом — прочитано; пока не на сервере — часики. Долгое
+/// нажатие — меню сообщения: «Ответить» и «Создать задачу» (#37441, дизайн-док этап 2: сообщение превращается
 /// в поручение, в чат уходит ответ «Создана задача ST…»); фото —
 /// миниатюрой и во весь экран; в чате «только чтение» вместо поля ввода — строка
 /// «Только чтение»; в меню — «Выключить звук»/«Включить звук». Открытая переписка опрашивает сервер
 /// каждые 10 секунд и гасит непрочитанное при показе; сообщение пишется и без
-/// связи — пузырём «не отправлено» (ChatConversationController).
+/// связи — пузырём с часиками (ChatConversationController).
 class ChatScreen extends StatefulWidget {
   final int? chatId;
   final int? userId;
@@ -86,6 +86,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // список и бейдж перечитываются очередями: отправка, дожим, отметка
     c.onQueueChanged = () {
       if (mounted) context.read<ChatListController>().loadLocal();
+    };
+    c.refreshChats = () async {
+      if (mounted) await context.read<ChatListController>().refresh();
     };
     c.addListener(_onChanged);
     _scroll.addListener(_onScroll);
@@ -716,7 +719,7 @@ class _DaySeparator extends StatelessWidget {
 
 /// Одно сообщение: свои справа на подложке выделения, чужие слева на карточке;
 /// имя автора в группе, цитата ответа, фото миниатюрой (и во весь экран по тапу),
-/// галки статуса у своих, у неотправленного — пометка и причина.
+/// галки статуса у своих, у неотправленного — часики, у отвергнутого — причина.
 class _Bubble extends StatelessWidget {
   final ChatMessage message;
   final ChatConversationController controller;
@@ -842,21 +845,25 @@ class _Bubble extends StatelessWidget {
                 children: [
                   Text(_when(m.when),
                       style: TextStyle(fontSize: 11, color: Wms.muted)),
-                  if (m.pending) ...[
+                  // ещё не на сервере — часики на месте галки; отказ сервера —
+                  // словами: без причины застрявшее сообщение не объяснить
+                  if (m.pending && !failed) ...[
                     const SizedBox(width: 4),
-                    Icon(failed ? Icons.error_outline : Icons.schedule,
-                        size: 13, color: failed ? Wms.warn : Wms.muted),
+                    Icon(Icons.schedule,
+                        size: 14,
+                        color: Wms.muted,
+                        semanticLabel: 'Не отправлено'),
+                  ],
+                  if (failed) ...[
+                    const SizedBox(width: 4),
+                    Icon(Icons.error_outline, size: 13, color: Wms.warn),
                     const SizedBox(width: 4),
                     Flexible(
                       child: Text(
-                        failed
-                            ? 'не принято: ${m.sendError}'
-                            : 'не отправлено — уйдёт при связи',
+                        'не принято: ${m.sendError}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 11,
-                            color: failed ? Wms.warn : Wms.muted),
+                        style: TextStyle(fontSize: 11, color: Wms.warn),
                       ),
                     ),
                     if (onDiscard != null)

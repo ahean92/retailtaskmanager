@@ -15,7 +15,7 @@ import 'task_photo.dart';
 ///
 /// Лента по задаче, а не мессенджер: без редактирования, без удаления чужого, без
 /// реакций. Сообщение пишут там же, где заполняют бланк, — часто без связи: оно встаёт
-/// в ленту сразу с пометкой «не отправлено» и уезжает при связи (TaskCommentsController).
+/// в ленту сразу с часиками у времени и уезжает при связи (TaskCommentsController).
 /// Показанное — прочитано: отметка ставится на последнее серверное сообщение, и бейджи
 /// на карточках гаснут в том же кадре (TaskRepository.reloadLocal).
 class TaskCommentsSection extends StatefulWidget {
@@ -60,6 +60,9 @@ class _TaskCommentsSectionState extends State<TaskCommentsSection>
   /// экран под руками у человека нельзя.
   bool _announced = false;
 
+  /// Репозиторий, на который подписана секция: в dispose context.read уже нельзя.
+  TaskRepository? _repo;
+
   @override
   void initState() {
     super.initState();
@@ -71,10 +74,12 @@ class _TaskCommentsSectionState extends State<TaskCommentsSection>
     _controller = c;
     c.addListener(_onChanged);
     c.load();
+    _repo = repo..addListener(_onRepoChanged);
   }
 
   @override
   void dispose() {
+    _repo?.removeListener(_onRepoChanged);
     _controller?.removeListener(_onChanged);
     _controller?.dispose();
     _text.dispose();
@@ -94,6 +99,15 @@ class _TaskCommentsSectionState extends State<TaskCommentsSection>
     final repo = context.read<TaskRepository>();
     // база могла закрыться под отметкой (выход из аккаунта): бейджи перечитает вход
     _c.markRead().then((_) => repo.reloadLocal()).catchError((_) {});
+  }
+
+  /// Очередь ленты дожимает и фоновый дренаж (связь вернулась, автоповтор), а он —
+  /// другой контроллер: без догонки пузырь держал бы часики, а баннер — «Офлайн»
+  /// до повторного открытия карточки. Репозиторий перечитывается после каждого
+  /// дренажа — пока лента отстала, его перемена и есть повод догнать.
+  void _onRepoChanged() {
+    final c = _controller;
+    if (c != null && c.behind) unawaited(c.catchUp());
   }
 
   /// Черновик появился или ушёл — держать секцию живой или отпустить.
@@ -297,7 +311,8 @@ class _TaskCommentsSectionState extends State<TaskCommentsSection>
 }
 
 /// Одно сообщение: свои справа на подложке выделения, чужие слева на карточке;
-/// автор и время, текст, вложения, у неотправленного — пометка и причина.
+/// автор и время, текст, вложения, у неотправленного — часики, у отвергнутого —
+/// причина.
 class _Bubble extends StatelessWidget {
   final TaskComment comment;
   final TaskCommentsController controller;
@@ -350,6 +365,15 @@ class _Bubble extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(_when(c.when),
                     style: TextStyle(fontSize: 11, color: Wms.muted)),
+                // ещё не на сервере — часики у времени, как в чате; отказ
+                // сервера — словами внизу: без причины застрявшее не объяснить
+                if (c.pending && !failed) ...[
+                  const SizedBox(width: 4),
+                  Icon(Icons.schedule,
+                      size: 14,
+                      color: Wms.muted,
+                      semanticLabel: 'Не отправлено'),
+                ],
               ],
             ),
             if ((c.text ?? '').trim().isNotEmpty) ...[
@@ -385,23 +409,19 @@ class _Bubble extends StatelessWidget {
                   ],
                 ),
             ],
-            if (c.pending) ...[
+            if (failed) ...[
               const SizedBox(height: 4),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(failed ? Icons.error_outline : Icons.schedule,
-                      size: 13, color: failed ? Wms.warn : Wms.muted),
+                  Icon(Icons.error_outline, size: 13, color: Wms.warn),
                   const SizedBox(width: 4),
                   Flexible(
                     child: Text(
-                      failed
-                          ? 'не принято: ${c.sendError}'
-                          : 'не отправлено — уйдёт при связи',
+                      'не принято: ${c.sendError}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 11, color: failed ? Wms.warn : Wms.muted),
+                      style: TextStyle(fontSize: 11, color: Wms.warn),
                     ),
                   ),
                   if (onDiscard != null)
