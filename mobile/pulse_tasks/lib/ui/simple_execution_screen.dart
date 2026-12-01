@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../data/simple_controller.dart';
 import '../data/sync_coordinator.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/fill.dart';
 import '../models/task_view.dart';
 import 'theme.dart';
@@ -194,8 +195,8 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
                           'По этой задаче нужно фото — снимите результат работы',
                           tone: DsTone.brandSoft),
                     if (!_c.online)
-                      const DsBanner(Icons.cloud_off,
-                          'Офлайн — снимок и комментарий сохранены и уедут при связи'),
+                      DsBanner(Icons.cloud_off,
+                          '${offlineLead(_c.serverDown)} — снимок и комментарий сохранены и уедут при связи'),
                     if (_c.online && _c.lastSyncError != null)
                       DsBanner(Icons.sync_problem,
                           'Не принято: ${_c.lastSyncError}',

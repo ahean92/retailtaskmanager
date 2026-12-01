@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../data/fill_controller.dart';
 import '../data/sync_coordinator.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/fill.dart';
 import 'past_check_screen.dart';
 import 'scan_screen.dart';
@@ -321,9 +322,9 @@ class _FillScreenState extends State<FillScreen> {
                                   'Заполняет ${FillSummary.filledByLine(_c.summary.executor, _c.summary.date)}',
                                 ),
                               if (!_c.online)
-                                const DsBanner(
+                                DsBanner(
                                   Icons.cloud_off,
-                                  'Офлайн — данные сохраняются и синхронизируются позже',
+                                  '${offlineLead(_c.serverDown)} — данные сохраняются и синхронизируются позже',
                                 ),
                               if (_c.online && _c.lastSyncError != null)
                                 DsBanner(

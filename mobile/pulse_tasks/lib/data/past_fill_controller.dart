@@ -54,6 +54,8 @@ class PastFillController extends ChangeNotifier {
   late final OutboxDrain _link = OutboxDrain(() => db);
   bool get online => _link.online;
 
+  bool get serverDown => _link.serverDown;
+
   bool _disposed = false;
 
   @override

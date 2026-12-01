@@ -114,7 +114,8 @@ Future<({FinishOutcome outcome, ApiException? refusal})> finishDirect({
   required Future<void> Function() enqueue,
 }) async {
   final failure = await drain.attempt(call);
-  if (failure is ApiException) {
+  // ответ за лежащий сервер — не его слово, а отсутствие связи с ним: в очередь
+  if (failure is ApiException && !failure.unavailable) {
     return (outcome: FinishOutcome.refused, refusal: failure);
   }
   if (failure != null) {

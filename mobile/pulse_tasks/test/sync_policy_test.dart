@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:pulse_tasks/app_controllers.dart';
 import 'package:pulse_tasks/data/api_client.dart';
 import 'package:pulse_tasks/data/error_journal.dart';
+import 'package:pulse_tasks/data/execution_finish.dart';
 import 'package:pulse_tasks/data/fill_controller.dart';
 import 'package:pulse_tasks/data/local_db.dart';
 import 'package:pulse_tasks/data/session.dart';
@@ -22,6 +23,8 @@ import 'support/fake_server.dart';
 ///
 ///   - обрыв связи (сокет, таймаут, TLS) — стоп всей цепочки, строка остаётся,
 ///     online = false; следующие шаги даже не пробуются;
+///   - страница веб-клиента или прокси вместо ответа (сервер приложений лежит) — так же,
+///     как обрыв, но причина «Сервер недоступен» и serverDown = true;
 ///   - отказ (4xx) или сбой (5xx) сервера на барьерном шаге (создание, старт) — стоп
 ///     цепочки: полям несуществующего выполнения ехать некуда; online = true —
 ///     сервер ответил;
@@ -44,6 +47,12 @@ const _uuid = '33333333-3333-4333-8333-333333333333';
 
 Future<LocalDb> _openDb() async =>
     LocalDb.open('tpolicy_${_seq++}');
+
+/// Сервер приложений лежит, веб-клиент перед ним жив: /exec бросает AppServerNotAvailable
+/// наружу, и Tomcat отвечает 500 своей страницей ошибки.
+const _tomcatPage = '<!doctype html><html lang="en"><head>'
+    '<title>HTTP Status 500 – Internal Server Error</title></head><body>'
+    '<h1>HTTP Status 500 – Internal Server Error</h1></body></html>';
 
 /// Сервер, который отказывает выборочно — по ручке И по телу запроса: «отвергни
 /// поле f1, но прими f2» иначе не выразить. Умеет «пропадать» целиком.
@@ -294,6 +303,56 @@ void main() {
       await r.db.close();
     });
 
+    test('сервер приложений лежит — страница веб-клиента: связи нет, «Сервер недоступен»',
+        () async {
+      final r = await twoFields('ST-D', 500, _tomcatPage);
+
+      expect(server.calls, ['apiSetField'],
+          reason: 'следующие строки упрутся в то же — цепочка стоит, как без сети');
+      expect(await r.db.fill.getFieldOutbox('ST-D'), hasLength(2));
+      final e = (await r.db.queues.getSyncErrors())['fill:ST-D']!;
+      expect(e.message, 'Сервер недоступен');
+      expect(e.refused, isFalse, reason: 'поднявшийся сервер строку примет');
+      expect(r.c.online, isFalse,
+          reason: 'ответил не сервер, а страница перед ним — «Сервер отвечает» было бы неправдой');
+      expect(r.c.lastSyncError, 'Сервер недоступен');
+      r.c.dispose();
+      await r.db.close();
+    });
+
+    test('«сервер недоступен» — не «нет сети», и гаснет с первым его ответом', () async {
+      final drain = OutboxDrain(() => null);
+      final api = ApiClient(settings, server.session);
+      Future<void> page() async =>
+          api.check(http.Response.bytes(utf8.encode(_tomcatPage), 500));
+
+      await drain.attempt(page);
+      expect((drain.online, drain.serverDown), (false, true));
+      await drain.attempt(() async {});
+      expect((drain.online, drain.serverDown), (true, false));
+      // пропала сеть — причина уже в телефоне
+      await drain.attempt(page);
+      await drain.attempt(() async => throw const SocketException('нет сети'));
+      expect((drain.online, drain.serverDown), (false, false));
+      // вердикт извне (слушатель сети, вход) — тоже о сети телефона
+      await drain.attempt(page);
+      drain.online = true;
+      expect(drain.serverDown, isFalse);
+    });
+
+    test('завершение при лежащем сервере — в очередь, а не «не удалось»', () async {
+      final drain = OutboxDrain(() => null);
+      final api = ApiClient(settings, server.session);
+      var queued = false;
+      final r = await finishDirect(
+          drain: drain,
+          call: () async =>
+              api.check(http.Response.bytes(utf8.encode(_tomcatPage), 500)),
+          enqueue: () async => queued = true);
+      expect(r.outcome, FinishOutcome.queuedOffline);
+      expect(queued, isTrue, reason: 'работа закрыта на телефоне и уедет, когда сервер поднимется');
+    });
+
     test('отказ кодом 500 (сервер 6.2, старые ручки) узнаётся по классу исключения',
         () async {
       final r = await twoFields(
@@ -388,6 +447,26 @@ void main() {
       expect(legacy.message, 'Предел балла — 5');
       expect(ApiException('Сервер не выдал токен').refusal, isFalse,
           reason: 'без статуса — не ответ ручки по существу');
+
+      // кто ответил: сам сервер приложений или тот, кто стоит перед ним
+      expect(thrown(500, 'boom').unavailable, isFalse,
+          reason: 'текст исключения пишет сам сервер');
+      expect(thrown(500, '').unavailable, isFalse,
+          reason: 'пустое тело — сервер со скрытыми текстами ошибок');
+      expect(legacy.unavailable, isFalse);
+      expect(thrown(500, _tomcatPage).unavailable, isTrue);
+      expect(
+          thrown(
+                  500,
+                  '{"url":"/exec/StoreTask.apiTasks","status":"500",'
+                  '"message":"AppServerNotAvailable","servlet":"dispatcher"}')
+              .unavailable,
+          isTrue,
+          reason: 'Jetty отдаёт страницу ошибки по Accept — на application/json объектом');
+      expect(thrown(502, '<html>Bad Gateway</html>').unavailable, isTrue);
+      expect(thrown(503, 'Service Unavailable').unavailable, isTrue);
+      expect(thrown(404, '<html>404</html>').unavailable, isFalse,
+          reason: '4xx — ответ по существу');
     });
   });
 

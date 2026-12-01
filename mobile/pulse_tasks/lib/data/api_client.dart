@@ -31,7 +31,13 @@ class ApiException implements Exception {
   /// который не принял сам клиент, — «сервер не выдал токен») это тоже сбой.
   final bool refusal;
 
-  ApiException(this.message, {this.status, this.code, bool? refusal})
+  /// Сервер задач не ответил: 5xx написал тот, кто стоит перед ним, — веб-клиент, когда
+  /// сервер приложений лежит, или прокси ([ApiClient.check]). Для телефона это не ответ, а
+  /// отсутствие связи с сервером (isNetworkFailure): данные не обновляются, очереди ждут.
+  final bool unavailable;
+
+  ApiException(this.message,
+      {this.status, this.code, bool? refusal, this.unavailable = false})
       : refusal = refusal ?? (status != null && status < 500);
   @override
   String toString() => message;
@@ -314,15 +320,28 @@ class ApiClient {
       // тела ничего внятного не достаётся, остаётся прежняя форма с кодом — «HTTP 500»
       // без текста хотя бы говорит, что это отказ сервера, а не обрыв связи.
       final human = humanError(body);
+      final refusal = r.statusCode < 500 || _refusalIn500(raw);
       throw ApiException(
           human.isNotEmpty && human != body
               ? human
               : 'HTTP ${r.statusCode}${body.isEmpty ? '' : ': $body'}',
           status: r.statusCode,
           code: errorCode(body),
-          refusal: r.statusCode < 500 || _refusalIn500(raw));
+          refusal: refusal,
+          unavailable: !refusal && _notFromAppServer(r.statusCode, raw));
     }
   }
+
+  /// 5xx, который написал не сервер приложений. Сам он на сбой отвечает текстом
+  /// исключения (пустым телом, если тексты скрыты), ручки — JSON {error, message}.
+  /// Страница — от веб-клиента: когда сервер приложений лежит, /exec бросает
+  /// AppServerNotAvailable наружу, и Tomcat отвечает 500 своей страницей ошибки, а Jetty —
+  /// по Accept, на application/json объектом {url, status, message, servlet}. 502–504 —
+  /// прокси, который до сервера не достучался.
+  static bool _notFromAppServer(int status, String raw) =>
+      (status >= 502 && status <= 504) ||
+      raw.startsWith('<') ||
+      (raw.startsWith('{') && raw.contains('"servlet"'));
 
   /// Отказ, пришедший кодом 500: так отвечает встроенный HTTP сервера приложений 6.2
   /// (статус исключения он не смотрит) и сервер, где ручки ещё отказывают

@@ -41,6 +41,8 @@ abstract class ConversationController extends ChangeNotifier
   OutboxDrain get drain;
 
   bool get online => drain.online;
+
+  bool get serverDown => drain.serverDown;
   String? get lastSyncError => drain.lastError;
 
   /// Сервер отверг конкретное сообщение (не обрыв сети) — подпись под его пузырём:

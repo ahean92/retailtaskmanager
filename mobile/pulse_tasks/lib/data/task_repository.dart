@@ -152,6 +152,9 @@ class TaskRepository extends ChangeNotifier with QuietAfterDispose {
 
   bool get online => drain.online;
 
+  /// Связи нет потому, что лежит сервер, а не сеть телефона ([OutboxDrain.serverDown]).
+  bool get serverDown => drain.serverDown;
+
   /// Вердикт о сети меняется и без похода в очередь — слушателем сети; экраны с
   /// баннером «офлайн» узнают об этом отсюда.
   set online(bool v) {

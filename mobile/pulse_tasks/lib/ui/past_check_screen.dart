@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../data/past_fill_controller.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/fill.dart';
 import '../models/format.dart';
 import 'theme.dart';
@@ -123,12 +124,12 @@ class _PastCheckScreenState extends State<PastCheckScreen> {
                                     WarnBar(
                                         Icons.cloud_off,
                                         widget.result
-                                            ? 'Офлайн — показан сохранённый '
-                                                'результат, нескачанные фото '
-                                                'недоступны'
-                                            : 'Офлайн — показана сохранённая '
-                                                'проверка, нескачанные фото '
-                                                'недоступны'),
+                                            ? '${offlineLead(_c.serverDown)} — '
+                                                'показан сохранённый результат, '
+                                                'нескачанные фото недоступны'
+                                            : '${offlineLead(_c.serverDown)} — '
+                                                'показана сохранённая проверка, '
+                                                'нескачанные фото недоступны'),
                                   Expanded(child: _pages(context)),
                                   // нижний отступ экрана — у панели решения,
                                   // когда она есть: две подряд дали бы щель

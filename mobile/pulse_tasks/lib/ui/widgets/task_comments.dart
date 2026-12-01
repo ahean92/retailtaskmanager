@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/comment_controller.dart';
 import '../../data/task_repository.dart';
+import '../../data/unsent.dart';
 import '../../models/comment.dart';
 import '../theme.dart';
 import 'photo_picker.dart';
@@ -173,8 +174,8 @@ class _TaskCommentsSectionState extends State<TaskCommentsSection>
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Офлайн — показана сохранённая переписка; новое уйдёт при '
-                    'связи',
+                    '${offlineLead(_c.serverDown)} — показана сохранённая '
+                    'переписка; новое уйдёт при связи',
                     style: TextStyle(fontSize: 12, color: Wms.muted),
                   ),
                 ),

@@ -24,6 +24,9 @@ import '../unsent.dart';
 ///   FileSystemException          без вердикта     по [onFileError] дальше
 ///   обрыв связи (сокет, таймаут) связи нет        остаётся        стоп: следующие
 ///                                                                 упрутся в то же
+///   страница веб-клиента или     связи нет,       остаётся        стоп
+///   прокси вместо ответа         сервер лежит
+///   (ApiException.unavailable)   ([serverDown])
 ///   всё прочее (ответ не той     без вердикта     остаётся,       дальше, если шаг
 ///   формы, ошибка приложения)                     в журнал ошибок не барьер
 ///
@@ -52,8 +55,20 @@ class OutboxDrain {
   final String? kind;
   final String? taskId;
 
-  /// Последний вердикт о сети: сервер ответил (чем угодно) — связь есть.
-  bool online = true;
+  /// Последний вердикт о сети: сервер ответил (чем угодно) — связь есть. Вердикт извне
+  /// (слушатель сети, вход) говорит о сети телефона и [serverDown] снимает.
+  bool get online => _online;
+  set online(bool v) {
+    _online = v;
+    serverDown = false;
+  }
+
+  bool _online = true;
+
+  /// Связи нет не у телефона: сеть есть, но сервер приложений лежит — за него ответил
+  /// веб-клиент или прокси ([ApiException.unavailable]). Экраны говорят «Сервер
+  /// недоступен», а не «Офлайн»: искать причину в своём телефоне человеку незачем.
+  bool serverDown = false;
 
   /// Текст последней неудачи — то, что экран показывает как «Не принято: …» и
   /// «Не синхронизировано: …». Словами ([failureReason]), не строкой исключения.
@@ -181,6 +196,14 @@ class OutboxDrain {
       online = true;
       return (outcome: SendOutcome.sent, error: null);
     } on ApiException catch (e) {
+      if (e.unavailable) {
+        // за сервер ответил стоящий перед ним: связи с сервером нет, как без сети, и
+        // следующие строки упрутся в то же
+        online = false;
+        serverDown = true;
+        if (record) await note(e, kind: kind, task: task);
+        return (outcome: SendOutcome.offline, error: e);
+      }
       // сервер ОТВЕТИЛ — отказом или сбоем: сеть жива, и «офлайн» было бы неправдой
       online = true;
       if (record) await note(e, kind: kind, task: task);

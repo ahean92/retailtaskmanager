@@ -6,6 +6,7 @@ import '../data/home_controller.dart';
 import '../data/route_controller.dart';
 import '../data/sync_coordinator.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/fill.dart';
 import '../models/home.dart';
 import '../models/task_view.dart';
@@ -137,7 +138,10 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
           if (!repo.online || sync.syncError != null)
-            DsBanner(Icons.cloud_off, sync.syncError ?? 'Офлайн — показаны сохранённые данные'),
+            DsBanner(
+                Icons.cloud_off,
+                sync.syncError ??
+                    '${offlineLead(repo.serverDown)} — показаны сохранённые данные'),
           // проигранная гонка за задачу (#36836): фоновая синхронизация могла
           // случиться, пока человек был на главной, — сообщение ждёт его здесь
           if (repo.takeNotice != null)

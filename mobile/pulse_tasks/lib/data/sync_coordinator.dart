@@ -222,9 +222,12 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
   /// отсчёт ([syncAndRefresh]).
   static const _retryPauses = [30, 60, 120, 300];
 
+  /// Лежащий сервер ([TaskRepository.serverDown]) пробуется по тем же паузам и при пустой
+  /// очереди: возврат сети будит слушатель сети, а о том, что поднялся сервер, сказать
+  /// некому, и плашка «Сервер недоступен» висела бы до ручного обновления.
   Future<void> _retryTick() async {
     if (!session.isActive || base.db == null || repo.syncing || repo.loading) return;
-    if (repo.unsentOps.isEmpty) {
+    if (repo.unsentOps.isEmpty && !repo.serverDown) {
       // очередь ушла (этим повтором или любым другим путём) — отсчёт пауз заново
       _nextRetryAt = null;
       _retryStep = 0;
@@ -234,7 +237,8 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     if (_nextRetryAt != null && now.isBefore(_nextRetryAt!)) return;
     final before = repo.unsentOps.length;
     await pushPending();
-    if (repo.unsentOps.isEmpty) {
+    if (repo.serverDown) await repo.refresh();
+    if (repo.unsentOps.isEmpty && !repo.serverDown) {
       _nextRetryAt = null;
       _retryStep = 0;
       return;

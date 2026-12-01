@@ -75,7 +75,11 @@ class ProfileScreen extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        repo.online ? 'Сервер отвечает' : 'Нет связи с сервером',
+                        repo.online
+                            ? 'Сервер отвечает'
+                            : repo.serverDown
+                                ? 'Сервер недоступен'
+                                : 'Нет связи с сервером',
                         style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,

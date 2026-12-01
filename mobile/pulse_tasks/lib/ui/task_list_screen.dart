@@ -8,6 +8,7 @@ import '../data/home_controller.dart';
 import '../data/location_controller.dart';
 import '../data/sync_coordinator.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/place.dart';
 import '../models/task_list_filter.dart';
 import '../models/task_view.dart';
@@ -339,7 +340,7 @@ class _TaskListScreenState extends State<TaskListScreen> {
             Icons.cloud_off,
             repo.pendingCount > 0
                 ? 'Нет связи · ${repo.pendingCount} ${_pendingWord(repo.pendingCount)} ждут отправки'
-                : 'Офлайн — показаны сохранённые данные',
+                : '${offlineLead(repo.serverDown)} — показаны сохранённые данные',
             tone: DsTone.caution,
             actionLabel: repo.pendingCount > 0 ? 'Отправить' : null,
             onAction: repo.pendingCount > 0

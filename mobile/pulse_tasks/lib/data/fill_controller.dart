@@ -74,6 +74,8 @@ class FillController extends ChangeNotifier
       OutboxDrain(() => db, kind: UnsentKind.fill, taskId: taskId);
 
   bool get online => _sync.online;
+
+  bool get serverDown => _sync.serverDown;
   set online(bool v) => _sync.online = v;
   String? get lastSyncError => _sync.lastError;
   set lastSyncError(String? v) => _sync.lastError = v;

@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../data/chat_controller.dart';
 import '../data/home_controller.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/chat.dart';
 import '../models/quick_create.dart';
 import 'quick_create_screen.dart';
@@ -248,8 +249,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Офлайн — показана сохранённая переписка; новое уйдёт при '
-                      'связи',
+                      '${offlineLead(_c.serverDown)} — показана сохранённая '
+                      'переписка; новое уйдёт при связи',
                       style: TextStyle(fontSize: 12, color: Wms.muted),
                     ),
                   ),
