@@ -350,16 +350,9 @@ ThemeData buildAppTheme(Brand palette, {bool dark = false}) {
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: dark ? const Color(0xFF252B33) : const Color(0xFFEEF0F3),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
+      border: const _FilledBorder(),
+      enabledBorder: const _FilledBorder(),
+      focusedBorder: _FilledBorder(
         borderSide: BorderSide(color: palette.primary, width: 1.5),
       ),
       contentPadding:
@@ -367,4 +360,48 @@ ThemeData buildAppTheme(Brand palette, {bool dark = false}) {
     ),
     snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
   );
+}
+
+/// Рамка залитого поля: скруглённая, как у [OutlineInputBorder], но всплывшая
+/// подпись остаётся внутри заливки. Контурной рамке ([InputBorder.isOutline])
+/// Flutter ставит подпись по центру её верхней линии — у залитого поля без
+/// видимой линии подпись висит на кромке серого прямоугольника.
+class _FilledBorder extends OutlineInputBorder {
+  const _FilledBorder({super.borderSide = BorderSide.none})
+      : super(borderRadius: const BorderRadius.all(Radius.circular(12)));
+
+  @override
+  bool get isOutline => false;
+
+  @override
+  _FilledBorder copyWith({
+    BorderSide? borderSide,
+    BorderRadius? borderRadius,
+    double? gapPadding,
+  }) =>
+      _FilledBorder(borderSide: borderSide ?? this.borderSide);
+
+  // Переход «в фокусе ↔ нет» анимируется через lerp: родитель вернул бы обычный
+  // OutlineInputBorder, и на время анимации в рамке прорезался бы вырез под подпись.
+  @override
+  ShapeBorder? lerpFrom(ShapeBorder? a, double t) => a is _FilledBorder
+      ? _FilledBorder(borderSide: BorderSide.lerp(a.borderSide, borderSide, t))
+      : super.lerpFrom(a, t);
+
+  @override
+  ShapeBorder? lerpTo(ShapeBorder? b, double t) => b is _FilledBorder
+      ? _FilledBorder(borderSide: BorderSide.lerp(borderSide, b.borderSide, t))
+      : super.lerpTo(b, t);
+
+  // подпись внутри, поэтому вырез под неё в верхней линии не нужен
+  @override
+  void paint(
+    Canvas canvas,
+    Rect rect, {
+    double? gapStart,
+    double gapExtent = 0.0,
+    double gapPercentage = 0.0,
+    TextDirection? textDirection,
+  }) =>
+      super.paint(canvas, rect, textDirection: textDirection);
 }
