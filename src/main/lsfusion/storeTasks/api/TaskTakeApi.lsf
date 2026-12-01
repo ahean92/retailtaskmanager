@@ -45,7 +45,7 @@ apiTakeTask (FILE body) {
     }
     t() <- taskByAnyId(aId());
     IF NOT assignedTo(t(), currentUser()) THEN
-        refuse('Task not assigned to current user: ' + aId());
+        refuse(notAssignedRefusal(aId()));
     IF NOT opened(t()) OR onAcceptance(t()) THEN RETURN;
 
     // doTake применяет в своей сессии (NEWSESSION): локали ручки после него целы, а
@@ -92,7 +92,7 @@ apiReleaseTask (FILE body) {
     IF NOT takenBy(t()) THEN RETURN;
     IF NOT opened(t()) THEN RETURN;
     IF NOT (assignedTo(t(), currentUser()) OR author(t()) = currentPerformer()) THEN
-        refuse('Task not assigned to current user: ' + aId());
+        refuse(notAssignedRefusal(aId()));
     IF NOT canRelease(t(), currentUser()) THEN {
         statusHttpTo() <- 403;
         EXPORT JSON FROM

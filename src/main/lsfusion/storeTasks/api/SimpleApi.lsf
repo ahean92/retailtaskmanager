@@ -37,7 +37,7 @@ simpleByTask (STRING[50] id) = lastSimple(taskByAnyId(id));
 // у бланка. Разделять их незачем: ни одна ручка не пишет в выполнение, не проверив обоих.
 requireSimple (STRING[50] id) {
     requireTouch(id);
-    IF NOT simpleByTask(id) THEN refuse('Execution not found');
+    IF NOT simpleByTask(id) THEN refuse(noExecutionRefusal(id));
 }
 
 // Пишет в отчёт его исполнитель — то же правило, что у бланка (FillApiCommon.requireOwnFilling,

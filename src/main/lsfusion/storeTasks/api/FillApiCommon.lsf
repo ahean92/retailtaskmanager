@@ -63,7 +63,7 @@ answerRow (STRING[50] id, STRING[36] rowKey) = row(fillingByTask(id), rowKey);
 // проверками это была одна и та же пара строк, переписанная восемь раз.
 requireFilling (STRING[50] id) {
     requireTouch(id);
-    IF NOT fillingByTask(id) THEN refuse('Filling not found');
+    IF NOT fillingByTask(id) THEN refuse(noExecutionRefusal(id));
 }
 
 // ===== Пишет в бланк его исполнитель, и только пока бланк не завершён (#37349). =====

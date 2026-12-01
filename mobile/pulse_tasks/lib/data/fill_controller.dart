@@ -675,8 +675,8 @@ class FillController extends ChangeNotifier
   @override
   Future<void> drainPass() async {
     // 0) the task itself (#36716). An offline-born task goes up FIRST, and nothing
-    // else of it goes until it is through: a field sent ahead of its task answers
-    // «Filling not found» — so the order is written here, not hoped for. The server
+    // else of it goes until it is through: a field sent ahead of its task is refused
+    // by the server — so the order is written here, not hoped for. The server
     // refusing the task (an ApiException, not a lost network) blocks the chain the
     // same way: fields of a task that does not exist have nowhere to go.
     if (!await TaskCreateSync.push(db, api, taskId, via: _sync)) return;

@@ -1,6 +1,7 @@
 MODULE ApiCommon;
 
-// StoreTaskCore — Task, taskByAnyId, assignedTo, author (гварды доступа к задаче); StoreTaskAcceptance —
+// StoreTaskCore — Task, taskByAnyId, assignedTo, author (гварды доступа к задаче), closed и nameStatus
+// (отказ «выполнения нет»); StoreTaskAcceptance —
 // reviewer (принимающий читает результат, #37157); TaskPerformer —
 // currentPerformer, inAll (автор с учётом подразделений); Authentication —
 // currentUser/currentUserLogin/isLocked; Image — resizeImageMaxSize/resizedImage (миниатюра при
@@ -166,11 +167,18 @@ denyParticipant (STRING[50] id) {
         message = 'Нет доступа к задаче: ' + id;
 }
 
+// Тексты отказов «задача ушла от вас» — их телефон показывает как есть: в «Не отправлено» и
+// плашкой на списке задач. Чаще всего это задача, которую переназначили или сняли с участия,
+// пока телефон был без сети. Несуществующий id получает тот же текст (анти-перебор, см. выше).
+// id не NULL: его required-гвард стоит раньше.
+notAssignedRefusal (STRING[50] id) = 'Задача ' + id + ' больше не назначена на вас';
+noAccessRefusal (STRING[50] id) = 'Задача ' + id + ' вам больше не доступна';
+
 requireParticipant (STRING[50] id) {
     requireUnlocked();
     IF NOT id THEN refuse('id required');
     IF NOT participant(taskByAnyId(id), currentUser()) THEN
-        refuse('No access to task: ' + id);
+        refuse(noAccessRefusal(id));
 }
 
 // Гвард мутации, одной строкой на ручку. Раньше это были две строки в каждой из
@@ -180,8 +188,19 @@ requireParticipant (STRING[50] id) {
 requireTouch (STRING[50] id) {
     requireUnlocked();
     IF NOT id THEN refuse('id required');
-    IF NOT canTouch(id) THEN refuse('Task not assigned to current user: ' + id);
+    IF NOT canTouch(id) THEN refuse(notAssignedRefusal(id));
 }
+
+// Выполнения (бланка или фотоотчёта) у задачи нет, а операция по нему пришла. Обычно задачу
+// закрыли, пока телефон был без сети: старт по закрытой отвечает 200 без записи
+// (apiStartExecution, apiStartSimple — ретрай очереди не должен застревать), и следующие за ним
+// ответы, снимки и завершение приходят к работе, которая на сервере так и не началась. Человеку
+// причина — закрытие и его статус. Статус без имени не гасит текст: CONCAT пропускает NULL.
+noExecutionRefusal (STRING[50] id) =
+    IF closed(taskByAnyId(id))
+        THEN CONCAT '', 'Задача закрыта', ' со статусом «' + nameStatus(taskByAnyId(id)) + '»',
+                    ' — выполнение не принято'
+        ELSE 'Работа по задаче на сервере не начата';
 
 // Третье правило — смена статуса: назначенный ИЛИ автор, но не наблюдатель. Статус — не
 // работа по задаче, а решение о ней, и автор его вправе принять: с доски задачу закрывает
@@ -195,7 +214,7 @@ requireMoveStatus (STRING[50] id) {
     requireUnlocked();
     IF NOT id THEN refuse('id required');
     IF NOT canMoveStatus(taskByAnyId(id), currentUser()) THEN
-        refuse('Task not assigned to current user: ' + id);
+        refuse(notAssignedRefusal(id));
 }
 
 // --- отдать картинку: полный размер или миниатюра ---

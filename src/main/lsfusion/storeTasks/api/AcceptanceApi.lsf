@@ -53,7 +53,7 @@ resolveDecision (STRING[50] id, STRING[36] clientId) {
     IF NOT currentPerformer() THEN { denyNotPerformer(); RETURN; }
     decideTask() <- taskByAnyId(id);
     IF NOT participant(decideTask(), currentUser()) THEN
-        refuse('No access to task: ' + id);
+        refuse(noAccessRefusal(id));
     IF NOT onAcceptance(decideTask()) THEN { decidedResponse(decideTask()); RETURN; }
     IF NOT mayDecide(decideTask(), currentUser()) THEN
         refuse('Not a reviewer of task: ' + id);
