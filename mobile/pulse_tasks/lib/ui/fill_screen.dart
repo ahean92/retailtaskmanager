@@ -263,6 +263,10 @@ class _FillScreenState extends State<FillScreen> {
                 skipTraversal: true,
                 onFocusChange: (has) => setState(() => _typing = has),
                 child: Scaffold(
+                  // под панелью «Готово» страница продолжается (панель прозрачная);
+                  // её высоту Scaffold отдаёт телу нижним отступом MediaQuery — им
+                  // список и доскролливает последнее поле над кнопкой
+                  extendBody: keyboard > 0 && _typing,
                   appBar: AppBar(
                     leading: IconButton(
                       tooltip: 'К задаче',
@@ -754,7 +758,12 @@ class _FillScreenState extends State<FillScreen> {
           );
         }
         return ListView.builder(
-          padding: const EdgeInsets.only(top: 12),
+          // снизу — место под панелью «Готово», когда страница идёт под ней
+          // (extendBody); в остальное время отступ нулевой
+          padding: EdgeInsets.only(
+            top: 12,
+            bottom: MediaQuery.paddingOf(context).bottom,
+          ),
           itemCount: items.length,
           itemBuilder: (context, i) {
             final f = items[i];
@@ -830,24 +839,22 @@ class _FillScreenState extends State<FillScreen> {
     // чья высота ещё анимируется.
     if (MediaQuery.of(context).viewInsets.bottom > 0) {
       if (!_typing) return const SizedBox.shrink();
-      // Фон обязателен: при сжатии под клавиатуру контент страницы доезжает
-      // под панель, и без подложки поле просвечивало бы сквозь кнопку.
-      return Material(
+      // Подложки нет: страница идёт под панелью (extendBody), над ней лежит одна
+      // кнопка. Сплошная полоса цвета фона обрезала бы карточку по своему краю, и
+      // мимо кнопки тап уходит в поле под ней.
+      return Align(
         key: const ValueKey('keyboardDoneBar'),
-        color: Theme.of(context).scaffoldBackgroundColor,
-        child: Align(
-          alignment: Alignment.centerRight,
-          // высота панели — по кнопке: без heightFactor Align растягивается на
-          // весь остаток над клавиатурой и выдавливает содержимое бланка с экрана
-          heightFactor: 1,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-            child: FilledButton.tonalIcon(
-              onPressed: () => FocusManager.instance.primaryFocus?.unfocus(),
-              icon: const Icon(Icons.check, size: 18),
-              label: const Text('Готово'),
-              style: FilledButton.styleFrom(minimumSize: const Size(0, 38)),
-            ),
+        alignment: Alignment.centerRight,
+        // высота панели — по кнопке: без heightFactor Align растягивается на
+        // весь остаток над клавиатурой и выдавливает содержимое бланка с экрана
+        heightFactor: 1,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+          child: FilledButton.tonalIcon(
+            onPressed: () => FocusManager.instance.primaryFocus?.unfocus(),
+            icon: const Icon(Icons.check, size: 18),
+            label: const Text('Готово'),
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 38)),
           ),
         ),
       );

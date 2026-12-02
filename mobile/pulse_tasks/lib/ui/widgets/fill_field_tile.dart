@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import '../../models/fill.dart';
 import '../theme.dart';
 import 'ds.dart';
-import 'fill/done_button.dart';
 import 'fill/editors.dart';
 import 'fill/photo_field.dart';
 
@@ -71,9 +70,10 @@ class _FillFieldTileState extends State<FillFieldTile> {
   /// на сервер пустое примечание и стирала сохранённое в прошлый заход.
   bool _commentEdited = false;
 
-  /// Подтверждение и — что важнее — запись примечания по потере фокуса, чтобы текст,
-  /// набранный и прокрученный прочь, не пропал молча (у контролов ввода типа — свои
-  /// такие же узлы, см. fill/text_field.dart).
+  /// Запись примечания по потере фокуса, чтобы текст, набранный и прокрученный прочь,
+  /// не пропал молча (у контролов ввода типа — свои такие же узлы, см.
+  /// fill/text_field.dart). Своей кнопки «Готово» у поля нет: она одна на экран, над
+  /// клавиатурой (FillScreen).
   final FocusNode _commentFocus = FocusNode();
 
   @override
@@ -108,7 +108,6 @@ class _FillFieldTileState extends State<FillFieldTile> {
           _mirrorComment();
         }
       }
-      setState(() {});
     });
   }
 
@@ -303,7 +302,6 @@ class _FillFieldTileState extends State<FillFieldTile> {
                   fontWeight: FontWeight.w600)),
           const SizedBox(height: 4),
           _commentField(),
-          Align(alignment: Alignment.centerRight, child: DoneButton(_commentFocus)),
         ],
       );
     }
@@ -330,6 +328,7 @@ class _FillFieldTileState extends State<FillFieldTile> {
       // 500 — сколько хранит сервер; длиннее он откажет, а не обрежет
       inputFormatters: [LengthLimitingTextInputFormatter(500)],
       textInputAction: TextInputAction.done,
+      scrollPadding: fillScrollPadding(context),
       decoration: const InputDecoration(
         hintText: 'Комментарий…',
         border: OutlineInputBorder(),

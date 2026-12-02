@@ -591,6 +591,7 @@ class _TableInputState extends State<_TableInput> {
         // со знаком: расхождение, возврат и списание бывают отрицательными
         keyboardType:
             const TextInputType.numberWithOptions(decimal: true, signed: true),
+        scrollPadding: fillScrollPadding(context),
         textAlign: TextAlign.center,
         style: bad
             ? TextStyle(color: Wms.warn, fontWeight: FontWeight.w600)
@@ -639,6 +640,7 @@ class _TableInputState extends State<_TableInput> {
       child: TextField(
         controller: _cellCtl(row, col),
         focusNode: _cellFocus(row, col),
+        scrollPadding: fillScrollPadding(context),
         textAlign: TextAlign.center,
         // 250 — сколько хранит ячейка на сервере; длиннее он откажет, а не обрежет
         inputFormatters: [LengthLimitingTextInputFormatter(250)],

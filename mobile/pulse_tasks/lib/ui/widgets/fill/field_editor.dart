@@ -101,6 +101,13 @@ String trimNum(double v) => v.abs() < 1e15 && v == v.roundToDouble()
     ? v.toInt().toString()
     : v.toString();
 
+/// Запас докрутки к курсору у поля ввода бланка. Пока идёт набор, страница идёт
+/// под кнопкой «Готово» над клавиатурой (FillScreen), и Scaffold отдаёт высоту
+/// кнопки телу нижним отступом MediaQuery. Без него докрутка останавливает поле у
+/// самой клавиатуры, за кнопкой. В остальное время отступ нулевой, запас обычный.
+EdgeInsets fillScrollPadding(BuildContext context) => EdgeInsets.fromLTRB(
+    20, 20, 20, 20 + MediaQuery.paddingOf(context).bottom);
+
 /// Значение в просмотре — крупно; [warn] — замечание, красным.
 Widget fieldValue(String text, {bool warn = false}) => Text(
       text,
