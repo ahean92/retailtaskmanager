@@ -148,6 +148,7 @@ class AccountController extends ChangeNotifier {
     session
       ..name = profile['name']?.toString() ?? ''
       ..performerId = profile['id'].toString()
+      ..roles = jsonStr(profile['roles']) ?? ''
       ..geoRequired = jsonFlag(profile['geoRequired'])
       ..signedIn = true;
     await session.save();

@@ -33,6 +33,10 @@ class Session {
   String name;
   String performerId;
 
+  /// `roles` from `apiCurrentUser`: роли человека на объектах, строка «Роль · Объект» на
+  /// каждую, — их показывает профиль. Пусто — ролей нет: без них сервер ключа не шлёт.
+  String roles;
+
   /// Last time the server answered anything at all. This — not the last sign-in — is what
   /// the offline window counts from: somebody who signed in on Monday and worked online
   /// all week must not be locked out on Tuesday morning in a shop without a signal.
@@ -85,6 +89,7 @@ class Session {
     this.token = '',
     this.name = '',
     this.performerId = '',
+    this.roles = '',
     this.lastContact,
     this.signedIn = false,
     this.geoRequired = false,
@@ -115,6 +120,7 @@ class Session {
   static const _keyToken = 'authToken';
   static const _keyName = 'performerName';
   static const _keyPerformerId = 'performerId';
+  static const _keyRoles = 'performerRoles';
   static const _keySignedIn = 'signedIn';
   static const _keyLastContact = 'lastContact';
   static const _keyGeoRequired = 'geoRequired';
@@ -147,6 +153,7 @@ class Session {
       token: stored[_keyToken] ?? '',
       name: stored[_keyName] ?? '',
       performerId: stored[_keyPerformerId] ?? '',
+      roles: stored[_keyRoles] ?? '',
       lastContact:
           contact == null ? null : DateTime.fromMillisecondsSinceEpoch(contact),
       signedIn: stored[_keySignedIn] == '1',
@@ -170,6 +177,7 @@ class Session {
         _keyToken: token,
         _keyName: name,
         _keyPerformerId: performerId,
+        _keyRoles: roles,
         _keySignedIn: signedIn ? '1' : '',
         _keyLastContact: lastContact?.millisecondsSinceEpoch.toString() ?? '',
         _keyGeoRequired: geoRequired ? '1' : '',
@@ -222,6 +230,7 @@ class Session {
     token = '';
     name = '';
     performerId = '';
+    roles = '';
     lastContact = null;
     signedIn = false;
     geoRequired = false;

@@ -153,8 +153,9 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
   /// Фоновая докачка каталога объектов (#37047): версия — из профиля
   /// (apiCurrentUser), сам каталог — apiObjects, и только если версия не та, под
   /// которой он лежит в базе. Профиль спрашивается заново, а не берётся из сессии:
-  /// там он от момента входа, а каталог меняется и после; из ответа читается одна
-  /// версия — geoRequired и имя посреди смены не трогаются, их момент — вход.
+  /// там он от момента входа, а каталог меняется и после. Из ответа читаются версия и
+  /// роли на объектах — их показывает профиль, и роль, сменённая посреди смены, должна
+  /// дойти без перевхода; geoRequired и имя не трогаются, их момент — вход.
   ///
   /// Ошибки тихие, как у главной: офлайн и отказ оставляют то, что лежит в кэше, —
   /// выбор на главной живёт им.
@@ -162,8 +163,18 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
     final db = base.db;
     if (!settings.isConfigured || !session.isActive || db == null) return;
     try {
-      final version =
-          jsonStr((await api.fetchCurrentUser())?['catalogVersion']);
+      final profile = await api.fetchCurrentUser();
+      // ответ о том, кто спрашивал: пока шёл запрос, на телефоне могли выйти из
+      // учётной записи или войти другим — роли чужого профиля ему не записываются
+      if (profile != null && jsonStr(profile['id']) == session.performerId) {
+        final roles = jsonStr(profile['roles']) ?? '';
+        if (roles != session.roles) {
+          session.roles = roles;
+          await session.save();
+          notifyListeners();
+        }
+      }
+      final version = jsonStr(profile?['catalogVersion']);
       if (version == null || version == catalogVersion) return;
       final raw = await api.fetchObjectsRaw();
       catalog = HomeObject.parseList(raw);

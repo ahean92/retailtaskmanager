@@ -6,17 +6,17 @@ MODULE StoreTaskApi;
 // в apiCurrentUser (#37342); GeoLog — logGeo; CheckObject — каталог объектов, расстояния,
 // catalogVersion; StoreTaskCore — taskByAnyId и статус задачи; StoreTaskStatus — TaskStatus;
 // TaskPerformer — currentPerformer; Authentication — currentUserLogin; StoreTaskRefusal —
-// refuse: отказ по существу кодом 422 вместо 500.
+// refuse: отказ по существу кодом 422 вместо 500; ObjectRole — rolesLine для профиля.
 // Перечислено явно, транзитивному REQUIRE не доверять.
 REQUIRE ApiCommon, GeoPolicy, GeoLog, CheckObject, StoreTaskCore, StoreTaskStatus, TaskPerformer,
-        Authentication, StoreTaskRefusal;
+        Authentication, StoreTaskRefusal, ObjectRole;
 
 NAMESPACE StoreTask;
 
 // ===== Simple HTTP JSON API for the mobile (Flutter) client. =====
 // Follows the project convention: @@api actions with EXPORT JSON (read) and
 // reverse-lookup writes (see TaskAPI / CategoryAPI). Served on the web port, e.g.
-//   GET  /exec/StoreTask.apiCurrentUser                         -> {login,name,id,geoRequired,catalogVersion}
+//   GET  /exec/StoreTask.apiCurrentUser                         -> {login,name,id,geoRequired,catalogVersion,roles}
 //   GET  /exec/StoreTask.apiNearbyObjects?lat=53.9&lon=27.56    -> [{id,name,distance[,far]},...]
 //   GET  /exec/StoreTask.apiStatuses                            -> [{id,name,...}]
 //   POST /exec/StoreTask.apiSetStatus  body {"id":"<taskId>","statusId":"done"} -> {}
@@ -39,7 +39,9 @@ apiCurrentUser () {
             // качал каталог (HomeApi.apiObjects), и перекачивает только при расхождении.
             // Здесь, где телефон уже читает, что ему велел сервер (geoRequired): профиль
             // — ответ в одну строку, его можно спрашивать на каждой синхронизации
-            catalogVersion = catalogVersion();
+            catalogVersion = catalogVersion(),
+            // роли на объектах, строка на роль — для профиля; без ролей ключа нет
+            roles = rolesLine(currentPerformer());
     ELSE
         denyNotPerformer();
 } @@api;

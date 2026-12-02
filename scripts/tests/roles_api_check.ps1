@@ -13,6 +13,8 @@
 
     Что проверяется:
       A  выдача: исполнитель видит свою задачу, посторонний — нет;
+      K  профиль (apiCurrentUser): исполнителю с ролью на объекте — «роль · объект» в roles,
+         постороннему без ролей ключа нет;
       B  посторонний: чтение отчёта, бланка, переписки — 403; старт, комментарий, смена статуса,
          принятие, оспаривание — отказ, и ничего не записано. Отказ — ответом по существу
          (4xx; на встроенном HTTP сервера 6.2 — 500 с LSFStatusException), а не сбоем;
@@ -102,6 +104,8 @@ NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T2'; StoreTask.name(t) <- 'ZZ
 NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T3'; StoreTask.name(t) <- 'ZZZ 17 отменённая'; StoreTask.type(t) <- StoreTask.taskType('issue'); StoreTask.checkObject(t) <- obj(); StoreTask.author(t) <- author(); StoreTask.assignedTo(t) <- worker(); StoreTask.acceptancePolicy(t) <- StoreTask.AcceptancePolicy.notRequired; }
 NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T5'; StoreTask.name(t) <- 'ZZZ 17 бланк'; StoreTask.type(t) <- StoreTask.taskType('checklist'); StoreTask.checkObject(t) <- obj(); StoreTask.author(t) <- author(); StoreTask.assignedTo(t) <- worker(); StoreTask.template[StoreTask.Task](t) <- StoreTask.template('zzz17'); }
 NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T6'; StoreTask.name(t) <- 'ZZZ 17 сдача статусом'; StoreTask.type(t) <- StoreTask.taskType('issue'); StoreTask.checkObject(t) <- obj(); StoreTask.author(t) <- author(); StoreTask.assignedTo(t) <- worker(); StoreTask.acceptancePolicy(t) <- StoreTask.AcceptancePolicy.required; }
+NEW ro = StoreTask.ObjectRole { StoreTask.id(ro) <- 'zzz17'; StoreTask.name(ro) <- 'ZZZ17 Роль'; }
+StoreTask.responsibleData(obj(), StoreTask.objectRole('zzz17')) <- worker();
 APPLY;
 EXPORT JSON FROM canceled = System.canceled(), msg = System.applyMessage();
 '@).Replace("'zzz17.", "'zzz17.$run.")
@@ -117,6 +121,7 @@ FOR (StoreTask.id(StoreTask.Task t) LIKE 'ZZZ17-%' OR t = StoreTask.taskByClient
     bad() <- OVERRIDE bad(), (System.applyMessage() IF System.canceled());
 }
 DELETE StoreTask.Template x WHERE StoreTask.code(x) = 'zzz17';
+DELETE StoreTask.ObjectRole x WHERE StoreTask.id(x) = 'zzz17';
 DELETE StoreTask.TaskUnit x WHERE StoreTask.unitId(x) = 'ZZZ17-UNIT';
 DELETE StoreTask.Notification n WHERE StoreTask.id(StoreTask.performer(n)) LIKE 'zzz17.%';
 DELETE Chat.Message m WHERE (GROUP SUM 1 IF Chat.in(Chat.chat(m), CustomUser u) AND login(u) LIKE 'zzz17.%');
@@ -151,6 +156,12 @@ try {
     Check 'A.исполнитель видит свою задачу' ($w.Status -eq 200 -and $w.Body -match '"ZZZ17-T1"') "$($w.Status) $(Short $w.Body)"
     $x = Get-Api 'apiTasks' $tStranger
     Check 'A.посторонний чужой задачи не видит' ($x.Status -eq 200 -and $x.Body -notmatch 'ZZZ17-') "$($x.Status) $(Short $x.Body)"
+
+    Write-Host 'K профиль'
+    $r = Get-Api 'apiCurrentUser' $tWorker
+    Check 'K.профиль называет роль на объекте' ($r.Status -eq 200 -and $r.Body -match '"roles":"ZZZ17 Роль · ') "$($r.Status) $(Short $r.Body)"
+    $r = Get-Api 'apiCurrentUser' $tStranger
+    Check 'K.без роли на объекте ключа roles нет' ($r.Status -eq 200 -and $r.Body -notmatch '"roles"') "$($r.Status) $(Short $r.Body)"
 
     Write-Host 'B посторонний'
     $r = Post-Api 'apiStartSimple' $tStranger '{"id":"ZZZ17-T1"}'

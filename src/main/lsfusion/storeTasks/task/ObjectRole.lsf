@@ -78,6 +78,14 @@ nameResponsibleData 'Ответственный' (CheckObject o, ObjectRole r) =
 personLine 'Ответственные' (CheckObject o) =
     GROUP CONCAT (name(ObjectRole r) + ': ' + namePerson(o, r)) IF active(r) AND person(o, r), '\n' ORDER order(r), name(r), r;
 
+// Роли человека — строка «Роль · Объект» на каждую: ею профиль телефона говорит, кем
+// человек здесь работает. Только назначенные прямо: роль, унаследованная от расположения
+// (anyPerson), повторила бы ту же строку на каждой кассе магазина. Роль в архиве и
+// закрытый объект — уже не его работа.
+rolesLine (TaskPerformer p) =
+    GROUP CONCAT (name(ObjectRole r) + ' · ' + name(CheckObject o))
+        IF personHere(o, r) = p AND active(r) AND NOT archived(o), '\n' ORDER order(r), name(o), o, r;
+
 // --- catalog ---
 FORM objectRoles 'Роли на объекте'
     OBJECTS r = ObjectRole

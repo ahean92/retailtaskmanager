@@ -75,6 +75,8 @@ const _catalog = '''
 class _Server {
   final calls = <Uri>[];
   String? catalogVersion = '2026-09-08 12:00:00';
+  String? roles;
+  String profileId = 'p1';
   String catalogBody = _catalog;
   int catalogStatus = 200;
   bool down = false;
@@ -101,8 +103,9 @@ class _Server {
             {
               'login': session.login,
               'name': session.name,
-              'id': 'p1',
+              'id': profileId,
               if (catalogVersion != null) 'catalogVersion': catalogVersion,
+              if (roles != null) 'roles': roles,
             }
           ]));
         case 'apiObjects':
@@ -204,6 +207,28 @@ void main() {
       final q2 = server.last('apiHome')!.queryParameters;
       expect(q2['lat'], '53.941');
       expect(q2.containsKey('scope'), isFalse);
+      app.dispose();
+    });
+  });
+
+  group('роли в профиле', () {
+    test('синхронизация обновляет роли без перевхода, чужой профиль их не трогает',
+        () async {
+      final app = await _app(settings, server);
+      server.roles = 'Директор · Магазин 12';
+      await app.home.refreshCatalog();
+      expect(server.session.roles, 'Директор · Магазин 12');
+
+      // роль сняли посреди смены — ключа в ответе нет, строка уходит
+      server.roles = null;
+      await app.home.refreshCatalog();
+      expect(server.session.roles, '');
+
+      // ответ о другом человеке: пока шёл запрос, на телефоне вошли другим
+      server.roles = 'Инженер · Склад';
+      server.profileId = 'p2';
+      await app.home.refreshCatalog();
+      expect(server.session.roles, '', reason: 'чужие роли не записываются');
       app.dispose();
     });
   });
