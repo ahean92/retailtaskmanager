@@ -975,4 +975,63 @@ void main() {
       app.dispose();
     });
   });
+
+  testWidgets('прочитал и ответил — по «Назад» чат в списке прочитан и с моим '
+      'ответом, без синхронизации', (tester) async {
+    await tester.runAsync(() async {
+      final theirs = {'id': 40, 'authorId': 42, 'author': 'Иванов И.И.',
+          'dateTime': '2026-11-02 09:00:00', 'text': 'примите накладную'};
+      server.chats = [
+        {'id': 7, 'kind': 'dialog', 'name': 'Иванов И.И.', 'peerId': 42,
+          'members': 2, 'unread': 1, 'today': '2026-11-02', 'last': [theirs]},
+      ];
+      server.messages[7] = [theirs];
+      // сервер как настоящий: отметка гасит непрочитанное, ответ становится
+      // последним сообщением чата
+      server.onPost = (action, body) {
+        final chat = server.chats.single;
+        if (action == 'apiMarkChatRead' && (body['upTo'] as int) >= 40) {
+          chat.remove('unread');
+        }
+        if (action == 'apiAddChatMessage') {
+          final mine = {'id': 41, 'clientId': body['clientId'], 'authorId': 7,
+            'author': 'Кузнецов К.К.', 'mine': true,
+            'dateTime': '2026-11-02 09:05:00', 'text': body['text'],
+            'status': 'sent'};
+          server.messages[7] = [mine, ...server.messages[7]!];
+          chat['last'] = [mine];
+        }
+      };
+      final app = await _app(settings, server);
+      await app.chat.refresh();
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: const MaterialApp(home: ChatListScreen()),
+      ));
+      await tester.pump();
+      await _waitFor(tester, find.text('Иванов И.И.: примите накладную'));
+      expect(find.text('1'), findsOneWidget, reason: 'пришло сообщение');
+
+      await tester.tap(find.text('Иванов И.И.'));
+      await tester.pump();
+      await settleRoutes(tester);
+      await _waitFor(tester, find.byType(TextField));
+      await tester.enterText(find.byType(TextField), 'принял');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Отправить'));
+      await tester.pump();
+      await _waitFor(tester, find.byIcon(Icons.done));
+      await _settle(tester);
+      await tester.pageBack();
+      await settleRoutes(tester);
+      await _waitFor(tester, find.text('Вы: принял'));
+
+      expect(find.text('Вы: принял'), findsOneWidget,
+          reason: 'последнее в строке чата — мой ответ');
+      expect(find.text('1'), findsNothing,
+          reason: 'прочитанный чат без счётчика непрочитанного');
+      expect(app.chat.unreadBadge, 0, reason: 'на значке «Чаты» тоже пусто');
+      app.dispose();
+    });
+  });
 }

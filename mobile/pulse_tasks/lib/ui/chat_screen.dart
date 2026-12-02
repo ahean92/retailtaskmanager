@@ -91,7 +91,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (mounted) context.read<ChatListController>().loadLocal();
     };
     c.refreshChats = () async {
-      if (mounted) await context.read<ChatListController>().refresh();
+      if (mounted) {
+        await context.read<ChatListController>().refresh(withContacts: false);
+      }
     };
     c.addListener(_onChanged);
     _scroll.addListener(_onScroll);

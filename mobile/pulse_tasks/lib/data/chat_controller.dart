@@ -216,9 +216,11 @@ class ChatListController extends ChangeNotifier with QuietAfterDispose {
   /// Забрать список с сервера (синхронизация): заменить кэш, слить локальные
   /// диалоги с серверными и, если принесённое новее всего виденного, отметить
   /// «доставлено» — у авторов в вебе свои сообщения получат второй крючок.
-  /// Коллеги для поиска обновляются тем же заходом: они нужны офлайн. Тихая, как
-  /// refreshHome: офлайн и отказ оставляют кэш.
-  Future<void> refresh() async {
+  /// Коллеги для поиска обновляются тем же заходом: они нужны офлайн; открытой
+  /// переписке, которая освежает список после своей отметки и отправки, они не
+  /// нужны — [withContacts] false. Тихая, как refreshHome: офлайн и отказ
+  /// оставляют кэш.
+  Future<void> refresh({bool withContacts = true}) async {
     final db = base.db;
     if (!settings.isConfigured || !session.isActive || db == null) return;
     try {
@@ -243,7 +245,7 @@ class ChatListController extends ChangeNotifier with QuietAfterDispose {
     } catch (_) {
       // офлайн или отказ — остаётся то, что лежит в кэше
     }
-    unawaited(refreshContacts());
+    if (withContacts) unawaited(refreshContacts());
   }
 
   /// Коллеги (apiChatContacts без запроса) — в кэш для офлайн-поиска собеседника.
@@ -365,6 +367,7 @@ class ChatConversationController extends ConversationController {
   /// Забрать список чатов с сервера в кэш (ChatListController.refresh). Диалог по
   /// [userId] сервер заводит первым сообщением, а id его телефон узнаёт только из
   /// списка: без этого отправленное исчезает из очереди и не находит своего чата.
+  /// Им же список узнаёт о доехавшей отметке прочтения (см. [sendReadMarks]).
   /// Подключает экран, у которого есть список.
   Future<void> Function()? refreshChats;
 
@@ -712,6 +715,7 @@ class ChatConversationController extends ConversationController {
   Future<void> sendReadMarks() async {
     final id = chatId;
     if (id == null) return;
+    var sent = false;
     await drain.each(await _pendingReads(), (r) async {
       final upTo = r['upTo'] as int;
       try {
@@ -722,7 +726,14 @@ class ChatConversationController extends ConversationController {
         if (!_refusedForGood(e)) rethrow;
       }
       await db.chats.markReadSent(id, upTo);
+      sent = true;
     }, kind: UnsentKind.chat, taskOf: (_) => outboxKey);
+    // отметка доехала — список верит серверному непрочитанному, а снимок apiChats
+    // в кэше взят до неё: без свежего список держал бы прочитанный чат
+    // непрочитанным и с прежним последним сообщением до синхронизации. Свой ответ
+    // приезжает этим же путём: ушедшее сообщение лента тоже отмечает прочитанным.
+    // Список — до queueChanged, чтобы тот не успел показать старое число
+    if (sent) await refreshChats?.call();
     queueChanged();
   }
 
