@@ -1,20 +1,19 @@
 import 'dart:typed_data';
 
 import '../../models/chat.dart';
-import '../../models/json.dart';
 import '../api_client.dart';
 
 /// Чаты (#37369). Контракт — таблица #37366 и шапка api/ChatApi.lsf: чтение — GET,
 /// мутации — POST с JSON-телом и ответом `{}`; идентификаторы внутренние (LONG),
 /// на «нет такого» и на «не твой» — один 403.
 extension ChatApi on ApiClient {
-  /// Включён ли чат на этом сервере (`chatEnabled`). Сервер без пакета чата
-  /// ответит 404 — телефон прячет раздел, тот же приём, что apiAiInfo.
-  Future<bool> fetchChatInfo() async {
+  /// Включён ли чат на этом сервере (`chatEnabled`) и умеет ли он создавать группы с
+  /// телефона (`groupCreate`). Сервер без пакета чата ответит 404 — телефон прячет
+  /// раздел, тот же приём, что apiAiInfo.
+  Future<ChatInfo> fetchChatInfo() async {
     final r = await get(exec('apiChatInfo'), timeout: ApiTimeouts.quick);
     final list = decodeList(r.bodyBytes);
-    if (list.isEmpty) return false;
-    return jsonFlag(list.first['enabled']);
+    return list.isEmpty ? const ChatInfo() : ChatInfo.fromJson(list.first);
   }
 
   /// Все чаты вызывающего, которые показывает телефон, свежие сверху. `today` —
@@ -78,4 +77,40 @@ extension ChatApi on ApiClient {
   /// ним нет (пуш — стык уведомлений, #37367).
   Future<void> setChatMuted(int chatId, bool muted) =>
       postJson('apiSetChatMuted', {'id': chatId, 'muted': muted});
+
+  /// Новая группа (#38158): участники [userIds] — кроме себя, от двух; имя
+  /// необязательно; первое сообщение — текст и (или) фото в base64. Вызов без
+  /// очереди: группа создаётся только при связи. [clientId] — ключ повтора: создание
+  /// с тем же ключом, ответ на которое потерялся, отвечает 200 без тела и второй
+  /// группы не заводит. Отказ — словами сервера.
+  Future<void> createGroupChat(
+          {required String clientId,
+          required List<int> userIds,
+          String? name,
+          String? text,
+          String? photo}) =>
+      postJson(
+          'apiCreateGroupChat',
+          {
+            'clientId': clientId,
+            'userIds': userIds,
+            if (name != null && name.isNotEmpty) 'name': name,
+            if (text != null && text.isNotEmpty) 'text': text,
+            if (photo != null) 'photo': photo,
+          },
+          timeout: photo != null ? ApiTimeouts.upload : ApiTimeouts.normal);
+
+  /// Состав чата: те же ключи, что у контактов, по имени. Ролевому чату — 403.
+  Future<List<ChatContact>> fetchChatMembers(int chatId) async {
+    final r = await get(exec('apiChatMembers', {'id': '$chatId'}));
+    return decodeList(r.bodyBytes).map(ChatContact.fromJson).toList();
+  }
+
+  /// Добавить участника в свою группу (созданную с телефона): без очереди, как звук.
+  Future<void> addChatMember(int chatId, int userId) =>
+      postJson('apiAddChatMember', {'id': chatId, 'userId': userId});
+
+  /// Выйти из своей группы: без очереди; последним выйти нельзя — отказ словами.
+  Future<void> leaveChat(int chatId) =>
+      postJson('apiLeaveChat', {'id': chatId});
 }

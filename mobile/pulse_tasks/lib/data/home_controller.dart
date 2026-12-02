@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../models/ai_draft.dart';
+import '../models/chat.dart';
 import '../models/external_app.dart';
 import '../models/fill.dart';
 import '../models/home.dart';
@@ -292,15 +293,24 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
     notifyListeners();
   }
 
-  /// Включён ли чат на этом сервере (#37369). Спрашивается тем же циклом, что и
-  /// AI: это тот же вопрос — «какие разделы этому человеку показывает сервер», — и
-  /// по тому же правилу: 404 (пакета чата на сервере нет) гасит иконку, офлайн и
-  /// 5xx оставляют известное.
+  /// Включён ли чат на этом сервере (#37369) и создаются ли в нём группы с телефона
+  /// (#38158). Спрашивается тем же циклом, что и AI: это тот же вопрос — «какие
+  /// разделы этому человеку показывает сервер», — и по тому же правилу: 404 (пакета
+  /// чата на сервере нет) гасит иконку, офлайн и 5xx оставляют известное.
   Future<void> refreshChatInfo() async {
     if (!settings.isConfigured || !session.isActive) return;
-    final enabled = await _sectionEnabled(api.fetchChatInfo);
-    if (enabled == null || enabled == session.chatEnabled) return;
+    ChatInfo? info;
+    final enabled = await _sectionEnabled(() async {
+      info = await api.fetchChatInfo();
+      return info!.enabled;
+    });
+    if (enabled == null) return;
+    final groups = enabled && (info?.groupCreate ?? false);
+    if (enabled == session.chatEnabled && groups == session.chatGroupCreate) {
+      return;
+    }
     session.chatEnabled = enabled;
+    session.chatGroupCreate = groups;
     await session.save();
     notifyListeners();
   }

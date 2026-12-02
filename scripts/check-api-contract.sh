@@ -114,6 +114,11 @@ CLIENT = [
      ['apiRoute.stops', 'apiBuildRoute.stops', 'apiRouteOrder.stops']),
     ('lib/models/route.dart', r'factory RouteTask\.fromJson\b',
      ['apiRoute.stops.tasks', 'apiBuildRoute.stops.tasks', 'apiRouteOrder.stops.tasks']),
+    ('lib/models/chat.dart', r'factory ChatInfo\.fromJson\b', ['apiChatInfo']),
+    ('lib/models/chat.dart', r'factory ChatSummary\.fromJson\b', ['apiChats']),
+    ('lib/models/chat.dart', r'factory ChatLastMessage\.fromJson\b', ['apiChats.last']),
+    ('lib/models/chat.dart', r'factory ChatContact\.fromJson\b',
+     ['apiChatContacts', 'apiChatMembers']),
 ]
 
 

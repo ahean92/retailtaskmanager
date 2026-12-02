@@ -85,6 +85,42 @@ class ChatsDao {
     return rows.isEmpty ? null : ChatSummary.fromMap(rows.first);
   }
 
+  /// Забыть чат, из которого человек вышел (#38158): строку списка, кэш сообщений,
+  /// отметку прочтения и неотправленное этого чата — иначе они жили бы до выхода из
+  /// учётки, а «Не отправлено» держало бы строки, которым больше не уехать.
+  /// Возвращает id сообщений с картинкой (их скачанные файлы стирает вызывающий) и
+  /// пути фото неотправленных строк.
+  Future<({Set<int> images, List<String> photos})> forgetChat(
+      int chatId) async {
+    var images = <int>{};
+    var photos = <String>[];
+    await _db.transaction((txn) async {
+      images = {
+        for (final r in await txn.query('chat_message_cache',
+            columns: ['id'],
+            where: 'chatId = ? AND fileImage = 1',
+            whereArgs: [chatId]))
+          r['id'] as int
+      };
+      photos = [
+        for (final r in await txn.query('chat_outbox',
+            columns: ['photoPath'],
+            where: 'chatId = ? AND photoPath IS NOT NULL',
+            whereArgs: [chatId]))
+          r['photoPath']! as String
+      ];
+      await txn.delete('chat_cache', where: 'id = ?', whereArgs: [chatId]);
+      for (final table in const [
+        'chat_message_cache',
+        'chat_read',
+        'chat_outbox'
+      ]) {
+        await txn.delete(table, where: 'chatId = ?', whereArgs: [chatId]);
+      }
+    });
+    return (images: images, photos: photos);
+  }
+
   /// Заменить «без звука» в строке кэша — человек переключил звук сейчас, а
   /// серверное значение приедет следующей синхронизацией списка.
   Future<void> setMuted(int chatId, bool muted) async {

@@ -19,9 +19,10 @@ REQUIRE StoreTaskChat, ApiCommon, StoreTaskTextUtils, TaskPerformer, Authenticat
 NAMESPACE StoreTask;
 
 // ===== HTTP JSON API чата для мобильного клиента (#37366; дизайн — docs/mvp/chat-mobile-design.md, 6.3). =====
-//   GET  /exec/StoreTask.apiChatInfo                          -> {enabled}
+//   GET  /exec/StoreTask.apiChatInfo                          -> {enabled,groupCreate}
 //   GET  /exec/StoreTask.apiChats                             -> [{id,kind,name,peerId,members,readonly,
-//                                                               muted,unread,last:{...},today},...] свежие сверху
+//                                                               muted,unread,last:{...},today,clientId},...]
+//                                                               свежие сверху
 //   GET  /exec/StoreTask.apiChatMessages?id=<chatId>[&before=<msgId>][&limit=50]
 //                                                             -> [{id,clientId,authorId,author,mine,dateTime,
 //                                                                 text,edited,replyTo:{...},file:{...},status},...]
@@ -32,6 +33,11 @@ NAMESPACE StoreTask;
 //   GET  /exec/StoreTask.apiChatFile?id=<msgId>[&thumb=1]            -> байты вложения
 //   GET  /exec/StoreTask.apiChatContacts?q=<строка>                 -> [{id,name,hint},...]
 //   POST /exec/StoreTask.apiSetChatMuted         body {"id","muted"} -> {}
+//   POST /exec/StoreTask.apiCreateGroupChat
+//                       body {"clientId","name","userIds":[<userId>,...],"text","photo"} -> {}
+//   POST /exec/StoreTask.apiAddChatMember        body {"id","userId"} -> {}
+//   POST /exec/StoreTask.apiLeaveChat            body {"id"}          -> {}
+//   GET  /exec/StoreTask.apiChatMembers?id=<chatId>                  -> [{id,name,hint},...]
 //   POST /exec/StoreTask.apiCreateTaskFromMessage
 //                                 body {"clientId","messageId","typeId",...} -> {}
 // Идентификаторы чата, сообщения и пользователя — внутренние (LONG): другого ключа у
@@ -92,10 +98,13 @@ requireChat (LONG l) {
 // Телефон спрашивает при синхронизации и по ответу решает, показывать ли раздел.
 // Сервер без пакета чата ответит на ручку 404 — тот же приём, что у apiAiInfo: стенду
 // не нужно ничего знать о чатах, чтобы их не показывать.
+// groupCreate — признак возможности, тот же приём: телефон показывает «Новая группа», только
+// пока ключ приходит, и сервер без apiCreateGroupChat кнопки не даёт.
 apiChatInfo () {
     IF NOT currentPerformer() THEN { denyNotPerformer(); RETURN; }
     EXPORT JSON FROM
-        enabled = chatEnabled();
+        enabled = chatEnabled(),
+        groupCreate = (TRUE IF chatEnabled());
 } @@api;
 
 // --- список чатов вызывающего ---
@@ -104,7 +113,9 @@ apiChatInfo () {
 // сообщение» — платформенные формулы поверх статусов; «кто автор» и «кто собеседник» —
 // от вызывающего. today — серверная дата для подписей «сегодня»/«вчера» (#37125):
 // телефон в чужом часовом поясе не должен раскладывать список по чужому «вчера».
-// Список без страниц: чатов у человека десятки, а не тысячи.
+// Список без страниц: чатов у человека десятки, а не тысячи. clientId — только у групп,
+// созданных с телефона: по нему телефон находит созданную группу и узнаёт свою, где можно
+// добавить участника и выйти.
 // Чат телефона — для исполнителя, как apiChatInfo, по которому телефон вообще показывает
 // раздел: служебная учётка без исполнителя переписку с телефона не ведёт. Заблокированному
 // denyNotPerformer отвечает 401 (#37179).
@@ -128,7 +139,8 @@ apiChats () {
             text = plainFromHtml(STRING(Chat.text(m))),
             photo = isImageAttachment(m)
             WHERE lastChatMessage(c) = m),
-        today = (currentDate() IF c IS Chat.Chat)
+        today = (currentDate() IF c IS Chat.Chat),
+        clientId = clientId(c)
     WHERE phoneChat(c, currentUser())
     ORDER Chat.lastMessageDateTime(c) DESC, c DESC;
 } @@api;
@@ -385,6 +397,188 @@ apiSetChatMuted (FILE body) {
         APPLY;
         IF canceled() THEN refuse(applyMessage());
     }
+} @@api;
+
+// --- новая группа ---
+// Группа платформы — чат с отметками участников и именем, ровно то, что пишет веб-форма
+// addChat; своего действия у платформы нет. Чат, участники и первое сообщение рождаются
+// ОДНОЙ сессией и одним APPLY — его делает sendChatMessage, своего у ручки нет: иначе между
+// чатом и сообщением осталось бы окно, где группа есть, а телефон её не видит (phoneChat
+// прячет группы без сообщений), а вложенный APPLY погасил бы canceled() (#36872). Так же
+// рождается диалог в apiAddChatMessage. Поэтому и первое сообщение обязательно.
+//
+// clientId — ключ идемпотентности на чате (StoreTaskChat.chatByClientId); сообщение несёт
+// тот же ключ — уникальности у них разные. Повтор ключа — 200 без тела ДО всех прочих
+// проверок, как у apiAddChatMessage: повтор уже принятого создания не зависит от того,
+// успели ли заблокировать учётку. Гонку двух одновременных повторов закрывает уникальность
+// ключа под APPLY SERIALIZABLE в sendChatMessage.
+//
+// userIds — JSON-массив внутренних id других участников, от 2 до maxGroupMembers - 1:
+// создатель входит сам, а группа из двоих по платформе — диалог. Массив приходит в TEXT
+// сырым куском JSON (как values у TaskIntakeApi) и разбирается по элементам функциями Utils
+// над json. Каждый проходит candidateContact — то же правило, что у диалога по userId и у
+// веб-выбора «Написать сотруднику». name — необязательно, до 100 символов: безымянную
+// группу телефон называет первыми участниками (chatNameFor). Текст и фото — с лимитами
+// apiAddChatMessage. Отказы — словами для человека: экран создания показывает их как есть.
+// Вызов синхронный, без очереди: заблокированной учётке — 401, как чтению, и телефон уходит
+// на вход, а не держит экран с отказом.
+apiCreateGroupChat (FILE body) {
+    IF NOT chatEnabled() THEN { denyChatOff(); RETURN; }
+    LOCAL aClientId = STRING[36]();
+    LOCAL aName = TEXT();
+    LOCAL aUserIds = TEXT();
+    LOCAL aText = TEXT();
+    LOCAL aPhoto = TEXT();
+    LOCAL idCount = INTEGER();
+    LOCAL element = STRING();
+    LOCAL picked = BOOLEAN (CustomUser);
+    LOCAL unavailable = TEXT();
+    LOCAL photo = FILE();
+    IMPORT JSON FROM body AS FILE TO() aClientId = clientId, aName = name, aUserIds = userIds,
+        aText = text, aPhoto = photo;
+
+    IF NOT aClientId() THEN
+        refuse('clientId required');
+    IF chatByClientId(aClientId()) THEN RETURN;    // idempotent retry: 200, no body
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    // пишет с телефона исполнитель, как и в apiAddChatMessage
+    IF NOT currentPerformer() THEN
+        refuse('Учётная запись не является исполнителем');
+
+    // не массив — как пустой список
+    IF startsWith(trim(aUserIds()), '[') THEN
+        idCount() <- jsonArrayLength(aUserIds());
+    IF NOT idCount() >= 2 THEN
+        refuse('Выберите хотя бы двух коллег');
+    IF idCount() >= maxGroupMembers() THEN
+        refuse('Слишком много участников: в группе не больше ' + STRING(maxGroupMembers())
+               + ' вместе с вами');
+    // элемент — через строковую локаль: arrayElement объявлен STRING, а в SQL отдаёт jsonb, и
+    // LONG(arrayElement(…)) в одном выражении на 6.2 падает («jsonb ~ unknown»); запись в
+    // локаль приводит значение к строке
+    FOR iterate(INTEGER i, 1, idCount()) DO {
+        element() <- arrayElement(JSON(aUserIds()), i);
+        picked(userById(LONG(element()))) <- TRUE;
+    }
+    IF picked(currentUser()) THEN
+        refuse('Себя выбирать не нужно: вы участник группы сами');
+    unavailable() <- GROUP CONCAT (OVERRIDE namePerson(CustomUser u), 'без имени')
+        IF picked(u) AND NOT candidateContact(u), ', ' ORDER u;
+    IF unavailable() THEN
+        refuse('Недоступны для чата: ' + unavailable());
+    // несуществующий id или повтор в списке
+    IF NOT (GROUP SUM 1 IF picked(CustomUser u)) = idCount() THEN
+        refuse('Среди выбранных есть недоступный для чата сотрудник');
+    IF length(trim(aName())) > 100 THEN
+        refuse('Название группы — не длиннее 100 символов');
+    IF NOT (aText() AND aText() != '') AND NOT (aPhoto() AND aPhoto() != '') THEN
+        refuse('Нужно первое сообщение: текст или фото');
+    IF length(aText()) > 4000 THEN
+        refuse('Сообщение длиннее 4000 символов');
+    requirePhotoSize(aPhoto());
+
+    // каст фото — как в apiAddChatMessage
+    photo() <- FILE(IMAGEFILE(decode(aPhoto(), 'base64'))) IF aPhoto() AND aPhoto() != '';
+    NEWSESSION NESTED (aClientId, aName, aText, photo, picked) {
+        NEW c = Chat.Chat {
+            clientId(c) <- aClientId();
+            Chat.dataName(c) <- ISTRING(trim(aName())) IF trim(aName()) != '';
+            Chat.in(c, currentUser()) <- TRUE;
+            Chat.in(c, CustomUser u) <- TRUE WHERE picked(u);
+            sendChatMessage(c, aClientId(), aText(), photo(), NULL);
+        }
+    }
+} @@api;
+
+// --- состав группы: добавить участника и выйти — только в своей группе ---
+// Своя — созданная с телефона, у чата есть ключ clientId. Чаты-события ERP и группы из веба
+// ведёт хост или офис: вышедший из чата-события потерял бы обязательные уведомления, а
+// добавленного правило хоста может убрать; там остаются «Без звука» и веб-форма. Не-участнику
+// — тот же 403, что у чтения переписки («нет такого» и «не твой» неразличимы), участнику
+// чужой группы, диалога, ролевого или системного чата — отказ словами. Обе ручки — мутации
+// без очереди, как apiSetChatMuted: телефон ждёт ответа; заблокированной учётке — 401, как
+// при создании. Никого не оповещают: у платформы нет такого события.
+ownGroupRefusal () = 'Состав этого чата меняют в веб-клиенте: с телефона — только в группах, созданных с телефона';
+
+// Добавляемый проходит candidateContact (то же правило, что при создании), ещё не участник,
+// и в группе после него не больше maxGroupMembers. Новичок увидит группу при следующей
+// синхронизации, а следующее сообщение придёт ему пушем как обычно.
+apiAddChatMember (FILE body) {
+    IF NOT chatEnabled() THEN { denyChatOff(); RETURN; }
+    LOCAL aId = LONG();
+    LOCAL aUserId = LONG();
+    LOCAL c = Chat.Chat();
+    LOCAL u = CustomUser();
+    IMPORT JSON FROM body AS FILE TO() aId = id, aUserId = userId;
+
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    c() <- chatById(aId());
+    IF NOT Chat.overIn(c(), currentUser()) THEN { denyChat(); RETURN; }
+    IF NOT clientId(c()) THEN
+        refuse(ownGroupRefusal());
+    IF NOT aUserId() THEN
+        refuse('userId required');
+    u() <- userById(aUserId());
+    IF Chat.in(c(), u()) THEN
+        refuse('Этот сотрудник уже в группе');
+    IF NOT candidateContact(u()) THEN
+        refuse('Сотрудник недоступен для чата');
+    IF countMembers(c()) >= maxGroupMembers() THEN
+        refuse('В группе уже наибольшее число участников: ' + STRING(maxGroupMembers()));
+
+    NEWSESSION NESTED (c, u) {
+        Chat.in(c(), u()) <- TRUE;
+        APPLY;
+        IF canceled() THEN refuse(applyMessage());
+    }
+} @@api;
+
+// Снимает участие вызывающего. Последним выйти нельзя: остался бы чат без участников, но с
+// сообщениями. «Без звука» уходит вместе с участием — вернувшийся по новому приглашению не
+// должен молча остаться без пушей. Открытую цепочку уведомлений вышедшего закрывает стык
+// уведомлений (NotificationChat): модулей уведомлений ручки не видят.
+apiLeaveChat (FILE body) {
+    IF NOT chatEnabled() THEN { denyChatOff(); RETURN; }
+    LOCAL aId = LONG();
+    LOCAL c = Chat.Chat();
+    IMPORT JSON FROM body AS FILE TO() aId = id;
+
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    c() <- chatById(aId());
+    IF NOT Chat.overIn(c(), currentUser()) THEN { denyChat(); RETURN; }
+    IF NOT clientId(c()) THEN
+        refuse(ownGroupRefusal());
+    IF NOT countMembers(c()) > 1 THEN
+        refuse('Вы последний участник группы — выйти нельзя');
+
+    NEWSESSION NESTED (c) {
+        Chat.in(c(), currentUser()) <- NULL;
+        muted(c(), currentUser()) <- NULL;
+        APPLY;
+        IF canceled() THEN refuse(applyMessage());
+    }
+} @@api;
+
+// --- состав чата ---
+// Участники с теми же ключами, что у apiChatContacts, по имени. Право — участник; не-участнику,
+// на ролевой и на системный чат — 403 тем же denyChat, что у apiChatMessages: состав ролевого
+// чата — все носители роли по всей сети, телефону его не показывают.
+apiChatMembers (LONG id) {
+    IF NOT chatEnabled() THEN { denyChatOff(); RETURN; }
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    LOCAL aId = LONG();
+    aId() <- id;
+    IF NOT Chat.overIn(chatById(aId()), currentUser()) OR chatKind(chatById(aId())) = 'role'
+        OR Chat.id(chatById(aId())) = 'system' THEN {
+        denyChat();
+        RETURN;
+    }
+    EXPORT JSON FROM
+        id = LONG(CustomUser u),
+        name = namePerson(u),
+        hint = contactHint(u)
+    WHERE Chat.in(chatById(aId()), u)
+    ORDER namePerson(u), u;
 } @@api;
 
 // --- задача из сообщения (#37441): HTTP-ручка телефона ---

@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 import 'package:pulse_tasks/app_controllers.dart';
 import 'package:pulse_tasks/data/api_client.dart';
 import 'package:pulse_tasks/data/chat_controller.dart';
+import 'package:pulse_tasks/data/chat_file_cache.dart';
 import 'package:pulse_tasks/data/local_db.dart';
 import 'package:pulse_tasks/data/session.dart';
 import 'package:pulse_tasks/data/settings.dart';
@@ -47,6 +48,15 @@ class _Server {
   /// Сообщения по чату, новые сверху — как отдаёт apiChatMessages.
   final messages = <int, List<Map<String, Object?>>>{};
 
+  /// Ответ apiChatInfo — что умеет чат этого сервера.
+  Map<String, Object?> info = {'enabled': true};
+
+  /// Что сервер делает с принятым POST — например, заводит группу (#38158).
+  void Function(String action, Map<String, dynamic> body)? onPost;
+
+  /// Следующий POST сервер выполнит, а ответ до телефона не дойдёт.
+  bool loseNextResponse = false;
+
   late final Session session;
   late final ApiClient api;
 
@@ -78,14 +88,19 @@ class _Server {
             headers: {'content-type': 'application/json; charset=utf-8'});
       }
       if (request.method == 'POST') {
-        bodies.add((action,
-            (jsonDecode(request.body) as Map).cast<String, dynamic>()));
+        final body = (jsonDecode(request.body) as Map).cast<String, dynamic>();
+        bodies.add((action, body));
+        onPost?.call(action, body);
+        if (loseNextResponse) {
+          loseNextResponse = false;
+          throw const SocketException('ответ потерялся');
+        }
         return http.Response('', 200); // мутации отвечают пустым телом
       }
       final q = request.url.queryParameters;
       switch (action) {
         case 'apiChatInfo':
-          return okJson(jsonEncode([{'enabled': true}]));
+          return okJson(jsonEncode([info]));
         case 'apiChats':
           return okJson(jsonEncode(chats));
         case 'apiChatMessages':
@@ -670,5 +685,179 @@ void main() {
         reason: 'ручки нет — пакета на сервере нет, иконке «Чаты» не место');
     expect(server.session.aiEnabled, isFalse);
     app.dispose();
+  });
+
+  // --- групповые чаты с телефона (#38158) ---
+
+  test('группы: ключ телефона в строке списка и в кэше, «О группе» и «своя» '
+      'по виду и ключу; groupCreate сервера доходит до сессии', () async {
+    final own = ChatSummary.fromJson({
+      'id': 9,
+      'kind': 'group',
+      'name': 'Ночная смена',
+      'members': 4,
+      'clientId': 'k-1',
+    });
+    expect(own.clientId, 'k-1');
+    expect(own.ownGroup, isTrue);
+    expect(own.hasGroupInfo, isTrue);
+    expect(ChatSummary.fromMap(own.toMap()).clientId, 'k-1',
+        reason: 'ключ переживает кэш списка');
+
+    final web = ChatSummary.fromJson({'id': 10, 'kind': 'group'});
+    expect(web.ownGroup, isFalse, reason: 'группа из веба — без ключа');
+    expect(web.hasGroupInfo, isTrue, reason: 'состав смотреть можно');
+    // своя группа, из которой вышли, и в ней осталось двое — по платформе диалог
+    final shrunk = ChatSummary.fromJson(
+        {'id': 11, 'kind': 'dialog', 'peerId': 42, 'clientId': 'k-2'});
+    expect(shrunk.hasGroupInfo, isTrue);
+    expect(shrunk.ownGroup, isTrue);
+    expect(ChatSummary.fromJson(_chatRow(7, 'Иванов И.И.', 42)).hasGroupInfo,
+        isFalse,
+        reason: 'у обычного диалога «О группе» нет');
+    expect(ChatSummary.fromJson({'id': 12, 'kind': 'role'}).hasGroupInfo,
+        isFalse);
+
+    final app = AppControllers(
+        api: server.api, settings: settings, session: server.session);
+    await app.account.updateSettings(settings);
+    server.info = {'enabled': true, 'groupCreate': true};
+    await app.home.refreshChatInfo();
+    expect(server.session.chatEnabled, isTrue);
+    expect(server.session.chatGroupCreate, isTrue);
+    server.info = {'enabled': true};
+    await app.home.refreshChatInfo();
+    expect(server.session.chatGroupCreate, isFalse,
+        reason: 'сервер без ключа — пункта «Новая группа» нет');
+    expect(server.session.chatEnabled, isTrue);
+    app.dispose();
+  });
+
+  test('новая группа: ответ потерялся — повтор с тем же ключом находит ту же '
+      'группу, второй не заводит', () async {
+    await openDb();
+    // сервер как ChatApi.apiCreateGroupChat: повтор ключа — пустой ответ
+    server.onPost = (action, body) {
+      if (action != 'apiCreateGroupChat') return;
+      if (server.chats.any((c) => c['clientId'] == body['clientId'])) return;
+      server.chats.add({
+        'id': 90 + server.chats.length,
+        'kind': 'group',
+        'name': body['name'],
+        'members': (body['userIds'] as List).length + 1,
+        'clientId': body['clientId'],
+        'today': '2026-11-02',
+        'last': [
+          {'id': 500, 'mine': true, 'text': body['text']}
+        ],
+      });
+    };
+    final list = ChatListController(
+        api: server.api,
+        session: server.session,
+        settings: settings,
+        base: base);
+    final photo = File('${docs.path}/shot.jpg')..writeAsBytesSync([1, 2, 3]);
+
+    server.loseNextResponse = true;
+    await expectLater(
+        list.createGroup(
+            clientId: 'k-night',
+            userIds: [42, 43],
+            name: 'Ночная смена',
+            text: 'смена принята',
+            photoPath: photo.path),
+        throwsA(isA<Object>()),
+        reason: 'группа создана, но ответ до телефона не дошёл');
+    final id = await list.createGroup(
+        clientId: 'k-night',
+        userIds: [42, 43],
+        name: 'Ночная смена',
+        text: 'смена принята',
+        photoPath: photo.path);
+
+    expect(server.chats.where((c) => c['clientId'] == 'k-night'), hasLength(1),
+        reason: 'повтор тем же ключом второй группы не заводит');
+    expect(id, server.chats.single['id'], reason: 'группа найдена по ключу');
+    final posts = server.sent('apiCreateGroupChat');
+    expect(posts, hasLength(2));
+    expect(posts.map((b) => b['clientId']).toSet(), {'k-night'});
+    expect(posts.first['userIds'], [42, 43]);
+    expect(posts.first['name'], 'Ночная смена');
+    expect(posts.first['text'], 'смена принята');
+    expect(posts.first['photo'], base64Encode([1, 2, 3]));
+    expect(list.chats.single.clientId, 'k-night',
+        reason: 'список обновлён, ключ в строке');
+
+    // отказ сервера — исключением с его словами, список не трогается
+    server.failWith['apiCreateGroupChat'] = 422;
+    await expectLater(
+        list.createGroup(clientId: 'k-2', userIds: [42], text: 'т'),
+        throwsA(isA<ApiException>()
+            .having((e) => e.refusal, 'отказ по существу', isTrue)));
+  });
+
+  test('выход из группы: телефон забывает чат — строку списка, кэш, отметку, '
+      'неотправленное и вложения; соседний чат цел', () async {
+    final db = await openDb();
+    server.chats = [
+      {
+        'id': 9,
+        'kind': 'group',
+        'name': 'Ночная смена',
+        'members': 3,
+        'clientId': 'k-9',
+        'today': '2026-11-02',
+      },
+      {..._chatRow(7, 'Иванов И.И.', 42)},
+    ];
+    final list = ChatListController(
+        api: server.api,
+        session: server.session,
+        settings: settings,
+        base: base);
+    await list.refresh();
+    await db.chats.replaceMessageRange(9, [
+      ChatMessage.fromJson({
+        ..._msgRow(51, 'фото'),
+        'file': {'name': 'Фото', 'image': true}
+      }),
+      ChatMessage.fromJson(_msgRow(50, 'привет')),
+    ]);
+    await db.chats.replaceMessageRange(7, [
+      ChatMessage.fromJson(_msgRow(60, 'другой чат')),
+    ]);
+    await db.chats.markRead(9, 51);
+    final dir = await ChatFileCache.directory(db.userKey);
+    dir.createSync(recursive: true);
+    final thumb = File('${dir.path}/m_51_t.jpg')..writeAsBytesSync([1]);
+    final outgoing = File('${dir.path}/out.jpg')..writeAsBytesSync([2]);
+    await db.chats.enqueueMessage('q-1',
+        chatId: 9,
+        text: 'не ушло',
+        photoPath: outgoing.path,
+        createdAtIso: '2026-11-02T10:00:00');
+    await db.chats.enqueueMessage('q-2',
+        chatId: 7, text: 'ждёт связи', createdAtIso: '2026-11-02T10:00:00');
+
+    server.down = true; // экран открыт без связи — забывать это не мешает
+    final c = ChatConversationController(db: db, api: server.api, chatId: 9);
+    await c.load();
+    await c.forget();
+    c.dispose();
+
+    expect(await db.chats.getChat(9), isNull);
+    expect(await db.chats.getMessages(9), isEmpty);
+    expect(await db.chats.getReadMark(9), isNull);
+    expect(await db.chats.getOutbox(chatId: 9), isEmpty);
+    expect(thumb.existsSync(), isFalse, reason: 'скачанное вложение стёрто');
+    expect(outgoing.existsSync(), isFalse, reason: 'фото неотправленного стёрто');
+    expect(await db.chats.getChat(7), isNotNull);
+    expect(await db.chats.getMessages(7), hasLength(1));
+    expect(await db.chats.getOutbox(chatId: 7), hasLength(1));
+    final ops = await loadUnsentOps(db);
+    expect(ops.where((o) => o.kind == UnsentKind.chat).map((o) => o.taskId),
+        ['7'],
+        reason: 'в «Не отправлено» строк вышедшего чата нет');
   });
 }

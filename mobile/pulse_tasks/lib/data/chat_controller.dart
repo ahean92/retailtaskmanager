@@ -259,6 +259,34 @@ class ChatListController extends ChangeNotifier with QuietAfterDispose {
     }
   }
 
+  /// Новая группа (#38158). Вызов ждём: без связи группа не создаётся, отказ и
+  /// обрыв уходят вызывающему исключением — экран показывает причину, а введённое
+  /// остаётся на нём. Успех — список с сервера, и группа находится в нём по своему
+  /// ключу, в том числе когда ответ на прошлое «Создать» потерялся и повтор с тем же
+  /// [clientId] вернулся пустым. null — группа создана, но список не доехал: она
+  /// появится при синхронизации.
+  Future<int?> createGroup(
+      {required String clientId,
+      required List<int> userIds,
+      String? name,
+      String? text,
+      String? photoPath}) async {
+    final photo = photoPath == null
+        ? null
+        : base64Encode(await File(photoPath).readAsBytes());
+    await api.createGroupChat(
+        clientId: clientId,
+        userIds: userIds,
+        name: name,
+        text: text,
+        photo: photo);
+    await refresh();
+    for (final c in chats) {
+      if (c.clientId == clientId) return c.id;
+    }
+    return null;
+  }
+
   /// Диалог этого собеседника, если он уже есть в кэше, — id для открытия
   /// переписки: существующий диалог открывают, а не заводят новый.
   Future<int?> dialogWith(int userId) async {
@@ -512,6 +540,10 @@ class ChatConversationController extends ConversationController {
   /// второй запрос страницы на неотвеченный первый.
   bool _refreshing = false;
 
+  /// Конец тика в полёте — его дожидается [forget]: страница, приехавшая после
+  /// уборки, вернула бы забытый чат в кэш.
+  Future<void>? _tick;
+
   /// Сервер отказал в этом чате навсегда (403 — доступа нет, 404 — чата нет):
   /// опрос остановлен и с возвратом приложения на экран не заводится.
   bool _denied = false;
@@ -546,6 +578,8 @@ class ChatConversationController extends ConversationController {
     if (disposed || _denied || loading || syncing || _refreshing) return;
     _refreshing = true;
     final before = _shown();
+    final tick = Completer<void>();
+    _tick = tick.future;
     try {
       final failure = await drain.attempt(() async {
         await syncAll();
@@ -554,6 +588,7 @@ class ChatConversationController extends ConversationController {
       if (failure != null && _refusedForGood(failure)) _stopForGood();
     } finally {
       _refreshing = false;
+      tick.complete();
     }
     if (_shown() != before) notifyListeners();
   }
@@ -705,6 +740,32 @@ class ChatConversationController extends ConversationController {
     notifyListeners();
   }
 
+  // --- выход из группы ---
+
+  /// Человек вышел из группы (#38158) — телефон забывает чат: строку списка, кэш
+  /// сообщений, отметку, неотправленное и скачанные вложения, в том числе истории,
+  /// подгруженной на время экрана. Опрос останавливается навсегда, а тик в полёте
+  /// дожидается: иначе его страница вернула бы чат в кэш уже после уборки.
+  Future<void> forget() async {
+    final id = chatId;
+    if (id == null) return;
+    _stopForGood();
+    await _tick;
+    final gone = await db.chats.forgetChat(id);
+    final images = {
+      ...gone.images,
+      for (final m in items)
+        if (m.fileImage && !m.pending) m.id,
+    };
+    for (final messageId in images) {
+      await _files.evict(messageId);
+    }
+    await deleteFiles(gone.photos);
+    items = const [];
+    chat = null;
+    queueChanged();
+  }
+
   // --- вложения ---
 
   /// Файл вложения: с диска, если уже скачан, иначе из сети (и на диск). null — ни
@@ -829,5 +890,78 @@ class ChatContactsController extends ChangeNotifier {
   Future<void> _show(List<ChatContact> list) async {
     items = list;
     if (!_disposed) notifyListeners();
+  }
+}
+
+/// «О группе» (#38158): состав чата с сервера и два действия своей группы —
+/// добавить участника и выйти. Всё без очереди, как «Без звука»: вызов ждём, отказ
+/// — причиной. Состав в кэше не лежит: без связи экран говорит «Нет связи» и
+/// предлагает повторить.
+class ChatMembersController extends ChangeNotifier {
+  final ApiClient api;
+  final int chatId;
+
+  ChatMembersController({required this.api, required this.chatId});
+
+  List<ChatContact> members = const [];
+
+  /// Состав пришёл с сервера хотя бы раз — до этого действий с ним нет.
+  bool loaded = false;
+  bool loading = false;
+
+  /// Почему состав не загрузился; null — загрузился или ещё грузится.
+  String? error;
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> load() async {
+    loading = true;
+    error = null;
+    _changed();
+    try {
+      members = await api.fetchChatMembers(chatId);
+      loaded = true;
+    } catch (e) {
+      error = loadFailureText(e, offline: 'Нет связи');
+    } finally {
+      loading = false;
+      _changed();
+    }
+  }
+
+  /// Добавить выбранных по одному: отказ по одному не мешает остальным, обрыв
+  /// связи прекращает попытки. Возвращает причины отказов «Имя: причина»; состав
+  /// перечитывается в любом случае.
+  Future<List<String>> add(List<ChatContact> picked) async {
+    final refusals = <String>[];
+    for (final p in picked) {
+      try {
+        await api.addChatMember(chatId, p.userId);
+      } catch (e) {
+        refusals.add('${p.name ?? 'Без имени'}: ${failureReason(e)}');
+        if (isNetworkFailure(e)) break;
+      }
+    }
+    await load();
+    return refusals;
+  }
+
+  /// Выйти из группы. 403 — участника в чате уже нет (ответ на прошлый выход
+  /// потерялся или его убрали в вебе): итог тот же, и телефон забывает чат так же.
+  Future<void> leave() async {
+    try {
+      await api.leaveChat(chatId);
+    } on ApiException catch (e) {
+      if (e.status != 403) rethrow;
+    }
   }
 }

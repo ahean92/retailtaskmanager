@@ -119,6 +119,7 @@ class LocalDbSchema {
     _Migration(40, _v40),
     _Migration(41, _createClientErrorsTable),
     _Migration(42, _dropChecklistTables),
+    _Migration(43, _v43),
   ];
 
   static Future<void> onUpgrade(Database db, int oldV, int newV) async {
@@ -598,6 +599,16 @@ class LocalDbSchema {
       )''');
   }
 
+  /// v43: ключ телефона у группы, созданной с телефона (`clientId` из apiChats, #38158).
+  /// NULL у прежних строк честен до следующей синхронизации списка. Гвард — как у v40:
+  /// v37 этим же обновлением создаёт таблицу уже с колонкой.
+  static Future<void> _v43(Database db) async {
+    if (await _hasTable(db, 'chat_cache') &&
+        !await _hasColumn(db, 'chat_cache', 'clientId')) {
+      await db.execute('ALTER TABLE chat_cache ADD COLUMN clientId TEXT');
+    }
+  }
+
   /// v42: убрать таблицы прежнего движка чек-листов вместе с тем, что в них осталось.
   static Future<void> _dropChecklistTables(Database db) async {
     for (final t in const [
@@ -872,7 +883,7 @@ class LocalDbSchema {
   /// у двух сообщений одной секунды время одинаковое, а id разный (см. ChatApi).
   /// Цитата ответа и вложение лежат в строке сообщения развёрнуто: replyTo{id,
   /// author, text} и file{name, image} приходят из ответа целиком и отдельно не
-  /// запрашиваются.
+  /// запрашиваются. chat_cache.clientId (v43) — ключ группы, созданной с телефона.
   static Future<void> _createChatTables(Database db) async {
     await db.execute('''
       CREATE TABLE chat_cache (
@@ -890,7 +901,8 @@ class LocalDbSchema {
         lastAt TEXT,
         lastText TEXT,
         lastPhoto INTEGER NOT NULL DEFAULT 0,
-        today TEXT
+        today TEXT,
+        clientId TEXT
       )''');
     await db.execute('''
       CREATE TABLE chat_message_cache (

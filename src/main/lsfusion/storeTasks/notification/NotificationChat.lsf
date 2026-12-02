@@ -130,6 +130,12 @@ closeChatThread (TaskPerformer p, Chat.Chat c) {
 WHEN CHANGED(Chat.unreadMessages(Chat.Chat c, CustomUser u)) AND NOT Chat.unreadMessages(c, u) DO
     closeChatThread(performer(u), c);
 
+// Вышел из чата (ChatApi.apiLeaveChat или веб-форма состава) — цепочка тоже закрыта: статусы
+// его сообщений платформа не трогает, непрочитанное не обнулится, и цепочка висела бы
+// открытой — вернувшегося в группу первое же сообщение слило бы в старую запись.
+WHEN DROPPED(Chat.in(Chat.Chat c, CustomUser u)) DO
+    closeChatThread(performer(u), c);
+
 // Событие навешено на САМО сообщение, а не на ручку отправки: пуш уходит откуда бы
 // сообщение ни пришло — из веб-формы, из события ERP (sendMessage, как у Санты) или с
 // телефона. Адресаты — участники (overIn: и состав ролевого чата), кроме автора — по

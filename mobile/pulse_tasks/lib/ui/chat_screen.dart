@@ -11,6 +11,7 @@ import '../data/task_repository.dart';
 import '../data/unsent.dart';
 import '../models/chat.dart';
 import '../models/quick_create.dart';
+import 'chat_group_screen.dart';
 import 'quick_create_screen.dart';
 import 'theme.dart';
 import 'widgets/ds.dart';
@@ -24,7 +25,8 @@ import 'widgets/task_photo.dart';
 /// нажатие — меню сообщения: «Ответить» и «Создать задачу» (#37441, дизайн-док этап 2: сообщение превращается
 /// в поручение, в чат уходит ответ «Создана задача ST…»); фото —
 /// миниатюрой и во весь экран; в чате «только чтение» вместо поля ввода — строка
-/// «Только чтение»; в меню — «Выключить звук»/«Включить звук». Открытая переписка опрашивает сервер
+/// «Только чтение»; в меню — «Выключить звук»/«Включить звук» и у групп «О группе»
+/// (#38158: состав, а в своей группе — добавить участника и выйти). Открытая переписка опрашивает сервер
 /// каждые 10 секунд и гасит непрочитанное при показе; сообщение пишется и без
 /// связи — пузырём с часиками (ChatConversationController).
 class ChatScreen extends StatefulWidget {
@@ -211,11 +213,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           // звук чата — у серверного чата; локальный диалог заглушить нельзя,
           // пока сервер его не создал. Действие всегда глаголом: что произойдёт
-          // по тапу — «Выключить звук» у звучащего, «Включить звук» у тихого
+          // по тапу — «Выключить звук» у звучащего, «Включить звук» у тихого.
+          // «О группе» — у группы и у своей группы, ставшей по составу диалогом
           if (_c.chatId != null)
             PopupMenuButton<String>(
-              onSelected: (_) => _toggleMute(),
+              onSelected: (v) =>
+                  v == 'group' ? _openGroupInfo() : _toggleMute(),
               itemBuilder: (_) => [
+                if (chat?.hasGroupInfo ?? false)
+                  PopupMenuItem(
+                    value: 'group',
+                    child: Row(
+                      children: [
+                        Icon(Icons.group_outlined,
+                            size: 20, color: Wms.primary),
+                        const SizedBox(width: 12),
+                        const Text('О группе'),
+                      ],
+                    ),
+                  ),
                 PopupMenuItem(
                   value: 'mute',
                   child: Row(
@@ -678,6 +694,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _discard(String clientId) async {
     await _c.discard(clientId);
+  }
+
+  /// «О группе» (#38158). Вышел из группы — телефон забывает чат (кэш, вложения,
+  /// неотправленное), список перечитывается, переписка закрывается.
+  Future<void> _openGroupInfo() async {
+    final chat = _c.chat;
+    if (chat == null) return;
+    final left = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => ChatGroupInfoScreen(chat: chat)));
+    if (left != true || !mounted) return;
+    final list = context.read<ChatListController>();
+    final nav = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    await _c.forget();
+    await list.loadLocal();
+    unawaited(list.refresh());
+    if (!mounted) return;
+    nav.pop();
+    messenger.showSnackBar(SnackBar(
+        content: Text('Вы вышли из группы «${chat.name ?? 'Группа'}»')));
   }
 
   /// Переключить звук без очереди: вызов ждём и при отказе говорим почему — кэш списка

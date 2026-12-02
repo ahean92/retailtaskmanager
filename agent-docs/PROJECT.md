@@ -193,7 +193,7 @@ MITE (телеметрия оборудования живёт там, сюда 
 | Приёмка | `AcceptanceApi` | `apiAcceptTask`, `apiReturnTask` |
 | Оспаривание итога | `DisputeApi` | `apiDisputeExecution` — телефон пока не зовёт |
 | Переписка и файлы | `TaskCommentApi`, `TaskFileApi`, `TaskWatcherApi` | лента комментариев, файлы задачи, подписка |
-| Чат | `ChatApi` | `apiChatInfo`, `apiChats`, `apiChatMessages`, `apiAddChatMessage`, `apiMarkChatRead`, `apiMarkChatDelivered`, `apiChatFile`, `apiChatContacts`, `apiSetChatMuted`, `apiCreateTaskFromMessage` |
+| Чат | `ChatApi` | `apiChatInfo`, `apiChats`, `apiChatMessages`, `apiAddChatMessage`, `apiMarkChatRead`, `apiMarkChatDelivered`, `apiChatFile`, `apiChatContacts`, `apiSetChatMuted`, `apiCreateGroupChat`, `apiAddChatMember`, `apiLeaveChat`, `apiChatMembers`, `apiCreateTaskFromMessage` |
 | Маршрут | `RouteApi` | `apiRoute`, `apiBuildRoute`, `apiRouteOrder` |
 | Главная и создание | `HomeApi`, `QuickActionApi`, `BrandingApi` | блоки главной, объекты, пресеты, шаблоны, исполнители, оформление |
 | Уведомления | `NotificationApi`, `DeviceApi` | лента, отметка прочтения, регистрация устройства |

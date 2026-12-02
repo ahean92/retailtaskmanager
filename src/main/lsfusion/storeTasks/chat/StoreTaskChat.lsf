@@ -30,6 +30,14 @@ NAMESPACE StoreTask;
 clientId 'Ключ клиента' = DATA STRING[36] (Chat.Message) TABLE message INDEXED;
 messageByClientId = GROUP AGGR Chat.Message m BY clientId(m);
 
+// Тот же ключ у группы, созданной с телефона (ChatApi.apiCreateGroupChat): по нему сервер
+// узнаёт повтор создания, а телефон находит свою группу в списке (apiChats.clientId) — и
+// когда ответ на создание потерялся. Ключ есть только у групп телефона, и по нему же
+// отличается «своя группа», где с телефона можно добавить участника и выйти: чаты-события
+// ERP и группы из веба ведёт хост или офис.
+clientId 'Ключ клиента' = DATA STRING[36] (Chat.Chat) TABLE chat INDEXED;
+chatByClientId = GROUP AGGR Chat.Chat c BY clientId(c);
+
 // === «без звука» ===
 // Чаты-события шумные: «Новый заказ» пишет на каждую смену статуса каждого заказа.
 // Сообщения приходят и считаются непрочитанными, пуша по ним нет. Ложится в
@@ -71,6 +79,13 @@ member1st (Chat.Chat c) = GROUP MIN CustomUser u IF Chat.in(c, u);
 member2nd (Chat.Chat c) = GROUP MIN CustomUser u IF Chat.in(c, u) AND NOT u = member1st(c);
 member3rd (Chat.Chat c) = GROUP MIN CustomUser u IF Chat.in(c, u) AND NOT u = member1st(c) AND NOT u = member2nd(c);
 countMembers (Chat.Chat c) = GROUP SUM 1 IF Chat.in(c, CustomUser u);
+
+// === размер группы с телефона ===
+// Не больше 51 участника вместе с создателем — и при создании, и при добавлении. Сообщение в
+// группу — строка статуса и пуш каждому получателю по очереди (две сотни получателей —
+// около минуты, замер #37367), потолок держит этот размах. Снизу при создании — трое вместе
+// с создателем: двое по платформе уже диалог (Chat.isDialog).
+maxGroupMembers () = 51;
 
 firstMembersName (Chat.Chat c) = GROUP CONCAT namePerson(CustomUser u)
     IF Chat.in(c, u) AND (u = member1st(c) OR u = member2nd(c) OR u = member3rd(c)), ', ' ORDER u;

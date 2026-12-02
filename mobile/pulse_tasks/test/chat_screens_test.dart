@@ -40,6 +40,16 @@ class _Server {
   /// Что сервер делает с принятым POST (действие, тело) — например, заводит диалог.
   void Function(String action, Map<String, dynamic> body)? onPost;
 
+  /// Коллеги apiChatContacts и состав чатов apiChatMembers (#38158).
+  List<Map<String, Object?>> contacts = [];
+  final members = <int, List<Map<String, Object?>>>{};
+
+  /// Запись не доходит до сервера: связи нет.
+  bool postDown = false;
+
+  /// Тела принятых POST — по порядку.
+  final posts = <(String, Map<String, dynamic>)>[];
+
   late final Session session;
   late final ApiClient api;
 
@@ -54,8 +64,10 @@ class _Server {
     api = ApiClient(settings, session, client: MockClient((request) async {
       final action = actionOf(request);
       if (request.method == 'POST') {
-        onPost?.call(
-            action, (jsonDecode(request.body) as Map).cast<String, dynamic>());
+        if (postDown) throw const SocketException('нет сети');
+        final body = (jsonDecode(request.body) as Map).cast<String, dynamic>();
+        posts.add((action, body));
+        onPost?.call(action, body);
         return http.Response('', 200);
       }
       switch (action) {
@@ -72,6 +84,11 @@ class _Server {
           final at =
               before == null ? -1 : all.indexWhere((m) => m['id'] == before);
           return okJson(jsonEncode(all.skip(at + 1).take(limit).toList()));
+        case 'apiChatContacts':
+          return okJson(jsonEncode(contacts));
+        case 'apiChatMembers':
+          final id = int.parse(request.url.queryParameters['id']!);
+          return okJson(jsonEncode(members[id] ?? const []));
         default:
           return okJson('[]');
       }
@@ -654,6 +671,307 @@ void main() {
 
       expect(find.text('Текст и вложение сообщения переносятся в задачу'),
           findsOneWidget);
+      app.dispose();
+    });
+  });
+
+  // --- групповые чаты с телефона (#38158) ---
+
+  /// Сервер заводит группу, как ChatApi.apiCreateGroupChat: повтор ключа — без
+  /// второй группы; в составе создатель и выбранные.
+  void serveGroups() {
+    server.contacts = [
+      {'id': 42, 'name': 'Иванов И.И.', 'hint': 'Директор · Магазин 12'},
+      {'id': 43, 'name': 'Петрова А.А.'},
+      {'id': 44, 'name': 'Сидоров С.С.'},
+    ];
+    server.onPost = (action, body) {
+      if (action != 'apiCreateGroupChat') return;
+      if (server.chats.any((c) => c['clientId'] == body['clientId'])) return;
+      final ids = (body['userIds'] as List).cast<int>();
+      server.chats.add({
+        'id': 70,
+        'kind': 'group',
+        'name': body['name'],
+        'members': ids.length + 1,
+        'clientId': body['clientId'],
+        'today': '2026-11-02',
+        'last': [
+          {'id': 300, 'mine': true, 'text': body['text']}
+        ],
+      });
+      server.messages[70] = [
+        {
+          'id': 300,
+          'authorId': 7,
+          'author': 'Кузнецов К.К.',
+          'mine': true,
+          'dateTime': '2026-11-02 10:00:00',
+          'text': body['text'],
+          'status': 'sent',
+        },
+      ];
+      server.members[70] = [
+        {'id': 7, 'name': 'Кузнецов К.К.'},
+        for (final c in server.contacts)
+          if (ids.contains(c['id'])) c,
+      ];
+    };
+  }
+
+  /// Докрутить переходы экранов: pump без времени анимацию не двигает, и
+  /// закрытый экран оставался бы в дереве до конца перехода.
+  Future<void> settleRoutes(WidgetTester tester) async {
+    for (var i = 0; i < 10; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  /// Открыть пункт меню: тап, анимация меню, тап по пункту, переход экрана.
+  Future<void> pickMenu(WidgetTester tester, Finder button, String item) async {
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    // пункт меню — поверх экрана, последним в дереве (у пустого списка та же
+    // подпись есть и у кнопки под заголовком)
+    await tester.tap(find.text(item).last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  /// Список → «Новая группа» → Иванов и Петрова → «Далее» → имя и текст.
+  Future<void> fillNewGroup(WidgetTester tester) async {
+    await pickMenu(tester, find.byTooltip('Новый чат'), 'Новая группа');
+    await _waitFor(tester, find.text('Петрова А.А.'));
+    expect(find.text('Далее'), findsOneWidget);
+    await tester.tap(find.text('Иванов И.И.'));
+    await tester.pump();
+    await tester.tap(find.text('Петрова А.А.'));
+    await tester.pump();
+    await tester.tap(find.text('Далее · 2'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Название группы'), 'Ночная смена');
+    await tester.enterText(
+        find.widgetWithText(TextField, 'Первое сообщение'), 'смена принята');
+    await tester.pump();
+  }
+
+  testWidgets('список: «Новая группа» — только когда сервер умеет группы',
+      (tester) async {
+    await tester.runAsync(() async {
+      final app = await _app(settings, server);
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: const MaterialApp(home: ChatListScreen()),
+      ));
+      await tester.pump();
+      expect(find.byTooltip('Новый диалог'), findsOneWidget);
+      expect(find.byTooltip('Новый чат'), findsNothing);
+      expect(find.text('Новая группа'), findsNothing,
+          reason: 'сервер без groupCreate — пункта нет');
+
+      server.session.chatGroupCreate = true;
+      app.chat.loadLocal(); // список перерисовывается
+      await _settle(tester);
+      expect(find.text('Новая группа'), findsOneWidget,
+          reason: 'в пустом списке — вторая кнопка');
+      await tester.tap(find.byTooltip('Новый чат'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Новый диалог'), findsWidgets);
+      expect(find.text('Новая группа'), findsWidgets);
+      app.dispose();
+    });
+  });
+
+  testWidgets('новая группа: два коллеги, имя и текст — группа открыта, в списке '
+      'одна, «О группе» показывает троих и действия своей группы', (tester) async {
+    await tester.runAsync(() async {
+      serveGroups();
+      final app = await _app(settings, server);
+      server.session.chatGroupCreate = true;
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: const MaterialApp(home: ChatListScreen()),
+      ));
+      await tester.pump();
+      await fillNewGroup(tester);
+      await tester.tap(find.text('Создать'));
+      await tester.pump();
+      await _waitFor(tester, find.byType(ChatScreen));
+      await settleRoutes(tester);
+      await _waitFor(tester, find.text('смена принята'));
+
+      expect(find.text('Ночная смена'), findsOneWidget,
+          reason: 'открыта переписка новой группы');
+      expect(find.text('смена принята'), findsOneWidget);
+      final created = [
+        for (final p in server.posts)
+          if (p.$1 == 'apiCreateGroupChat') p.$2
+      ];
+      expect(created, hasLength(1));
+      expect(created.single['userIds'], [42, 43]);
+      expect(created.single['name'], 'Ночная смена');
+      expect(app.chat.chats.where((c) => c.clientId != null), hasLength(1),
+          reason: 'в списке группа одна');
+
+      await pickMenu(
+          tester, find.byType(PopupMenuButton<String>), 'О группе');
+      await _waitFor(tester, find.text('3 участника'));
+      expect(find.text('3 участника'), findsOneWidget);
+      expect(find.text('Петрова А.А.'), findsOneWidget);
+      expect(find.text('Директор · Магазин 12'), findsOneWidget,
+          reason: 'подсказка «кто это»');
+      expect(find.text('Добавить участника'), findsOneWidget);
+      expect(find.text('Выйти из группы'), findsOneWidget);
+      app.dispose();
+    });
+  });
+
+  testWidgets('новая группа без связи: «Создать» объясняет причину, введённое на '
+      'экране; со связью — тем же ключом', (tester) async {
+    await tester.runAsync(() async {
+      serveGroups();
+      final app = await _app(settings, server);
+      server.session.chatGroupCreate = true;
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: const MaterialApp(home: ChatListScreen()),
+      ));
+      await tester.pump();
+      await fillNewGroup(tester);
+      server.postDown = true;
+      await tester.tap(find.text('Создать'));
+      await tester.pump();
+      await _waitFor(tester, find.textContaining('Нет связи'));
+
+      expect(find.textContaining('Нет связи'), findsOneWidget);
+      expect(find.text('Ночная смена'), findsOneWidget,
+          reason: 'имя осталось в поле');
+      expect(find.text('смена принята'), findsOneWidget,
+          reason: 'текст остался в поле');
+      expect(find.text('Создать'), findsOneWidget, reason: 'экран на месте');
+      expect(server.chats, isEmpty);
+
+      server.postDown = false;
+      await tester.tap(find.text('Создать'));
+      await tester.pump();
+      await _waitFor(tester, find.byType(ChatScreen));
+      await settleRoutes(tester);
+      expect(server.chats, hasLength(1));
+      expect(find.text('Создать'), findsNothing,
+          reason: 'со связью создано — открыта переписка');
+      app.dispose();
+    });
+  });
+
+  testWidgets('«О группе»: в группе из веба — только состав; у диалога и у '
+      'ролевого чата пункта нет', (tester) async {
+    await tester.runAsync(() async {
+      server.chats = [
+        {'id': 8, 'kind': 'group', 'name': 'Смена закрыта', 'members': 2,
+          'today': '2026-11-02'},
+        {'id': 7, 'kind': 'dialog', 'name': 'Иванов И.И.', 'peerId': 42,
+          'members': 2, 'today': '2026-11-02'},
+        {'id': 6, 'kind': 'role', 'name': 'Роль: Продавец', 'members': 200,
+          'readonly': true, 'today': '2026-11-02'},
+      ];
+      server.members[8] = [
+        {'id': 7, 'name': 'Кузнецов К.К.'},
+        {'id': 42, 'name': 'Иванов И.И.'},
+      ];
+      final app = await _app(settings, server);
+      await app.chat.refresh();
+
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: const MaterialApp(home: ChatScreen(chatId: 8)),
+      ));
+      await tester.pump();
+      await _waitFor(tester, find.text('Смена закрыта'));
+      await pickMenu(
+          tester, find.byType(PopupMenuButton<String>), 'О группе');
+      await _waitFor(tester, find.text('2 участника'));
+      expect(find.text('Иванов И.И.'), findsOneWidget);
+      expect(find.text('Добавить участника'), findsNothing,
+          reason: 'группа из веба: составом управляет офис');
+      expect(find.text('Выйти из группы'), findsNothing);
+
+      for (final id in [7, 6]) {
+        // чистое дерево: меню и переход прошлого чата не должны заслонять этот
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(MultiProvider(
+          providers: app.providers,
+          child: MaterialApp(home: ChatScreen(chatId: id)),
+        ));
+        await tester.pump();
+        await _settle(tester);
+        await tester.tap(find.byType(PopupMenuButton<String>));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Выключить звук'), findsOneWidget,
+            reason: 'меню чата $id открыто');
+        expect(find.text('О группе'), findsNothing, reason: 'чат $id');
+      }
+      app.dispose();
+    });
+  });
+
+  testWidgets('выйти из своей группы: подтверждение, переписка закрыта, на '
+      'телефоне от группы ничего не осталось', (tester) async {
+    await tester.runAsync(() async {
+      server.chats = [
+        {'id': 9, 'kind': 'group', 'name': 'Ночная смена', 'members': 3,
+          'clientId': 'k-9', 'today': '2026-11-02',
+          'last': [ {'id': 40, 'author': 'Иванов И.И.', 'text': 'кто на смене?'}]},
+      ];
+      server.messages[9] = [
+        {'id': 40, 'authorId': 42, 'author': 'Иванов И.И.',
+          'dateTime': '2026-11-02 09:00:00', 'text': 'кто на смене?'},
+      ];
+      server.members[9] = [
+        {'id': 7, 'name': 'Кузнецов К.К.'},
+        {'id': 42, 'name': 'Иванов И.И.'},
+        {'id': 43, 'name': 'Петрова А.А.'},
+      ];
+      server.onPost = (action, body) {
+        if (action == 'apiLeaveChat') server.chats.clear();
+      };
+      final app = await _app(settings, server);
+      await app.chat.refresh();
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: const MaterialApp(home: ChatListScreen()),
+      ));
+      await tester.pump();
+      await tester.tap(find.text('Ночная смена'));
+      await tester.pump();
+      await _waitFor(tester, find.text('кто на смене?'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await pickMenu(
+          tester, find.byType(PopupMenuButton<String>), 'О группе');
+      await _waitFor(tester, find.text('Выйти из группы'));
+      await tester.tap(find.text('Выйти из группы'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.textContaining('История останется у остальных'),
+          findsOneWidget);
+      await tester.tap(find.text('Выйти'));
+      await tester.pump();
+      await _waitFor(tester, find.textContaining('Вы вышли из группы'));
+      await settleRoutes(tester);
+
+      expect(find.text('Чаты'), findsOneWidget, reason: 'вернулись в список');
+      expect(find.text('Ночная смена'), findsNothing,
+          reason: 'группы в списке нет');
+      expect(server.posts.where((p) => p.$1 == 'apiLeaveChat'), hasLength(1));
+      final db = app.chat.base.db!;
+      expect(await db.chats.getChat(9), isNull);
+      expect(await db.chats.getMessages(9), isEmpty,
+          reason: 'кэш переписки забыт');
       app.dispose();
     });
   });
