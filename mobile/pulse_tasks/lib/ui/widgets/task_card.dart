@@ -80,8 +80,13 @@ class TaskCard extends StatelessWidget {
   /// Пилюля статуса — Flexible: длинный этап («Отправлена на согласование
   /// региональному руководителю») режется многоточием, а не вылезает за край
   /// карточки — как в шапке карточки задачи и на экране результата.
+  ///
+  /// Только тип, без «деталей» (subtitle), — как в шапке карточки задачи: у
+  /// поручения и замечания детали — само название задачи, стоящее заголовком
+  /// строкой ниже, у бланка — имя шаблона (у задач по графику оно же и название),
+  /// и рядом со статусом от него оставалось нечитаемое «Приёмк…».
   Widget _typeRow(Task t) {
-    final typeLabel = [t.type, t.subtitle].whereType<String>().join(' · ');
+    final typeLabel = t.type ?? '';
     return Row(
       children: [
         Container(
@@ -105,10 +110,15 @@ class TaskCard extends StatelessWidget {
           ),
         ),
         Flexible(
-          child: DsChip(
-            view.statusName ?? view.statusId ?? '—',
-            tone: dsToneOf(view.statusId),
-            compact: true,
+          // к правому краю: Flexible делит строку с типом пополам, и без Align
+          // пилюля стояла бы в начале своей половины — посреди карточки
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: DsChip(
+              view.statusName ?? view.statusId ?? '—',
+              tone: dsToneOf(view.statusId),
+              compact: true,
+            ),
           ),
         ),
       ],

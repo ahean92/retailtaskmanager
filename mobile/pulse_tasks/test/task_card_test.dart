@@ -86,12 +86,28 @@ void main() {
       expect(find.text('Просрочено на $days дн.'), findsOneWidget);
       expect(find.text('${year - 1}-08-30'), findsNothing);
 
-      // тип — ярусом над заголовком, статус — чипом справа
-      final typeY = tester
-          .getTopLeft(find.text('Проверка по чек-листу · Открытие магазина'))
-          .dy;
+      // тип — ярусом над заголовком, статус — чипом справа; имени шаблона
+      // (subtitle) в ярусе нет — рядом со статусом от него оставалось «Откры…»
+      final typeY = tester.getTopLeft(find.text('Проверка по чек-листу')).dy;
+      expect(find.textContaining('Открытие магазина'), findsNothing);
       final titleY = tester.getTopLeft(find.text('Проверка кассовой зоны')).dy;
       expect(titleY, greaterThan(typeY));
+    });
+
+    testWidgets('у поручения детали — само название: над заголовком только тип',
+        (tester) async {
+      await _pump(
+          tester,
+          const Task(
+              id: 'ST1',
+              name: 'Находка 4: отмена',
+              subtitle: 'Находка 4: отмена',
+              type: 'Поручение'));
+      expect(_cardTexts(tester), ['Поручение', 'Новая', 'Находка 4: отмена'],
+          reason: 'название один раз — заголовком, не «Поручение · Находка…»');
+      // пилюля статуса — в правом верхнем углу (поле 16 + отступ 14 + свой
+      // отступ пилюли), а не посреди строки за коротким типом
+      expect(tester.getRect(find.text('Новая')).right, greaterThan(360 - 30 - 16));
     });
 
     testWidgets('названия нет — заголовком становится объект', (tester) async {
