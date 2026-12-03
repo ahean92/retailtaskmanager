@@ -1,4 +1,8 @@
+import 'dart:math' as math;
+import 'dart:ui' show BoxHeightStyle;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -48,9 +52,12 @@ class HomeHtml extends StatelessWidget {
   }
 }
 
-/// Верх содержимого высотой [height]: свёрнутый текст обрезается без жалоб на
+/// Верх содержимого высотой около [height]: свёрнутый текст обрезается без жалоб на
 /// переполнение (Column под ConstrainedBox их сыпал), а [onLong] узнаёт, длиннее ли
-/// текст свёрнутого вида — короткому «Читать полностью» не нужно.
+/// текст свёрнутого вида — короткому «Читать полностью» не нужно. Срез доводится до
+/// низа строки, через которую прошёл бы: у HTML нет одной сетки строк (у абзаца и
+/// списка свои отступы), и ровная высота резала строку пополам. Последняя строка
+/// длинного текста затухает — видно, что дальше есть ещё.
 class _Folded extends StatefulWidget {
   final double height;
   final Widget child;
@@ -63,29 +70,74 @@ class _Folded extends StatefulWidget {
 }
 
 class _FoldedState extends State<_Folded> {
-  final ScrollController _clip = ScrollController();
+  final GlobalKey _content = GlobalKey();
 
-  @override
-  void dispose() {
-    _clip.dispose();
-    super.dispose();
-  }
+  /// Затухание — примерно строка текста.
+  static const _fade = 20.0;
+
+  /// Высота среза — [_Folded.height], доведённая до низа строки; до первого замера
+  /// не известна.
+  double? _cut;
+  bool _long = false;
 
   @override
   Widget build(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _clip.hasClients) {
-        widget.onLong(_clip.position.maxScrollExtent > 0);
-      }
-    });
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: widget.height),
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    final top = ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: _cut ?? widget.height),
       child: SingleChildScrollView(
-        controller: _clip,
         physics: const NeverScrollableScrollPhysics(),
-        child: widget.child,
+        child: KeyedSubtree(key: _content, child: widget.child),
       ),
     );
+    if (!_long) return top;
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (r) => LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: const [Colors.black, Colors.transparent],
+        stops: [(1 - _fade / r.height).clamp(0.0, 1.0), 1],
+      ).createShader(r),
+      child: top,
+    );
+  }
+
+  void _measure() {
+    final root = _content.currentContext?.findRenderObject();
+    if (!mounted || root is! RenderBox || !root.hasSize) return;
+    final cut = _lineBottom(root, widget.height);
+    final long = root.size.height > cut + 0.5;
+    widget.onLong(long);
+    if (cut != _cut || long != _long) {
+      setState(() {
+        _cut = cut;
+        _long = long;
+      });
+    }
+  }
+
+  /// [h], а если на ней строка текста — низ этой строки.
+  static double _lineBottom(RenderBox root, double h) {
+    var cut = h;
+    void visit(RenderObject o) {
+      if (o is RenderParagraph) {
+        final dy = o.localToGlobal(Offset.zero, ancestor: root).dy;
+        final all = TextSelection(
+            baseOffset: 0, extentOffset: o.text.toPlainText().length);
+        // max — строка целиком, с межстрочным, а не только высота букв
+        for (final b in o.getBoxesForSelection(all,
+            boxHeightStyle: BoxHeightStyle.max)) {
+          if (dy + b.top < h && dy + b.bottom > h) {
+            cut = math.max(cut, dy + b.bottom);
+          }
+        }
+      }
+      o.visitChildren(visit);
+    }
+
+    visit(root);
+    return cut;
   }
 }
 
