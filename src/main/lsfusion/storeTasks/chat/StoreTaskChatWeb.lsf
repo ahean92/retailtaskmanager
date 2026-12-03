@@ -1,14 +1,15 @@
 MODULE StoreTaskChatWeb;
 
 // Chat — платформенный чат: fullChat (расширяем кнопкой у сообщения), Message;
-// StoreTaskChat — chatAuthorName/phoneReadonly; ChatApi — candidateContact и ядро
+// StoreTaskChat — chatAuthorName/phoneReadonly/candidateContact; TaskFromMessage — ядро
 // makeTaskFromMessage (#37441); Authentication — CustomUser/currentUser;
 // TaskPerformer — currentPerformer/name/archived; StoreTaskType — TaskType;
 // CheckObject — объекты; FormTask — usesTemplate (фильтр типов без бланка);
 // StoreTaskTextUtils — plainFromHtml; StoreTaskRights — canAssign (назначение
 // не себе — только с правом «Назначать исполнителя»). Перечислено явно,
-// транзитивному REQUIRE не доверять (конвенция подсистемы).
-REQUIRE Chat, StoreTaskChat, ChatApi, Authentication, TaskPerformer, StoreTaskType,
+// транзитивному REQUIRE не доверять (конвенция подсистемы). Слой ручек телефона
+// (ChatApi) веб-форме не нужен.
+REQUIRE Chat, StoreTaskChat, TaskFromMessage, Authentication, TaskPerformer, StoreTaskType,
         CheckObject, FormTask, StoreTaskTextUtils, StoreTaskRights;
 
 NAMESPACE StoreTask;
@@ -18,7 +19,7 @@ NAMESPACE StoreTask;
 // то есть входивших в веб или десктоп. Сотрудник «Пульса» там не появится никогда.
 // «Написать сотруднику» открывает выбор из тех же контактов, что отдаёт apiChatContacts
 // телефону, а после выбора создаёт диалог и переключает fullChat на него. Форма и ручка
-// делят одно правило «кому можно писать» (candidateContact в ChatApi).
+// делят одно правило «кому можно писать» (candidateContact в StoreTaskChat).
 
 // === форма выбора ===
 // Список — candidateContact: активные учётки исполнителей с логином, кроме своей.
@@ -64,7 +65,7 @@ DESIGN chatContacts {
 // EVENTS ON CHANGE c (markSeenOnChange). Диалог живёт в сессии формы и сохраняется
 // вместе с первым сообщением — «открыл и передумал» пустых чатов не оставляет.
 // Гвард NULL: INPUT NULL отдаёт отмену как пустой выбор (образец — transferFilling,
-// Filling.lsf).
+// FillingForm.lsf).
 writeToEmployee 'Написать сотруднику' () {
     DIALOG chatContacts OBJECTS u INPUT NULL DO {
         IF NOT u THEN RETURN;
@@ -191,7 +192,7 @@ createTaskFromMessageWeb 'Создать задачу' (Chat.Message m) {
                 MESSAGE 'Назначать исполнителя может роль с правом «Назначать исполнителя»';
             ELSE {
                 makeTaskFromMessage(m, tfmType(), tfmObject(), tfmName(), NULL, tfmAssignee(),
-                                    NULL, tfmDeadline(), NULL, tfmDescr(), NULL, NULL, NULL, NULL);
+                                    NULL, tfmDeadline(), NULL, tfmDescr(), NULL, NULL, NULL, NULL, NULL);
                 tfmDone() <- TRUE;
                 MESSAGE CONCAT ' ', 'Создана задача', madeTask();
             }

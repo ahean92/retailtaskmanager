@@ -18,9 +18,10 @@ import 'support/test_env.dart';
 import 'support/fake_server.dart';
 
 /// Задачи других объектов — видны, но только для чтения (#36837): сервер отдаёт всё
-/// назначенное, «здесь или не здесь» решает телефон сравнением объекта задачи с
-/// выбранным в шапке. Настоящий sqlite (ffi): elsewhere и сортировка накладываются
-/// на кэш при каждом _reload, и жить они обязаны в том же пути, что и офлайн.
+/// назначенное, «здесь или не здесь» решает телефон сравнением места задачи с
+/// объектом, выбранным в шапке. Настоящий sqlite (ffi): elsewhere и сортировка
+/// накладываются на кэш при каждом _reload, и жить они обязаны в том же пути, что и
+/// офлайн.
 
 int _seq = 0;
 
@@ -48,7 +49,9 @@ class _Server {
     api = ApiClient(settings, session, client: MockClient((request) async {
       final action = actionOf(request);
       calls.add(action);
-      final body = action == 'apiTasks' ? jsonEncode(tasks) : '[]';
+      final open = action == 'apiTasks' &&
+          request.url.queryParameters['archive'] == null;
+      final body = open ? jsonEncode(tasks) : '[]';
       return okJson(body);
     }));
   }
@@ -115,6 +118,35 @@ void main() {
       app.dispose();
     });
 
+    // Оборудование внутри места (весы, насос) своих координат не имеет: сервер меряет
+    // старт и завершение по нему от координат места, и работу на месте пропускает —
+    // запрещать её телефону нечем.
+    test('оборудование места, где человек стоит, — здесь', () async {
+      server.tasks = [
+        {
+          'id': 'SCALE2',
+          'name': 'Весы второго',
+          'objectId': 'o2-scale',
+          'placeId': 'o2',
+          'distance': 70.0,
+        },
+        {
+          'id': 'PUMP',
+          'name': 'Насос',
+          'objectId': 'o1-pump',
+          'placeId': 'o1',
+          'distance': 40.0,
+        },
+      ];
+      final app = await _repo(settings, server, place: _at('o1'));
+
+      expect(_view(app, 'PUMP').elsewhere, isFalse);
+      expect(_view(app, 'SCALE2').elsewhere, isTrue);
+      expect(app.repo.tasks.map((v) => v.id).toList(), ['PUMP', 'SCALE2'],
+          reason: 'оборудование своего места — в «здесь», сверху');
+      app.dispose();
+    });
+
     test('пока объект не определён — чужое всё', () async {
       server.tasks = [
         {'id': 'T1', 'name': 'Задача', 'objectId': 'o1', 'distance': 40.0},
@@ -174,22 +206,17 @@ void main() {
       app.dispose();
     });
 
-    test('пустой ответ «ниоткуда» кэш не затирает', () async {
+    test('пустой ответ «ниоткуда» — честное «задач нет», кэш заменяется', () async {
       server.tasks = [
         {'id': 'T1', 'name': 'Задача', 'objectId': 'o1', 'distance': 40.0},
       ];
       final app = await _repo(settings, server, place: _at('o1'));
       expect(app.repo.tasks, hasLength(1));
 
-      // отъехал от всех объектов, а старый сервер ответил на «ниоткуда» пустотой
+      // отъехал от всех объектов: сервер отдаёт всё назначенное, где бы человек ни
+      // стоял (#36837), поэтому пустота и здесь значит «задач нет»
       app.location.place = _at(null);
       server.tasks = [];
-      await app.repo.refresh();
-      expect(app.repo.tasks, hasLength(1),
-          reason: 'кэш — единственное, что есть у человека в дороге');
-
-      // с выбранным объектом пустой ответ — честное «задач нет», кэш заменяется
-      app.location.place = _at('o1');
       await app.repo.refresh();
       expect(app.repo.tasks, isEmpty);
       app.dispose();
@@ -212,6 +239,7 @@ void main() {
                 objectId: 'o2',
                 distance: 3400.0,
                 typeId: 'checklist',
+                executionKind: 'fill',
               ),
               'new',
               'Новая',
@@ -281,6 +309,7 @@ void main() {
             'objectId': 'o2',
             'distance': 3400.0,
             'typeId': 'checklist',
+            'executionKind': 'fill',
           },
         ];
         final app = await _repo(settings, server, place: _at('o1'));
@@ -311,6 +340,7 @@ void main() {
             'objectId': 'o2',
             'distance': 3400.0,
             'typeId': 'checklist',
+            'executionKind': 'fill',
           },
         ];
         final app = await _repo(settings, server, place: _at('o1'));

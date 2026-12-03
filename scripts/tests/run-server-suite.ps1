@@ -72,6 +72,8 @@ $suite = @(
     @{ Name = 'kanban_filter_check';        Host = 'any' }
     @{ Name = 'fb36779_check';              Host = '62' }
     @{ Name = 'fb36781_check';              Host = '62' }
+    @{ Name = 'fill_settings_check';        Host = '62' }
+    @{ Name = 'task_rules_check';           Host = '62' }
     @{ Name = 'familiarize_check';          Host = '62' }
     @{ Name = 'intake_check';               Host = '62' }
     @{ Name = 'rules_check';                Host = '62' }
@@ -90,11 +92,17 @@ $suite = @(
     @{ Name = 'ticket37347_check';          Host = '62' }
     @{ Name = 'ticket37637_check';          Host = '62' }
     @{ Name = 'scoring_check';              Host = '62' }
+    @{ Name = 'notification_unit_check';    Host = '62' }
+    @{ Name = 'photo_links_check';          Host = '62' }
+    @{ Name = 'route_check';                Host = '62' }
+    @{ Name = 'manual_recheck_check';       Host = '62' }
+    @{ Name = 'object_rating_check';        Host = '62' }
     @{ Name = 'roles_api_check';            Host = '62'; Kind = 'ps1' }
     @{ Name = 'home_api_check';             Host = '62'; Kind = 'ps1' }
     @{ Name = 'external_check';             Host = '62'; Kind = 'ps1' }
     @{ Name = 'service_rights_check';       Host = '62'; Kind = 'ps1' }
     @{ Name = 'notification_daily_check';   Host = '62'; Kind = 'ps1' }
+    @{ Name = 'chat_group_check';           Host = '62'; Kind = 'ps1' }
 )
 
 # из командной строки (-File) список приходит одной строкой «a,b»

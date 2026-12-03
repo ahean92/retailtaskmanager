@@ -1,5 +1,7 @@
 MODULE StoreTaskPrintTemplate;
 
+// Шаблоны печати: справочник форматов и метакод definePrintTemplate — свой класс шаблонов
+// печати у объекта (сейчас — у задачи, StoreTaskPrint) с файлом или ресурсом и форматом.
 REQUIRE Utils, StoreTaskSettings;
 
 NAMESPACE StoreTask;
@@ -38,7 +40,7 @@ META definePrintTemplate(obj, title)
             open(file(t));
         ELSE IF resource(t) THEN {
             readResource(resource(t));
-            open(resourceFile());
+            open(resource());
         }
     }
     loadTemplate 'Загрузить' (###obj##PrintTemplate t) { INPUT = file(t) CHANGE; }

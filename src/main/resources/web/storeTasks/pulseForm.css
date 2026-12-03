@@ -5,7 +5,7 @@
  *     DESIGN tasks       { BOX(t) { class = 'pulse-grid pulse-grid-registry'; } }
  *     DESIGN geoRequests { BOX(r) { class = 'pulse-grid pulse-grid-log'; } }
  *
- * (обычно через метакод @pulseGrid — см. PulseForm.lsf).
+ * (обычно через метакоды @pulseGridRegistry / @pulseGridLog — см. PulseFormModes.lsf).
  *
  * Почему два режима, а не один вид на все формы. Реестр важных объектов и журнал
  * однотипных записей — разные задачи чтения: в первом строк немного и в каждой надо
@@ -25,6 +25,12 @@
  * молча отбрасывает всё объявление. На глаз это не ловится — платформенные умолчания
  * похожи. Проверять computed-стилем.
  */
+
+/* Акцент «Пульса» — ссылочный цвет темы платформы; число — на случай, когда тема его не
+   задала (выгрузка просмотра выполнения файлом задаёт его сама, ExecutionExport). */
+:root {
+    --pulse-accent: var(--link-color, #0B6A88);
+}
 
 /* ============================================================================
    БАЗА — общее для любого грида с объявленным режимом
@@ -638,7 +644,7 @@
 }
 
 /* ---- лента фильтров ---- */
-/* Объявляется формой: @pulseFilterBar(tasks, t).
+/* Класс контейнера ленты над списком (PulseForm: «Задачи» и график проверок).
    Наборы фильтров платформа рисует выпадающими списками и флажками — их и оставляем,
    это привычные и рабочие контролы. Меняется только то, что они теперь стоят в строку
    над списком: общий зазор, одна высота у списков и флажков, скругление как у полей
@@ -646,49 +652,6 @@
 .pulse-filter-bar {
     align-items: center;
     padding: 2px 4px 10px;
-}
-
-/* Зазор ставится самим контролам, а не контейнеру: между лентой и контролами лежит
-   ещё один платформенный контейнер (FILTERGROUPS), и gap на ленте до них не доходил —
-   наборы стояли впритык, флажок липнул к соседнему списку. */
-.pulse-filter-bar .filter-group-select,
-.pulse-filter-bar .filter-group-check {
-    margin-right: 12px;
-}
-
-.pulse-filter-bar .filter-group-select {
-    width: auto;
-    min-height: 28px;
-    padding: 3px 26px 3px 10px;
-    border-color: color-mix(in srgb, var(--text-color) 16%, transparent);
-    border-radius: 8px;
-    font-size: 12.5px;
-}
-
-/* Флажок в ленте — той же высоты, что списки рядом, иначе строка едет: платформа даёт
-   ему 18 пикселей против 25 у списка.
-   Отступ справа повторяется здесь намеренно: это правило идёт после общего и обнулило
-   бы его своим margin. */
-.pulse-filter-bar .filter-group-check {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-height: 28px;
-    margin: 0 12px 0 0;
-    padding: 0 4px;
-}
-
-/* Бутстрап рисует флажок отступом наоборот: контейнеру padding-left: 1.5em, а самому
-   квадратику margin-left: -1.5em — квадратик всплывает в этот отступ. Padding мы сняли,
-   а отрицательный отступ остался, и квадратик уезжал на 19 пикселей влево — в соседний
-   набор фильтров. В строке он просто первый по порядку, вычитать ничего не надо. */
-.pulse-filter-bar .filter-group-check > .form-check-input {
-    float: none;
-    margin: 0;
-}
-
-.pulse-filter-bar .filter-group-check > .form-check-label {
-    margin: 0;
 }
 
 /* ---- строка действий ---- */
@@ -1101,6 +1064,30 @@
 .pulse-exec-photos-big img {
     width: 160px;
     height: 160px;
+}
+/* Снимки, встроенные в HTML-файл экспорта (ExecutionView.photoHtml): ссылки на полный кадр
+   там нет — браузер не открывает data:-адрес переходом, — поэтому кадр раскрывается на весь
+   экран флажком внутри подписи и закрывается повторным нажатием. */
+.pulse-exec-photos .pulse-exec-zoom {
+    display: block;
+    line-height: 0;
+    border-radius: 8px;
+    overflow: hidden;
+    outline: 1px solid var(--pulse-exec-line);
+    cursor: zoom-in;
+}
+.pulse-exec-zoom input {
+    display: none;
+}
+.pulse-exec-zoom input:checked + img {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: rgba(0, 0, 0, 0.85);
+    cursor: zoom-out;
 }
 
 /* ---- фотоотчёт ---- */

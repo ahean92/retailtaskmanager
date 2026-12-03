@@ -84,11 +84,13 @@ function storeTaskComments() {
                 actions.className = "cmt-actions";
                 head.appendChild(actions);
 
+                // both actions are GRID columns of the cmt view (see StoreTaskCommentUtils.lsf), named
+                // by their aliases: "edit" and "delete" (not the DELETE action's own name)
                 actions.appendChild(iconButton("cmt-edit", "bi bi-pencil", "Edit", function () {
                     controller.changeProperty("edit", comment);
                 }));
                 actions.appendChild(iconButton("cmt-delete", "bi bi-trash", "Delete", function () {
-                    controller.changeProperty("DELETE", comment);
+                    controller.changeProperty("delete", comment);
                 }));
 
                 let message = document.createElement("div");
@@ -292,6 +294,13 @@ function storeTaskCommentEditor() {
         // cursor handling runs at the target before this bubbles up.)
         quill.root.addEventListener('mousedown', function (e) { e.stopPropagation(); });
         quill.root.addEventListener('dblclick', function (e) { e.stopPropagation(); });
+
+        // Before a dialog button runs, the web client takes focus off this CUSTOM component
+        // and gives it back to the focused element, and it only gives focus to an element
+        // with a tabindex: a contenteditable div has none (tabIndex is -1). Without the
+        // attribute the client with assertions on fails there, and OK / Close never close
+        // the dialog while the caret is in the text.
+        quill.root.setAttribute('tabindex', '0');
 
         element.ready = true;
         if (element.pending) applyValue(element, element.pending);

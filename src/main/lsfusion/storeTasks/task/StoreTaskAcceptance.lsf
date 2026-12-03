@@ -10,10 +10,11 @@ MODULE StoreTaskAcceptance;
 // currentDateTime; Authentication — currentUser/User; Utils — escapeXMLValue; StoreTaskSettings —
 // seedRequiredData, которым сидируется статус; StoreTaskInitial — статусы done/canceled, которые
 // сид сдвигает: реализации seedRequiredData идут в порядке модулей, и сдвиг должен застать их
-// заведёнными (транзитивному REQUIRE не доверять)
+// заведёнными; StoreTaskObjectUtils — disableHistory: закрытие без принимающего пишется в
+// историю (класс TaskHistory — из StoreTaskCore) (транзитивному REQUIRE не доверять)
 REQUIRE StoreTaskCore, StoreTaskStatus, StoreTaskType, ObjectRole, TaskPerformer, StoreTaskRights,
         StoreTaskForms, TaskComment, StoreTaskTextUtils, Time, Authentication, Utils, StoreTaskSettings,
-        StoreTaskInitial;
+        StoreTaskInitial, StoreTaskObjectUtils;
 
 NAMESPACE StoreTask;
 
@@ -80,8 +81,8 @@ needsAcceptance 'Требует приёмки' (Task t) = TRUE IF acceptancePol
 
 // ===== статус «На приёмке» =====
 // Открытый (не closed) — иначе задача уехала бы из выдачи apiTasks, которая отдаёт только
-// открытые, и принимающему её было бы не найти. Признак onAcceptance — в StoreTaskCore.
-acceptanceStatus () = taskStatus('acceptance');
+// открытые, и принимающему её было бы не найти. Признак onAcceptance — в StoreTaskCore,
+// сам статус по коду — acceptanceStatus в StoreTaskStatus.
 
 // Засевается в seedRequiredData следом за остальными статусами (StoreTaskInitial) — на каждом
 // старте сервера и в данных по умолчанию. Между «В работе» и «Выполнено»:
@@ -91,9 +92,9 @@ acceptanceStatus () = taskStatus('acceptance');
 // допустимо всё, а у типа с матрицей сдача иначе отказала бы констрейнтом «Статус недопустим
 // для выбранного типа». Самоограничивающееся: второй раз статус уже есть.
 seedRequiredData () + {
-    IF NOT taskStatus('acceptance') THEN {
-        FOR TaskStatus s = taskStatus('canceled') AND sortingOrder(s) = 4 DO sortingOrder(s) <- 5;
-        FOR TaskStatus s = taskStatus('done') AND sortingOrder(s) = 3 DO sortingOrder(s) <- 4;
+    IF NOT acceptanceStatus() THEN {
+        FOR TaskStatus s = canceledStatus() AND sortingOrder(s) = 4 DO sortingOrder(s) <- 5;
+        FOR TaskStatus s = doneStatus() AND sortingOrder(s) = 3 DO sortingOrder(s) <- 4;
         NEW s = TaskStatus {
             name(s) <- 'На приёмке';
             id(s) <- r'acceptance';
@@ -130,6 +131,13 @@ submittedAt 'Сдана' = DATA DATETIME (Task);
 // сдача: повторная сдача после возврата переписывает submittedAt. Отменённые задачи
 // показателем отсеиваются отдельно — по исходу закрытия, а не по этой дате.
 completedDate 'Выполнена' (Task t) = OVERRIDE toDate(submittedAt(t)), toDate(closedAt(t));
+
+// «Выполнено в срок» (#37160) — одно правило на плитку супервайзера и свод баллов, у каждого
+// свой период. В счёт идёт закрытая задача со сроком: отменённая — не «выполнена с
+// опозданием», без срока судить не по чему. В срок — сдана (completedDate) не позже срока:
+// принятая позже, но сданная вовремя — в срок.
+onTimeCounted (Task t) = closed(t) AND NOT canceledTask(t) AND deadline(t) AND completedDate(t);
+onTimeDone (Task t) = onTimeCounted(t) AND completedDate(t) <= deadline(t);
 
 // Возврат — признак, а не статус (решение 10.09.2026): задача снова «В работе», а отдельный
 // статус дал бы на доске колонку-двойник и лишнюю клетку в матрице статусов каждого типа.
@@ -252,11 +260,37 @@ recordStep (Task t, AcceptanceStepKind k, TaskPerformer by, ISTRING[500] why, ST
 }
 
 // ===== сдача =====
+// Принять некому: у типа нет роли-принимающего или на ней никого, а автора нет или он в
+// архиве — так у задач графика, регламентов и заявок извне. Такая задача закрывается сразу,
+// как при самоприёмке, и в истории остаётся почему (решение 12.11). Иначе она ушла бы
+// «На приёмке» с пустым принимающим: решить её могли бы только администратор и право
+// «Закрывать чужую задачу», а им она нигде не подсвечивается.
+closeUnaccepted (Task t) {
+    status(t) <- doneStatus();
+    autoStatus(t) <- TRUE;
+    IF NOT disableHistory() THEN NEW l = TaskHistory {
+        task(l) <- t;
+        dateTime(l) <- currentDateTime();
+        user(l) <- currentUser();
+        computer(l) <- currentComputer();
+        type(l) <- 'Закрыта без приёмки';
+        description(l) <- CONCAT ', ', 'принимающего нет',
+            (IF acceptRole(type(t)) THEN 'на роли «' + nameAcceptRole(type(t)) + '» никого'
+                                    ELSE 'роль принимающего у типа не задана'),
+            (IF author(t) THEN 'автор в архиве' ELSE 'у задачи нет автора');
+    }
+}
+
 // Единственная точка перевода «На приёмке»: статус (системный — autoStatus, матрицу переходов
 // он не проходит), снимок принимающего, кто и когда сдал, снятый признак возврата, шаг журнала
 // и строка ленты. БЕЗ APPLY: зовётся из событий (автозакрытие по выполнению, сдача выбором
-// статуса), где применение недопустимо.
+// статуса), где применение недопустимо. Принять некому — закрытие (closeUnaccepted): все пути
+// сдачи сходятся здесь, и ни один не оставит задачу на приёмке ни у кого.
 submit (Task t, TaskPerformer by) {
+    IF NOT resolvedAcceptor(t) THEN {
+        closeUnaccepted(t);
+        RETURN;
+    }
     status(t) <- acceptanceStatus();
     autoStatus(t) <- TRUE;
     acceptor(t) <- resolvedAcceptor(t);
@@ -270,13 +304,26 @@ submit (Task t, TaskPerformer by) {
 // Развилка автозакрытия (task/Execution.lsf): все выполнения успешны — задача либо уходит на
 // приёмку, либо закрывается сразу, если приёмка не нужна или сдающий и есть принимающий
 // (самоприёмка пропускается: решение 10.09.2026). «Кто сдаёт» — исполнитель выполнения, а не
-// currentPerformer(): из eval, сида или регламента живого исполнителя нет.
+// currentPerformer(): из eval, сида или регламента живого исполнителя нет. Принять некому —
+// условие ниже истинно (сравнение с пустым ложно, его отрицание истинно), и submit
+// закрывает задачу сам.
 closeOrSubmit (Task t, TaskPerformer by) {
     IF needsAcceptance(t) AND NOT resolvedAcceptor(t) = by THEN
         submit(t, by);
     ELSE {
-        status(t) <- taskStatus('done');
+        status(t) <- doneStatus();
         autoStatus(t) <- TRUE;
+    }
+}
+
+// Задачи, ушедшие «На приёмке» ни к кому до правила выше, закрываются тем же closeUnaccepted.
+// Своей транзакцией: onStartedApply применяет все сиды разом, и сбой разбора не должен сорвать
+// остальные. Самоограничивающееся: закрытая задача условию больше не отвечает.
+seedRequiredData () + {
+    NEWSESSION {
+        FOR onAcceptance(Task t) AND NOT acceptor(t) DO
+            closeUnaccepted(t);
+        APPLY;
     }
 }
 
@@ -346,7 +393,7 @@ doAccept (Task t, STRING[36] key) {
     NEWSESSION {
         APPLY SERIALIZABLE {
             IF canDecide(t, currentUser()) THEN {
-                status(t) <- taskStatus('done');
+                status(t) <- doneStatus();
                 autoStatus(t) <- TRUE;
                 recordStep(t, AcceptanceStepKind.accepted, currentPerformer(), NULL, key);
             }
@@ -358,7 +405,7 @@ doReturn (Task t, ISTRING[500] why, STRING[36] key) {
     NEWSESSION {
         APPLY SERIALIZABLE {
             IF canDecide(t, currentUser()) THEN {
-                status(t) <- taskStatus('in progress');
+                status(t) <- inProgressStatus();
                 autoStatus(t) <- TRUE;
                 returned(t) <- TRUE;
                 returnReason(t) <- why;
@@ -482,11 +529,22 @@ DESIGN task {
 }
 
 // «Ждут моего решения» — рядом с «Мои задачи» и «Назначенные мне»: статус «На приёмке» и я
-// вправе решать, с раскладкой подразделения (mayDecide). F11 — F2–F10 у соседних групп заняты.
+// вправе решать, с раскладкой подразделения (mayDecide). F11 — F2–F10 заняты соседними селекторами.
+EXTEND CLASS TaskMyFilter {
+    decide 'Ждут моего решения'
+}
+
+inMy (TaskMyFilter f, Task t) += WHEN f = TaskMyFilter.decide AND t IS Task THEN canDecide(t, currentUser());
+
+selectDecide 'Ждут моего решения' () { myFilter() <- TaskMyFilter.decide; } CHANGEKEY 'F11;showing=all' HIDE;
+
 EXTEND FORM tasks
-    EXTEND FILTERGROUP my
-        FILTER 'Ждут моего решения' canDecide(t, currentUser()) 'F11'
+    PROPERTIES selectDecide()
 ;
+
+DESIGN tasks {
+    PROPERTY(selectDecide()) { hide = TRUE; }
+}
 
 EXTEND FORM taskType
     PROPERTIES(o) requiresAcceptance, nameAcceptRole

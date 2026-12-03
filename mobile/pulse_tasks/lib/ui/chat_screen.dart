@@ -3,29 +3,32 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import '../data/chat_controller.dart';
 import '../data/home_controller.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/chat.dart';
 import '../models/quick_create.dart';
+import 'chat_group_screen.dart';
 import 'quick_create_screen.dart';
 import 'theme.dart';
 import 'widgets/ds.dart';
+import 'widgets/photo_picker.dart';
 import 'widgets/preset_tile.dart';
 import 'widgets/task_photo.dart';
 
 /// Переписка одного чата (#37369): пузыри как в ленте задачи — свои справа, чужие
 /// слева, в группе — с именем автора; между днями разделители. ✓ — отправлено,
-/// ✓✓ — доставлено, ✓✓ цветом — прочитано. Долгое нажатие — меню сообщения:
-/// «Ответить» и «Создать задачу» (#37441, дизайн-док этап 2: сообщение превращается
+/// ✓✓ — доставлено, ✓✓ цветом — прочитано; пока не на сервере — часики. Долгое
+/// нажатие — меню сообщения: «Ответить» и «Создать задачу» (#37441, дизайн-док этап 2: сообщение превращается
 /// в поручение, в чат уходит ответ «Создана задача ST…»); фото —
 /// миниатюрой и во весь экран; в чате «только чтение» вместо поля ввода — строка
-/// «Только чтение»; в меню — «Выключить звук»/«Включить звук». Открытая переписка опрашивает сервер
+/// «Только чтение»; в меню — «Выключить звук»/«Включить звук» и у групп «О группе»
+/// (#38158: состав, а в своей группе — добавить участника и выйти). Открытая переписка опрашивает сервер
 /// каждые 10 секунд и гасит непрочитанное при показе; сообщение пишется и без
-/// связи — пузырём «не отправлено» (ChatConversationController).
+/// связи — пузырём с часиками (ChatConversationController).
 class ChatScreen extends StatefulWidget {
   final int? chatId;
   final int? userId;
@@ -87,6 +90,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     c.onQueueChanged = () {
       if (mounted) context.read<ChatListController>().loadLocal();
     };
+    c.refreshChats = () async {
+      if (mounted) {
+        await context.read<ChatListController>().refresh(withContacts: false);
+      }
+    };
     c.addListener(_onChanged);
     _scroll.addListener(_onScroll);
     c.load();
@@ -106,8 +114,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_openEntry == null && widget.chatId != null) {
       final route = ModalRoute.of(context);
       if (route != null) {
-        _openEntry = OpenChatEntry(
-            widget.chatId!, route, () => unawaited(_controller?.refreshNow()));
+        _openEntry = OpenChatEntry(widget.chatId!, () => route.isCurrent,
+            () => unawaited(_controller?.refreshNow()));
       }
     }
   }
@@ -207,11 +215,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           // звук чата — у серверного чата; локальный диалог заглушить нельзя,
           // пока сервер его не создал. Действие всегда глаголом: что произойдёт
-          // по тапу — «Выключить звук» у звучащего, «Включить звук» у тихого
+          // по тапу — «Выключить звук» у звучащего, «Включить звук» у тихого.
+          // «О группе» — у группы и у своей группы, ставшей по составу диалогом
           if (_c.chatId != null)
             PopupMenuButton<String>(
-              onSelected: (_) => _toggleMute(),
+              onSelected: (v) =>
+                  v == 'group' ? _openGroupInfo() : _toggleMute(),
               itemBuilder: (_) => [
+                if (chat?.hasGroupInfo ?? false)
+                  PopupMenuItem(
+                    value: 'group',
+                    child: Row(
+                      children: [
+                        Icon(Icons.group_outlined,
+                            size: 20, color: Wms.primary),
+                        const SizedBox(width: 12),
+                        const Text('О группе'),
+                      ],
+                    ),
+                  ),
                 PopupMenuItem(
                   value: 'mute',
                   child: Row(
@@ -245,8 +267,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Офлайн — показана сохранённая переписка; новое уйдёт при '
-                      'связи',
+                      '${offlineLead(_c.serverDown)} — показана сохранённая '
+                      'переписка; новое уйдёт при связи',
                       style: TextStyle(fontSize: 12, color: Wms.muted),
                     ),
                   ),
@@ -630,34 +652,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Камера или галерея — тот же выбор, что у ленты задачи: снимок «с места»
   /// делают камерой, а «вот что было утром» берут из галереи.
   Future<void> _pickPhoto() async {
-    final messenger = ScaffoldMessenger.of(context);
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Wrap(children: [
-          ListTile(
-            leading: const Icon(Icons.photo_camera),
-            title: const Text('Камера'),
-            onTap: () => Navigator.pop(ctx, ImageSource.camera),
-          ),
-          ListTile(
-            leading: const Icon(Icons.photo_library),
-            title: const Text('Галерея'),
-            onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-          ),
-        ]),
-      ),
-    );
-    if (source == null) return;
-    try {
-      final file = await ImagePicker().pickImage(
-          source: source, maxWidth: 1280, maxHeight: 1280, imageQuality: 70);
-      if (file == null || !mounted) return;
-      setState(() => _photo = file.path);
-    } catch (e) {
-      messenger
-          .showSnackBar(SnackBar(content: Text('Не удалось получить фото: $e')));
-    }
+    final source = await askPhotoSource(context);
+    if (source == null || !mounted) return;
+    await pickOnePhoto(context, source, (path) async {
+      if (mounted) setState(() => _photo = path);
+    });
   }
 
   void _startReply(ChatMessage m) {
@@ -697,6 +696,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _discard(String clientId) async {
     await _c.discard(clientId);
+  }
+
+  /// «О группе» (#38158). Вышел из группы — телефон забывает чат (кэш, вложения,
+  /// неотправленное), список перечитывается, переписка закрывается.
+  Future<void> _openGroupInfo() async {
+    final chat = _c.chat;
+    if (chat == null) return;
+    final left = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => ChatGroupInfoScreen(chat: chat)));
+    if (left != true || !mounted) return;
+    final list = context.read<ChatListController>();
+    final nav = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    await _c.forget();
+    await list.loadLocal();
+    unawaited(list.refresh());
+    if (!mounted) return;
+    nav.pop();
+    messenger.showSnackBar(SnackBar(
+        content: Text('Вы вышли из группы «${chat.name ?? 'Группа'}»')));
   }
 
   /// Переключить звук без очереди: вызов ждём и при отказе говорим почему — кэш списка
@@ -739,7 +758,7 @@ class _DaySeparator extends StatelessWidget {
 
 /// Одно сообщение: свои справа на подложке выделения, чужие слева на карточке;
 /// имя автора в группе, цитата ответа, фото миниатюрой (и во весь экран по тапу),
-/// галки статуса у своих, у неотправленного — пометка и причина.
+/// галки статуса у своих, у неотправленного — часики, у отвергнутого — причина.
 class _Bubble extends StatelessWidget {
   final ChatMessage message;
   final ChatConversationController controller;
@@ -865,21 +884,25 @@ class _Bubble extends StatelessWidget {
                 children: [
                   Text(_when(m.when),
                       style: TextStyle(fontSize: 11, color: Wms.muted)),
-                  if (m.pending) ...[
+                  // ещё не на сервере — часики на месте галки; отказ сервера —
+                  // словами: без причины застрявшее сообщение не объяснить
+                  if (m.pending && !failed) ...[
                     const SizedBox(width: 4),
-                    Icon(failed ? Icons.error_outline : Icons.schedule,
-                        size: 13, color: failed ? Wms.warn : Wms.muted),
+                    Icon(Icons.schedule,
+                        size: 14,
+                        color: Wms.muted,
+                        semanticLabel: 'Не отправлено'),
+                  ],
+                  if (failed) ...[
+                    const SizedBox(width: 4),
+                    Icon(Icons.error_outline, size: 13, color: Wms.warn),
                     const SizedBox(width: 4),
                     Flexible(
                       child: Text(
-                        failed
-                            ? 'не принято: ${m.sendError}'
-                            : 'не отправлено — уйдёт при связи',
+                        'не принято: ${m.sendError}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 11,
-                            color: failed ? Wms.warn : Wms.muted),
+                        style: TextStyle(fontSize: 11, color: Wms.warn),
                       ),
                     ),
                     if (onDiscard != null)

@@ -195,10 +195,10 @@ void main() {
   });
 
   group('группы списка — по признакам сервера', () {
-    test('сданная у исполнителя — «На приёмке», а не «Мои» старой выдачи',
+    test('сданная у исполнителя — «На приёмке», а не «Мои» строки без ключей',
         () async {
       // ключей взятия у сданной нет (mine и canTake сервер у неё не считает) — по
-      // правилу «строка без них — старая выдача» она ушла бы в «Мои»
+      // правилу «строка без них — рождена на телефоне, моя» она ушла бы в «Мои»
       final app = await _repo(server, settings, [
         _submitted,
         {
@@ -538,7 +538,7 @@ void main() {
     test('отказ по существу: решение снимается, строка — к слову сервера',
         () async {
       final app = await _repo(server, settings, [_awaiting]);
-      server.replies['apiAcceptTask'] = (500, 'Not a reviewer of task: R1');
+      server.replies['apiAcceptTask'] = (422, 'Not a reviewer of task: R1');
 
       await app.repo.acceptTask('R1');
       await app.repo.syncDecisions();
@@ -548,6 +548,35 @@ void main() {
       expect(_view(app, 'R1').group, TaskGroup.awaiting);
       expect(app.repo.takeNotice, contains('не принято'));
       expect(app.repo.takeNotice, contains('Not a reviewer'));
+      app.dispose();
+    });
+
+    test('сервер лежит (страница веб-клиента 500): решение ждёт и уезжает тем же ключом',
+        () async {
+      final app = await _repo(server, settings, [_awaiting]);
+      server.replies['apiAcceptTask'] = (
+        500,
+        '<!doctype html><html><head><title>HTTP Status 500 – Internal Server '
+            'Error</title></head><body><h1>HTTP Status 500</h1></body></html>'
+      );
+
+      await app.repo.acceptTask('R1');
+      await app.repo.syncDecisions();
+
+      expect(await app.repo.db.tasks.getDecisionOutbox(), hasLength(1),
+          reason: 'это не слово сервера о решении — его просто нет');
+      expect(app.repo.takeNotice, isNull,
+          reason: '«не принято» было бы неправдой: решение ещё уедет');
+      expect(app.repo.viewOf('R1'), isNull,
+          reason: 'принятая так и остаётся вне «Ждут моей приёмки»');
+
+      server.replies.remove('apiAcceptTask');
+      await app.repo.syncDecisions();
+
+      final tries = server.attemptsOf('apiAcceptTask');
+      expect(tries, hasLength(2));
+      expect(tries.last['clientId'], tries.first['clientId']);
+      expect(await app.repo.db.tasks.getDecisionOutbox(), isEmpty);
       app.dispose();
     });
   });

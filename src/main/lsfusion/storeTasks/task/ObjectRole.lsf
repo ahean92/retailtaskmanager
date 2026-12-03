@@ -1,7 +1,7 @@
 MODULE ObjectRole;
 
-// StoreTaskForms — форма tasks, которую модуль расширяет (транзитивному REQUIRE не доверять)
-REQUIRE CheckObject, ObjectCategory, TaskPerformer, StoreTaskCore, StoreTaskForms, StoreTaskSettings, StoreTaskRights;
+// (транзитивному REQUIRE не доверять)
+REQUIRE CheckObject, ObjectCategory, TaskPerformer, StoreTaskCore, StoreTaskSettings, StoreTaskRights;
 
 NAMESPACE StoreTask;
 
@@ -78,6 +78,14 @@ nameResponsibleData 'Ответственный' (CheckObject o, ObjectRole r) =
 personLine 'Ответственные' (CheckObject o) =
     GROUP CONCAT (name(ObjectRole r) + ': ' + namePerson(o, r)) IF active(r) AND person(o, r), '\n' ORDER order(r), name(r), r;
 
+// Роли человека — строка «Роль · Объект» на каждую: ею профиль телефона говорит, кем
+// человек здесь работает. Только назначенные прямо: роль, унаследованная от расположения
+// (anyPerson), повторила бы ту же строку на каждой кассе магазина. Роль в архиве и
+// закрытый объект — уже не его работа.
+rolesLine (TaskPerformer p) =
+    GROUP CONCAT (name(ObjectRole r) + ' · ' + name(CheckObject o))
+        IF personHere(o, r) = p AND active(r) AND NOT archived(o), '\n' ORDER order(r), name(o), o, r;
+
 // --- catalog ---
 FORM objectRoles 'Роли на объекте'
     OBJECTS r = ObjectRole
@@ -152,17 +160,5 @@ EXTEND FORM checkObjects
     FILTERGROUP category
         FILTER 'С категорией' category(o) 'F10'
         FILTER 'Без категории' NOT category(o) 'F11'
-;
-
-// expose category on the tasks list — this is the hook reports will grow onto:
-// filtering results by category is one of the "готово когда" bullets, and the
-// primary place the operations user does it is the tasks grid.
-categoryObject 'Категория' (Task t) = nameCategory(checkObject(t));
-
-EXTEND FORM tasks
-    PROPERTIES(t) READONLY categoryObject
-
-    FILTERGROUP objectCategory
-        FILTER 'Категория задана' category(checkObject(t)) 'F4'
 ;
 

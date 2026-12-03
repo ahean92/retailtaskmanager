@@ -8,9 +8,10 @@ NAMESPACE StoreTask;
 // Task type: price-tag check. On the unified engine its execution is a Filling over a
 // template whose single `table` field ("lines") holds item / system price / shelf price
 // rows. This module only seeds the type; payload/execution is template-driven (see
-// FormTask.usesTemplate — 'pricing' is included there).
+// usesTemplate below).
 seedRequiredData () + {
-    IF NOT taskType('pricing') THEN
-        NEW t = TaskType { name(t) <- 'Проверка ценников'; id(t) <- 'pricing'; }
+    IF NOT taskType(r'pricing') THEN
+        NEW t = TaskType { name(t) <- 'Проверка ценников'; id(t) <- r'pricing'; }
 }
-pricingTaskType () = taskType('pricing');
+pricingTaskType () = taskType(r'pricing');
+usesTemplate (TaskType tt) += WHEN tt = pricingTaskType() THEN TRUE;

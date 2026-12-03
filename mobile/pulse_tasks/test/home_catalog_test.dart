@@ -16,15 +16,15 @@ import 'support/fake_server.dart';
 import 'support/test_env.dart';
 
 /// Главная по местоположению и каталог объектов фоном (#37047). Несущие стены:
-///  - apiHome зовётся с координатами места и выбранным объектом, а без места — без
-///    параметров: сервер без координат отдаёт весь каталог, как раньше;
+///  - apiHome зовётся с координатами места и выбранным объектом; без места, пока
+///    каталога нет, — без параметров (сервер отдаёт весь каталог, как раньше), а с
+///    каталогом в базе — scope=self: только свои объекты, выбор живёт каталогом;
 ///  - каталог качается apiObjects только при смене catalogVersion из профиля,
 ///    ложится в базу вошедшего и переживает перезапуск — выбор на главной живёт им
 ///    без сети;
 ///  - выбор не ограничен ответом главной: объект из каталога, которого в apiHome
 ///    нет, выбирается, и следующая главная уходит за ним с objectId;
-///  - сервер постарше (без версии — значит, и без ручки), обрыв связи и отказ
-///    ручки оставляют то, что есть.
+///  - профиль без версии, обрыв связи и отказ ручки оставляют то, что есть.
 ///
 /// Настоящий sqlite (ffi): кэш каталога и его чтение при входе — то, что здесь
 /// проверяется.
@@ -75,6 +75,8 @@ const _catalog = '''
 class _Server {
   final calls = <Uri>[];
   String? catalogVersion = '2026-09-08 12:00:00';
+  String? roles;
+  String profileId = 'p1';
   String catalogBody = _catalog;
   int catalogStatus = 200;
   bool down = false;
@@ -101,8 +103,9 @@ class _Server {
             {
               'login': session.login,
               'name': session.name,
-              'id': 'p1',
+              'id': profileId,
               if (catalogVersion != null) 'catalogVersion': catalogVersion,
+              if (roles != null) 'roles': roles,
             }
           ]));
         case 'apiObjects':
@@ -178,6 +181,54 @@ void main() {
       expect(q['lat'], '53.941');
       expect(q['lon'], '27.672');
       expect(q['objectId'], '777');
+      expect(q.containsKey('scope'), isFalse,
+          reason: 'с координатами радиус и так узкий');
+      app.dispose();
+    });
+
+    test('без места, но с каталогом в базе — только свои объекты (scope=self)',
+        () async {
+      final app = await _app(settings, server);
+      await app.home.refreshCatalog();
+      settings.objectId = '777';
+      await app.home.refreshHome();
+      final q = server.last('apiHome')!.queryParameters;
+      expect(q['scope'], 'self',
+          reason: 'выбирать есть из чего — полный разрез по сети не нужен');
+      expect(q['objectId'], '777', reason: 'выбранный объект — со своими числами');
+      expect(q.containsKey('lat'), isFalse);
+      expect(app.home.selectableObjects.map((o) => o.id),
+          ['SOS-101', 'SOS-103', '777'],
+          reason: 'лист выбора — каталог, а не ответ главной');
+
+      // точка появилась — обычный запрос с координатами
+      app.location.place = _at(objectId: 'SOS-103');
+      await app.home.refreshHome();
+      final q2 = server.last('apiHome')!.queryParameters;
+      expect(q2['lat'], '53.941');
+      expect(q2.containsKey('scope'), isFalse);
+      app.dispose();
+    });
+  });
+
+  group('роли в профиле', () {
+    test('синхронизация обновляет роли без перевхода, чужой профиль их не трогает',
+        () async {
+      final app = await _app(settings, server);
+      server.roles = 'Директор · Магазин 12';
+      await app.home.refreshCatalog();
+      expect(server.session.roles, 'Директор · Магазин 12');
+
+      // роль сняли посреди смены — ключа в ответе нет, строка уходит
+      server.roles = null;
+      await app.home.refreshCatalog();
+      expect(server.session.roles, '');
+
+      // ответ о другом человеке: пока шёл запрос, на телефоне вошли другим
+      server.roles = 'Инженер · Склад';
+      server.profileId = 'p2';
+      await app.home.refreshCatalog();
+      expect(server.session.roles, '', reason: 'чужие роли не записываются');
       app.dispose();
     });
   });

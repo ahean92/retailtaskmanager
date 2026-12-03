@@ -8,15 +8,16 @@ MODULE Corrective;
 // срока: корректирующая по шаблону без «Срока устранения» остаётся без срока, и норматив
 // типа подставляется ей явно (#37160, дополнение от 24.09); StoreTaskAccess — taskVisible (транзитивному REQUIRE не доверять)
 REQUIRE StoreTaskCore, StoreTaskForms, Execution, Filling, Field, SimpleExecution, ObjectRole, Time, StoreTaskStatus, StoreTaskType, TaskPerformer, Issue,
-        TaskWatcher, TemplateClone, StoreTaskSettings, DeadlineNormative, StoreTaskAccess, StoreTaskRights;
+        TaskWatcher, TemplateClone, StoreTaskSettings, DeadlineNormative, StoreTaskAccess, StoreTaskRights,
+        SystemEvents;
 
 NAMESPACE StoreTask;
 
 seedRequiredData () + {
-    IF NOT taskType('corrective') THEN
-        NEW t = TaskType { name(t) <- 'Корректирующее действие'; id(t) <- 'corrective'; }
+    IF NOT taskType(r'corrective') THEN
+        NEW t = TaskType { name(t) <- 'Корректирующее действие'; id(t) <- r'corrective'; }
 }
-correctiveTaskType () = taskType('corrective');
+correctiveTaskType () = taskType(r'corrective');
 isCorrective (Task t) = type(t) = correctiveTaskType();
 
 mobileSubtitle(Task t) += ISTRING[100](name(t) IF isCorrective(t));
@@ -29,14 +30,6 @@ sourceFilling = DATA Filling (Task) INDEXED;
 sourceField   = DATA Field (Task);
 nameSourceField 'Пункт' (Task t) = name(sourceField(t));
 dateSource 'Дата проверки' (Task t) = toDate(dateTime(sourceFilling(t)));
-
-startExecution(Task t) + {
-    IF isCorrective(t) THEN {
-        NEW se = SimpleExecution { task(se) <- t; }
-        status(t) <- taskStatus('in progress');
-        autoStatus(t) <- TRUE;
-    }
-}
 
 assignByRole 'Роль для устранения' = DATA ObjectRole (Template);
 deadlineDays 'Срок устранения, дн.' = DATA INTEGER (Template);
@@ -95,16 +88,10 @@ existsCorrective (Filling e, Field f) =
 // вопрос — другое поле, и по нему завелась бы вторая корректирующая на то же нарушение,
 // пока первая ещё открыта.
 //
-// MATERIALIZED: pendingCorrective читается needsCorrective на КАЖДОЕ поле с несоответствием
-// при завершении бланка (и до завершения — кнопкой и счётчиком «К созданию»). Без записи
-// каждый читатель — GROUP SUM по всем открытым задачам объекта с вычисляемым
-// familyField(sourceField) в SQL; с записью — колонка, инкремент идёт только по событиям
-// жизни корректирующих (создание, закрытие, «устранено», перенос между объектами) —
-// по образцу горячих агрегатов #37498 (fillingTask, exemptFromGeo). Замер #37518.
-// v6: на 6.2 MATERIALIZED этого агрегата валит старт NPE классового вывода
-// (AndClassSet.and ... prevValue is null в InitStored, соединение с таблицей
-// материализованного familyField); без записи — работает. Материализация — оптимизация
-// замера #37518 на 7.0, здесь уступает совместимости; вернуть после Fixes в 6.x.
+// Без MATERIALIZED: на 6.2 с записанным familyField запись этого агрегата стартует, но замер
+// на 300 открытых корректирующих объекта выигрыша не дал — завершение бланка с долгом стоит
+// в пересчёте recheckFilling (CorrectiveRecheck), а не здесь. Запись добавила бы таблицу
+// (объект × поле), которую откат выката удаляет только с db.denyDropTables=false.
 pendingCorrective (CheckObject o, Field f) =
     GROUP SUM 1 IF isCorrective(Task t) AND checkObject(t) = o
                 AND familyField(sourceField(t)) = familyField(f)
@@ -149,10 +136,17 @@ createCorrective (Filling e) {
             IF numeratorTask() AND NOT id(t) THEN assignIdTask(t);
             checkObject(t)  <- checkObject(task(e));
             name(t)         <- 'Устранить: ' + name(f);
-            // исполнитель исходной задачи мог уйти в архив после назначения — на него
-            // нельзя (StoreTaskCore); по роли архивных не отдаёт сам person()
+            // Кому: роли шаблона на объекте («Роль для устранения») — так устранение отдают
+            // магазину; без роли — исполнителю исходной задачи, то есть проверяющему, который
+            // замечание нашёл (решение 12.11, описано в README и PROJECT.md). Исполнитель
+            // исходной задачи мог уйти в архив после назначения — на него нельзя
+            // (StoreTaskCore); по роли архивных не отдаёт сам person()
             assignedTo(t)   <- (OVERRIDE person(checkObject(task(e)), assignByRole(template(e))), activePerformer(assignedTo(task(e))));
-            deadline(t)     <- sum(toDate(dateTime(e)), deadlineDays(template(e)));
+            // Срок — от дня создания самой корректирующей, а не от начала проверки: из
+            // реестра в конце месяца их заводят по проверкам из его начала, и при «Сроке
+            // устранения» в 3–7 дней задача рождалась просроченной и сразу попадала под ночные
+            // уведомления. Основание то же, что у ветки без срока ниже (решение 12.11)
+            deadline(t)     <- sum(currentDate(), deadlineDays(template(e)));
             // Пустой «Срок устранения» в шаблоне — это ЯВНОЕ присваивание NULL строкой выше,
             // а не отсутствие срока, и событие создания эту задачу не проходит (рождена
             // внутри глобального события — см. комментарий блока). Норматив типа
@@ -190,9 +184,12 @@ createCorrective (Filling e) {
                     FOR photo(e, f, INTEGER i) NEW tf = TaskFile DO {
                         task(tf) <- t;
                         comment(tf) <- pc;
-                        file(tf) <- RAWFILE(photo(e, f, i));
+                        // ссылкой, а не копией: байты остаются в проверке (linkedFile ниже)
+                        photoIndex(tf) <- i;
                         name(tf) <- 'Фото нарушения ' + i;
-                        extension(tf) <- 'jpg';
+                        // расширение — по самому снимку: каст IMAGEFILE в FILE ставит png/bmp по
+                        // сигнатуре байтов, а константа 'jpg' отдавала PNG под видом jpg
+                        extension(tf) <- extension(FILE(photo(e, f, i)));
                     }
                 }
             }
@@ -214,6 +211,23 @@ createCorrective (Filling e) {
 onFinish (Filling e) + {
     createCorrective(e);
 }
+
+// Байты фото нарушения — снимок пункта в исходной проверке. Ветка — для файла без
+// выполнения: у корректирующей есть и свой фотоотчёт, его зеркала отдаёт SimpleExecution.
+linkedFile(TaskFile tf) += WHEN photoIndex(tf) AND NOT execution(tf) AND sourceFilling(task(tf))
+    THEN RAWFILE(photo(sourceFilling(task(tf)), sourceField(task(tf)), photoIndex(tf)));
+
+// Фото нарушения, записанные копией до ссылок, — в ссылки (номер — по совпадению байтов).
+// Разовый шаг: после первого старта копий с таким совпадением нет, и условие пусто.
+linkViolationPhotoCopies () {
+    FOR sourceFilling(task(TaskFile tf)) = Filling e AND sourceField(task(tf)) = Field f
+        AND file(tf) AND NOT execution(tf) AND NOT photoIndex(tf)
+        AND RAWFILE(photo(e, f, INTEGER i)) = file(tf) DO {
+        photoIndex(tf) <- i;
+        file(tf) <- NULL;
+    }
+}
+onStarted () + { linkViolationPhotoCopies(); }
 
 // Реакция проведения (#36987): по завершённой проверке закрытой задачи — задачи на
 // устранение её замечаний, если их ещё нет. Обычно они уже есть: их заводит onFinish выше в
@@ -313,7 +327,7 @@ EXTEND FORM task
                            nameResolvedBy SHOWIF isCorrective(t)
     PROPERTIES(t) resolved SHOWIF isCorrective(t)
 
-    PROPERTIES(t) requirePhoto SHOWIF isCorrective(t) OR isIssue(t) // v6: объединено с дублем из Issue.lsf
+    PROPERTIES(t) requirePhoto SHOWIF isCorrective(t) OR isIssue(t) // и поручения: v6 не даёт добавить дважды
     PROPERTIES(t) READONLY sourcePhoto SHOWIF sourcePhoto(t)
     PROPERTIES(t) openSourceFilling SHOWIF sourceFilling(t)
 ;
@@ -357,7 +371,7 @@ DESIGN task {
             MOVE BOX(ct) { caption = ''; fill = 1; }
         }
     }
-    PROPERTY(id(ct)) { charWidth = 9; }
+    PROPERTY(id(ct)) { charWidth = 11; }
     PROPERTY(resolved(ct)) { charWidth = 11; }
     PROPERTY(resolvedDate(ct)) { charWidth = 11; }
 }

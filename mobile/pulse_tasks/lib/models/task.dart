@@ -1,46 +1,8 @@
 import 'dart:convert';
 
-import 'fill.dart';
+import 'format.dart';
 import 'json.dart';
 import 'task_file.dart';
-
-/// «120 м», «1,2 км», «12 км». Метры, пока шаг в сотню метров ещё что-то значит для
-/// того, кто идёт пешком; дальше километры, и десятые доли в них уже только мешают.
-/// Одна на задачу и на объект из apiNearbyObjects: расстояние в шапке и на карточке
-/// задачи обязано читаться одинаково.
-String formatDistance(double d) {
-  if (d < 1000) return '${d.round()} м';
-  final km = d / 1000;
-  if (km < 10) return '${km.toStringAsFixed(1).replaceAll('.', ',')} км';
-  return '${km.round()} км';
-}
-
-/// «30.08.2026», а с [short] — «30.08» (в другом году и короткая — «30.08.2025»: год
-/// за пределами текущего меняет вывод сильнее, чем день). Одна на строку списка,
-/// карточку задачи, новости главной и «прошлую проверку»: срок в списке и в карточке
-/// обязан читаться как одна и та же дата, а не как машинная строка рядом с
-/// человеческой. Время, если оно есть, отбрасывается; что не разбирается как дата,
-/// показывается как пришло.
-String? formatDate(String? raw, {bool short = false}) {
-  if (raw == null || raw.isEmpty) return null;
-  final d = DateTime.tryParse(raw);
-  if (d == null) return raw;
-  final dm = '${d.day.toString().padLeft(2, '0')}.'
-      '${d.month.toString().padLeft(2, '0')}';
-  return short && d.year == DateTime.now().year ? dm : '$dm.${d.year}';
-}
-
-/// «25.09 11:00» (в другом году — «25.09.2025 11:00»): момент, а не только день, — для
-/// сдачи и решения по задаче (#37158), где «когда» считают часами. Время lsFusion
-/// приходит через `T` или пробел; неразобранное показывается как пришло.
-String? formatDateTime(String? raw) {
-  if (raw == null || raw.isEmpty) return null;
-  final d = DateTime.tryParse(raw.replaceFirst(' ', 'T'));
-  if (d == null) return raw;
-  String two(int v) => v.toString().padLeft(2, '0');
-  return '${formatDate(d.toIso8601String(), short: true)} '
-      '${two(d.hour)}:${two(d.minute)}';
-}
 
 /// A store task as delivered by the lsFusion `apiTasks` endpoint and cached
 /// locally. Fields mirror the JSON keys exported by `StoreTask.apiTasks`.
@@ -69,8 +31,7 @@ class Task {
   /// Место задачи — магазин для задачи на его весах, сам [objectId] для задачи на
   /// магазине (сервер: CheckObject.placeOf). Плитка главной считает «здесь» по месту, и
   /// список, открытый с неё, сужается тем же ключом ([inPlace]). Нет у задачи, рождённой
-  /// на телефоне, и у ответа прежнего сервера — тогда место совпадает с [objectId]: в
-  /// каталоге телефона только места.
+  /// на телефоне, — тогда место совпадает с [objectId]: в каталоге телефона только места.
   final String? placeId;
 
   /// Метры от точки последней синхронизации до объекта задачи — считает сервер при
@@ -85,9 +46,7 @@ class Task {
   final String? statusId; // server-side status id
 
   /// Когда задача закрыта — момент перевода в закрытый статус («Выполненные»:
-  /// архив сортируется и подписывается по нему). Ключа нет у открытых строк и у
-  /// выдачи старого сервера — NULL в обоих случаях честен: «не закрыта или не
-  /// сказано».
+  /// архив сортируется и подписывается по нему). Ключа нет у открытых строк.
   final String? closedAt;
 
   /// Куда задачу можно перевести мне — считает сервер (`nextStatuses` в apiTasks) тем же
@@ -96,18 +55,18 @@ class Task {
   /// предложенный переход, который правила запрещают, уезжал в очередь и оседал в «Не
   /// отправлено» отказом сервера.
   ///
-  /// null — сервер ключа не прислал (старая выдача или строка, рождённая на телефоне
-  /// до синхронизации): тогда, как раньше, весь справочник. Пустой список — сервер
-  /// сказал «никуда», и это другой ответ: новый сервер присылает ключ всегда.
+  /// null — строка, рождённая на телефоне до синхронизации: сервер о ней ещё не
+  /// говорил, и предлагается весь справочник. Пустой список — сервер сказал «никуда», и
+  /// это другой ответ: у строки выдачи ключ есть всегда.
   /// Считан от [statusId] на момент выдачи — после принятой смены статуса устаревает
   /// до следующей синхронизации (TaskRepository.setStatus её и запрашивает).
   final List<String>? nextStatusIds;
 
   /// Чем открывать задачу — решает сервер (#36872): `fill` — бланк, `simple` —
-  /// фотоотчёт с комментарием, null — сервер ключа не прислал (старая выдача), и
-  /// тогда работает прежний список типов на клиенте (см. [opensFill]). Держать этот
-  /// список у себя значило требовать релиз приложения на каждый новый тип задачи —
-  /// «Поручение» приложение умело создавать и не умело закрывать именно поэтому.
+  /// фотоотчёт с комментарием, `none` — открывать нечем. null — строка, рождённая на
+  /// телефоне без пресета (AI-черновик), до синхронизации: вида выполнения она ещё не
+  /// знает. Держать список открываемых типов у себя значило требовать релиз
+  /// приложения на каждый новый тип задачи.
   final String? executionKind;
 
   /// Фото выполнения обязательно (#36872): кнопка «Выполнено» недоступна, пока снимка
@@ -118,7 +77,7 @@ class Task {
 
   /// Ключ приоритета из справочника (#36915) — то, чем задача сортируется «срочные
   /// первыми»: название заказчик волен переименовать, id остаётся. NULL — приоритета
-  /// нет или сервер старый и ключа не шлёт (тогда ранг ищется по названию).
+  /// нет.
   final String? priorityId;
   final String? assignedTo;
   final String? assigneeId; // id of the assignee, as the server reports it
@@ -137,11 +96,11 @@ class Task {
   /// сервера: часовой пояс, сдвинутые руками часы и полночь разводили список с той
   /// самой плиткой, из которой в него провалились.
   ///
-  /// Трёхзначны, как флаги взятия, и по той же причине: null — ключа в ответе не было
-  /// (старый сервер или строка, рождённая на телефоне до синхронизации), и тогда
-  /// работает прежний локальный расчёт — см. TaskView.overdue. Новый сервер шлёт 0 или
-  /// 1 у КАЖДОЙ строки: будь это «есть или нет», задача со сроком в будущем приезжала
-  /// бы без ключей, то есть неотличимо от старой выдачи.
+  /// Трёхзначны, как флаги взятия, и по той же причине: null — строка, рождённая на
+  /// телефоне до синхронизации, и тогда срок читается от даты устройства — см.
+  /// TaskView.overdue. Сервер шлёт 0 или 1 у КАЖДОЙ строки: будь это «есть или нет»,
+  /// задача со сроком в будущем приезжала бы без ключей, то есть неотличимо от
+  /// рождённой на телефоне.
   final bool? dueToday;
   final bool? overdue;
   final int? progress;
@@ -149,7 +108,7 @@ class Task {
 
   /// Последнее сообщение ленты задачи (#37411, стр. 2) — строка-цитата в карточке
   /// списка: «о чём сейчас разговор» видно без открытия задачи. Всех ключей нет —
-  /// сервер старый или сообщений не было; текст пуст, а вложения есть — последнее
+  /// сообщений не было; текст пуст, а вложения есть — последнее
   /// сообщение это фото, карточка пишет «Фотография», а не ищет текст постарше.
   final String? lastCommentText;
   final String? lastCommentAuthor;
@@ -161,10 +120,10 @@ class Task {
   /// и группировка списка не пересобирает «мою» из [takenById]/[assigneeId] (#36751).
   ///
   /// Флаги трёхзначны, и это несёт смысл: true/false — сервер сказал, null — ключа в
-  /// ответе не было. lsFusion не экспортирует NULL, поэтому старый сервер (и строка,
-  /// рождённая на телефоне) не присылает НИ ОДНОГО из этих ключей — а новый у любой
-  /// открытой задачи присылает хотя бы один. На этой разнице держится совместимость:
-  /// строка совсем без ключей — личная задача старой выдачи, то есть «моя».
+  /// ответе не было. lsFusion не экспортирует NULL, поэтому у строки, рождённой на
+  /// телефоне, нет НИ ОДНОГО из этих ключей — а сервер у любой открытой задачи
+  /// присылает хотя бы один. Строка совсем без ключей — рождённая здесь и назначенная
+  /// мне, то есть «моя».
   final String? takenById;
   final String? takenBy;
   final String? takenAt; // DATETIME as lsFusion exports it
@@ -172,29 +131,27 @@ class Task {
   final bool? mine;
 
   /// Участие (#36844): [assigned] — назначена на меня (с иерархией), [authored] — я
-  /// автор. Трёхзначны так же, как флаги взятия: null — ключа в ответе не было (старый
-  /// сервер или строка, рождённая на телефоне до синхронизации), и такая строка читается
-  /// как назначенная. Задача «авторская и только» видна ради переписки: работать по ней
+  /// автор. Трёхзначны так же, как флаги взятия: null — ключа в ответе не было, и
+  /// строка без обоих читается как назначенная. Задача «авторская и только» видна ради
+  /// переписки: работать по ней
   /// (бланк, статус, взятие) нельзя — см. [authoredOnly].
   final bool? assigned;
   final bool? authored;
 
   /// Третье слагаемое участия (#37135): я подписан на задачу как наблюдатель. Задача
   /// приехала ради переписки и уведомлений, работать по ней нельзя — см. [watchedOnly].
-  /// Ключа нет — сервер старый, наблюдателей он не знает вовсе; трактовать его отсутствие
-  /// как «не наблюдаю» здесь безопасно: тогда таких задач в выдаче и не было.
+  /// Ключа нет — не наблюдаю.
   final bool? watched;
 
   /// Подписан ЛИЧНО (#37136) — частный случай [watched]: наблюдать можно и в составе
   /// подразделения, на которое подписку поставили в бэк-офисе. Снять с телефона можно
   /// только личную подписку, поэтому «Не следить» рисуется по этому признаку, а не по
-  /// [watched]. Ключа нет — не подписан лично (или сервер старый и отписки не умеет).
+  /// [watched]. Ключа нет — не подписан лично.
   final bool? following;
 
   /// Приёмка результата (#37158, сервер — #37157): «Выполнено» с этого телефона станет
   /// сдачей, а не закрытием — кнопка завершения так и подписана. Все признаки приёмки —
-  /// «есть или нет», как [assigned]: старый сервер их не шлёт, и задача без них
-  /// закрывается, как раньше.
+  /// «есть или нет», как [assigned]: задача без них закрывается сразу.
   final bool? needsAcceptance;
 
   /// Кто принимает и когда сдана — снимок сервера в момент сдачи (человек на роли
@@ -299,7 +256,7 @@ class Task {
         object: jsonText(j['object']),
         objectId: jsonText(j['objectId']),
         placeId: jsonText(j['placeId']),
-        distance: _toDouble(j['distance']),
+        distance: jsonNum(j['distance']),
         address: jsonText(j['address']),
         type: jsonText(j['type']),
         typeId: jsonText(j['typeId']),
@@ -308,7 +265,7 @@ class Task {
         closedAt: jsonText(j['closedAt']),
         nextStatusIds: _statusIds(j['nextStatuses']),
         executionKind: jsonText(j['executionKind']),
-        requirePhoto: _optFlag(j['requirePhoto']),
+        requirePhoto: jsonOptFlag(j['requirePhoto']),
         priority: jsonText(j['priority']),
         priorityId: jsonText(j['priorityId']),
         assignedTo: jsonText(j['assignedTo']),
@@ -317,33 +274,33 @@ class Task {
         authorId: jsonText(j['authorId']),
         postedAt: jsonText(j['postedAt']),
         deadline: jsonText(j['deadline']),
-        dueToday: _optFlag(j['dueToday']),
-        overdue: _optFlag(j['overdue']),
-        progress: _toInt(j['progress']),
+        dueToday: jsonOptFlag(j['dueToday']),
+        overdue: jsonOptFlag(j['overdue']),
+        progress: jsonInt(j['progress']),
         subtitle: jsonText(j['subtitle']),
         lastCommentText: jsonText(j['lastCommentText']),
         lastCommentAuthor: jsonText(j['lastCommentAuthor']),
         lastCommentAt: jsonText(j['lastCommentAt']),
-        lastCommentFiles: _toInt(j['lastCommentFiles']),
+        lastCommentFiles: jsonInt(j['lastCommentFiles']),
         takenById: jsonText(j['takenById']),
         takenBy: jsonText(j['takenBy']),
         takenAt: jsonText(j['takenAt']),
-        canTake: _optFlag(j['canTake']),
-        mine: _optFlag(j['mine']),
-        assigned: _optFlag(j['assigned']),
-        authored: _optFlag(j['authored']),
-        watched: _optFlag(j['watched']),
-        following: _optFlag(j['following']),
-        needsAcceptance: _optFlag(j['needsAcceptance']),
+        canTake: jsonOptFlag(j['canTake']),
+        mine: jsonOptFlag(j['mine']),
+        assigned: jsonOptFlag(j['assigned']),
+        authored: jsonOptFlag(j['authored']),
+        watched: jsonOptFlag(j['watched']),
+        following: jsonOptFlag(j['following']),
+        needsAcceptance: jsonOptFlag(j['needsAcceptance']),
         acceptor: jsonText(j['acceptor']),
         acceptorId: jsonText(j['acceptorId']),
         submittedAt: jsonText(j['submittedAt']),
-        awaitingDecision: _optFlag(j['awaitingDecision']),
-        reviewing: _optFlag(j['reviewing']),
-        returned: _optFlag(j['returned']),
+        awaitingDecision: jsonOptFlag(j['awaitingDecision']),
+        reviewing: jsonOptFlag(j['reviewing']),
+        returned: jsonOptFlag(j['returned']),
         returnReason: jsonText(j['returnReason']),
-        commentCount: _toInt(j['commentCount']),
-        unreadComments: _toInt(j['unreadComments']),
+        commentCount: jsonInt(j['commentCount']),
+        unreadComments: jsonInt(j['unreadComments']),
         files: TaskFileRef.listFrom(j['files']),
         executions: TaskExecution.listFrom(j['executions']),
       );
@@ -378,7 +335,7 @@ class Task {
         'postedAt': postedAt,
         'deadline': deadline,
         // трёхзначность переживает sqlite так же, как у флагов взятия: null остаётся
-        // null, и офлайн-строка старого сервера не притворяется «не просроченной»
+        // null, и рождённая на телефоне строка не притворяется «не просроченной»
         'dueToday': dueToday == null ? null : (dueToday! ? 1 : 0),
         'overdue': overdue == null ? null : (overdue! ? 1 : 0),
         'progress': progress,
@@ -509,17 +466,12 @@ class Task {
   /// Код статуса «На приёмке» в справочнике — его сидирует сервер (#37157).
   static const acceptanceStatusId = 'acceptance';
 
-  /// Открывается бланком. Сервер сказал — верим ему; не сказал (старая выдача или
-  /// строка, рождённая на телефоне до синхронизации) — падаем на прежний список
-  /// типов, ровно то поведение, что было до #36872. Не наоборот: список на клиенте
-  /// не знает про типы, добавленные после его релиза, а сервер знает про все.
-  bool get opensFill => executionKind == null
-      ? fillableTypeIds.contains(typeId)
-      : executionKind == 'fill';
+  /// Открывается бланком — только по слову сервера (#36872): список типов на клиенте
+  /// не знал бы про типы, добавленные после его релиза, а сервер знает про все.
+  bool get opensFill => executionKind == 'fill';
 
-  /// Открывается простым выполнением — фотоотчёт с комментарием (#36872). Только по
-  /// слову сервера: прежний клиент про этот вид не знал, и угадывать его по typeId
-  /// значило бы вернуть тот самый захардкоженный список.
+  /// Открывается простым выполнением — фотоотчёт с комментарием (#36872). Тоже только
+  /// по слову сервера.
   bool get opensSimple => executionKind == 'simple';
 
   /// The deadline as a date, or null when absent or unparseable. lsFusion exports
@@ -551,35 +503,16 @@ class Task {
   /// остаётся в карточке (тот же [formatDate], без short).
   String? get deadlineText => formatDate(deadline, short: true);
 
-  /// Чем задача считается в фильтре по приоритету (#36915): id справочника, пока
-  /// сервер его шлёт, иначе название — у старого сервера другого ключа нет.
-  String? get priorityKey => priorityId ?? priority;
-
   /// Ранг для сортировки «срочные первыми» (#36915). Четыре приоритета сида
-  /// (StoreTaskInitial) ранжированы по id; старый сервер id не шлёт — те же четыре
-  /// ищутся по названию. Незнакомый приоритет встаёт после известных, но раньше
-  /// задач вовсе без приоритета: заказчикский «особый» всё же срочнее, чем ничего.
+  /// (StoreTaskInitial) ранжированы по id. Незнакомый приоритет встаёт после известных,
+  /// но раньше задач вовсе без приоритета: заказчикский «особый» всё же срочнее, чем
+  /// ничего.
   int get priorityRank {
     const byId = {'urgent': 0, 'high': 1, 'normal': 2, 'low': 3};
-    const byName = {'срочный': 0, 'высокий': 1, 'обычный': 2, 'низкий': 3};
     final id = priorityId;
-    if (id != null) return byId[id] ?? 4;
-    final name = priority;
-    if (name != null) return byName[name.toLowerCase()] ?? 4;
-    return 5;
+    return id == null ? 5 : byId[id] ?? 4;
   }
 
-  static int? _toInt(Object? v) {
-    if (v == null) return null;
-    if (v is int) return v;
-    if (v is num) return v.toInt();
-    return int.tryParse('$v');
-  }
-
-  static double? _toDouble(Object? v) {
-    if (v is num) return v.toDouble();
-    return double.tryParse('$v'.replaceAll(',', '.'));
-  }
 
   /// Допустимые статусы ([nextStatusIds]): с сервера — список объектов `{id}`, из
   /// кэша — он же JSON-строкой. null («не говорил») остаётся null, а не пустым
@@ -591,7 +524,7 @@ class Task {
       try {
         list = jsonDecode(v);
       } catch (_) {
-        return null; // битый кэш — как старая выдача, а не «никуда»
+        return null; // битый кэш — как «сервер не говорил», а не «никуда»
       }
     }
     if (list is! List) return null;
@@ -602,18 +535,6 @@ class Task {
         else if (e is String)
           e
     ];
-  }
-
-  /// Флаг, у которого «нет ключа» — отдельный ответ (см. [canTake]): null остаётся
-  /// null, а не схлопывается во false.
-  static bool? _optFlag(Object? v) {
-    if (v == null) return null;
-    if (v is bool) return v;
-    if (v is num) return v != 0;
-    final s = '$v'.toLowerCase();
-    if (s == 'true') return true;
-    if (s == 'false') return false;
-    return null;
   }
 }
 

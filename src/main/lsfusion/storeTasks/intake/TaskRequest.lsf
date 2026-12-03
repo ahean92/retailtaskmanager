@@ -42,9 +42,9 @@ occurred 'Время события' = DATA DATETIME (TaskRequest);
 received 'Принята' = DATA DATETIME (TaskRequest);
 received (TaskRequest r) <- currentDateTime() WHEN SET(r IS TaskRequest);
 
-// Сырое тело как приехало. Хранится обязательно: заявка, сопоставленная из карантина
-// через неделю, доигрывается до задачи из него, а не из разобранных полей — разбор к тому
-// времени может уже уметь больше.
+// Сырое тело как приехало — для человека на форме разбора: что именно прислал источник,
+// включая ключи, которых разбор не знает. Доигрывание из карантина (processRequest) идёт
+// по разобранным полям ниже, тело оно не читает.
 body 'Тело заявки' = DATA TEXT (TaskRequest);
 
 // --- разобранные поля канона (design §4) ---
@@ -99,7 +99,7 @@ nameSite 'Площадка' (TaskRequest r) = name(site(r)) CHARWIDTH 25;
 // Задача — следствие заявки, поэтому ссылка живёт здесь, а не на задаче. С индексом:
 // обратный путь «задача -> заявка» читает карточка задачи (HypothesisTask.hypothesisResult).
 task 'Задача' = DATA Task (TaskRequest) INDEXED;
-idTask 'Задача' (TaskRequest r) = id(task(r)) CHARWIDTH 10;
+idTask 'Задача' (TaskRequest r) = id(task(r)) CHARWIDTH 11;
 
 // Нераспознанная заявка — карантин, а не отказ (design §3.4): источник не должен ретраить
 // то, что мы приняли, а авария по телеметрии не должна пропадать из-за отсутствующей
@@ -152,6 +152,20 @@ FORM taskRequests 'Заявки из внешних систем'
     // тела заявок и удаление — администратору интеграций (StoreTaskRights)
     EVENTS ON INIT checkIntegrationsAccess()
 ;
+
+DESIGN taskRequests {
+    OBJECTS {
+        NEW bodyPane {
+            alignment = STRETCH;
+            height = 200;
+            MOVE PROPERTY(body(r)) {
+                captionVertical = TRUE;
+                valueHeight = -1;
+                alignment = STRETCH;
+            }
+        }
+    }
+}
 
 FORM siteMappings 'Сопоставление площадок'
     OBJECTS m = SiteMapping

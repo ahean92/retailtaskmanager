@@ -28,8 +28,23 @@ class ChatKind {
   static const role = 'role';
 }
 
-/// Последнее сообщение чата из строки списка (apiChats.last). Пустое (нет id) —
-/// чат есть, а последнего сообщения сервер не назвал; список рисует строку без
+/// Что умеет чат этого сервера (apiChatInfo): включён ли он и создаются ли группы с
+/// телефона (#38158). Оба — признаки возможности: сервер без ключа (старый артефакт)
+/// пункта не даёт, и телефон его не рисует, ошибок не показывая.
+class ChatInfo {
+  final bool enabled;
+  final bool groupCreate;
+
+  const ChatInfo({this.enabled = false, this.groupCreate = false});
+
+  factory ChatInfo.fromJson(Map<String, dynamic> j) => ChatInfo(
+        enabled: jsonFlag(j['enabled']),
+        groupCreate: jsonFlag(j['groupCreate']),
+      );
+}
+
+/// Последнее сообщение чата из строки списка (apiChats.last). Пустое (id не пришёл —
+/// 0) — чат есть, а последнего сообщения сервер не назвал; список рисует строку без
 /// превью, а не разваливается.
 class ChatLastMessage {
   final int id;
@@ -58,12 +73,14 @@ class ChatLastMessage {
       );
 
   /// «Вы: …»/«Иван: …» — превью в списке чатов; сообщение только с фото —
-  /// «Фотография», как его называет пуш (дизайн §6.4).
+  /// «Фотография», как его называет пуш (дизайн §6.4), без текста и без фото —
+  /// «Вложение»: «Иван: » с пустотой после двоеточия читалось бы как обрыв. Пустое
+  /// сообщение превью не даёт.
   String get preview {
+    if (id == 0) return '';
+    final t = (text ?? '').trim();
+    final body = t.isNotEmpty ? t : (photo ? 'Фотография' : 'Вложение');
     final who = mine ? 'Вы' : (author ?? '');
-    final body = photo && (text ?? '').isEmpty
-        ? 'Фотография'
-        : (text ?? '').trim();
     return who.isEmpty ? body : '$who: $body';
   }
 
@@ -86,6 +103,11 @@ class ChatSummary {
   final int unread;
   final ChatLastMessage? last;
 
+  /// Ключ телефона — только у группы, созданной с телефона (#38158): по нему создатель
+  /// находит свою группу в списке, в том числе когда ответ на создание потерялся, и по
+  /// нему же группа «своя» — в ней с телефона можно добавить участника и выйти.
+  final String? clientId;
+
   /// Серверная дата ответа — для подписей «сегодня»/«вчера» списка: телефон в
   /// чужом часовом поясе не должен раскладывать чужие «вчера» (тот же приём, что
   /// #37125). Хранится в каждой строке одинаковым — берётся из первой непустой.
@@ -102,6 +124,7 @@ class ChatSummary {
     this.unread = 0,
     this.last,
     this.today,
+    this.clientId,
   });
 
   factory ChatSummary.fromJson(Map<String, dynamic> j) {
@@ -117,6 +140,7 @@ class ChatSummary {
       unread: jsonInt(j['unread']) ?? 0,
       last: last == null ? null : ChatLastMessage.fromJson(last),
       today: jsonStr(j['today']),
+      clientId: jsonStr(j['clientId']),
     );
   }
 
@@ -137,6 +161,7 @@ class ChatSummary {
         'lastText': last?.text,
         'lastPhoto': last?.photo == true ? 1 : 0,
         'today': today,
+        'clientId': clientId,
       };
 
   factory ChatSummary.fromMap(Map<String, Object?> m) => ChatSummary(
@@ -159,11 +184,19 @@ class ChatSummary {
                 photo: m['lastPhoto'] == 1,
               ),
         today: m['today'] as String?,
+        clientId: m['clientId'] as String?,
       );
 
   /// Серверный день ответа, каким его прислали (или null — тогда подписи времени
   /// считает экран по часам устройства, как fallback ленты #37125).
   DateTime? get serverToday => parseServerDay(today);
+
+  /// Своя группа — создана с телефона: «Добавить участника» и «Выйти из группы».
+  bool get ownGroup => clientId != null;
+
+  /// Пункт «О группе»: у группы и у своей группы, даже если после чьего-то выхода в
+  /// ней осталось двое и сервер стал звать её диалогом.
+  bool get hasGroupInfo => kind == ChatKind.group || ownGroup;
 }
 
 /// Сообщение чата. С сервера (apiChatMessages) — с внутренним id; из очереди

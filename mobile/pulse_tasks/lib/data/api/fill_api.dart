@@ -3,9 +3,9 @@ import 'dart:typed_data';
 import '../api_client.dart';
 
 /// Единый движок бланков (чек-лист и форма): apiStartExecution /
-/// apiExecutionBundle (агрегат открытия: всё разом) / apiExecution{Info,Fields,
-/// Options,Columns,Rows} (точечные чтения) / apiSetField / apiSetCell /
-/// apiSetFieldPhoto / apiSetResolution / apiFinishExecution, поля адресуются кодом.
+/// apiExecutionBundle (агрегат открытия: всё разом) / apiExecutionInfo (шапка —
+/// проверка свежести) / apiSetField / apiSetCell / apiSetFieldPhoto /
+/// apiSetResolution / apiFinishExecution, поля адресуются кодом.
 extension FillApi on ApiClient {
   /// [lat]/[lon]/[at] — где и когда, по часам устройства, работа началась (#36838).
   /// Сняты в момент действия, а не отправки: вызов из очереди несёт значения,
@@ -20,6 +20,7 @@ extension FillApi on ApiClient {
         if (lon != null) 'lon': lon,
         if (at != null) 'at': at,
       });
+
   /// Одна тройка адресации у всех читающих ручек бланка (#36778): по задаче — её
   /// текущее заполнение; с prev — прошлая проверка того же объекта и шаблона; с
   /// objectId (без задачи) — последняя завершённая проверка объекта. Сервер отдаёт
@@ -31,6 +32,7 @@ extension FillApi on ApiClient {
         if (prev) 'prev': '1',
         if (objectId != null) 'objectId': objectId,
       };
+
   Future<Map<String, dynamic>?> fetchExecutionInfo(String? taskId,
       {bool prev = false, String? objectId}) async {
     final r = await get(exec('apiExecutionInfo',
@@ -38,18 +40,7 @@ extension FillApi on ApiClient {
     final list = decodeList(r.bodyBytes);
     return list.isEmpty ? null : list.first;
   }
-  Future<List<Map<String, dynamic>>> fetchExecutionFields(String? taskId,
-      {bool prev = false, String? objectId}) async {
-    final r = await get(exec('apiExecutionFields',
-        _fillAddress(taskId, prev: prev, objectId: objectId)));
-    return decodeList(r.bodyBytes);
-  }
-  Future<List<Map<String, dynamic>>> fetchExecutionOptions(String? taskId,
-      {bool prev = false, String? objectId}) async {
-    final r = await get(exec('apiExecutionOptions',
-        _fillAddress(taskId, prev: prev, objectId: objectId)));
-    return decodeList(r.bodyBytes);
-  }
+
   /// Set one field value. Exactly one typed value is normally provided; a comment
   /// may accompany any of them. Numbers/booleans go over natively.
   ///
@@ -77,10 +68,12 @@ extension FillApi on ApiClient {
         if (refId != null) 'refId': refId,
         if (refName != null) 'refName': refName,
       });
+
   /// Кандидаты справочника для поля-ссылки или табличного поля (#36841): канал задан
-  /// настройкой поля на сервере, поэтому адресация — задача + код поля. По умолчанию
-  /// сервер отдаёт доступных на объекте задачи (или весь канал, если хост фильтра не
-  /// дал); [query] — серверный поиск по имени, [all] — весь справочник.
+  /// настройкой поля на сервере, поэтому адресация — задача + код поля. Сервер отдаёт до
+  /// 30 кандидатов канала: точные совпадения с запросом, затем доступные на объекте
+  /// задачи, затем остальные (доступность — ранг, а не фильтр); [query] — поиск по
+  /// имени, коду и штрихкоду, [all] — весь канал по алфавиту.
   Future<List<Map<String, dynamic>>> fetchRowSubjects(
       String taskId, String fieldCode,
       {String? query, bool all = false}) async {
@@ -93,28 +86,14 @@ extension FillApi on ApiClient {
     return decodeList(r.bodyBytes);
   }
 
-  // --- table fields ---
-  Future<List<Map<String, dynamic>>> fetchExecutionColumns(String? taskId,
-      {bool prev = false, String? objectId}) async {
-    final r = await get(exec('apiExecutionColumns',
-        _fillAddress(taskId, prev: prev, objectId: objectId)));
-    return decodeList(r.bodyBytes);
-  }
-  Future<List<Map<String, dynamic>>> fetchExecutionRows(String? taskId,
-      {bool prev = false, String? objectId}) async {
-    final r = await get(exec('apiExecutionRows',
-        _fillAddress(taskId, prev: prev, objectId: objectId)));
-    return decodeList(r.bodyBytes);
-  }
-
   /// Весь бланк одним запросом (агрегат открытия): info + fields + options + columns +
   /// rows, а с [subjects] — и первый эшелон кандидатов каналов. Пять последовательных
   /// кругов и погоня кандидатов поля за полем схлопнуты в один: один RTT, одна
-  /// серверная преамбула и один снимок данных вместо пяти соседних. Ключи блоков те
-  /// же, что у отдельных ручек, поэтому ответ раскладывается в кэш бланка как пять
-  /// прежних ответов; subjects — плоский список с fieldCode (как rows), группирует
-  /// вызывающий. Поиск по запросу и «показать все» — по-прежнему [fetchRowSubjects]:
-  /// это разговоры со справочником, а не часть снимка.
+  /// серверная преамбула и один снимок данных вместо пяти соседних. info — тот же
+  /// JSON, что у apiExecutionInfo; ответ раскладывается в кэш бланка по блокам;
+  /// subjects — плоский список с fieldCode (как rows), группирует вызывающий. Поиск
+  /// по запросу и «показать все» — по-прежнему [fetchRowSubjects]: это разговоры со
+  /// справочником, а не часть снимка.
   Future<Map<String, dynamic>?> fetchExecutionBundle(String? taskId,
       {bool prev = false, String? objectId, bool subjects = false}) async {
     final r = await get(exec('apiExecutionBundle', {
@@ -124,6 +103,7 @@ extension FillApi on ApiClient {
     final list = decodeList(r.bodyBytes);
     return list.isEmpty ? null : list.first;
   }
+
   /// Скачать один снимок поля (#36778): миниатюру для галереи просмотра или полный
   /// размер по явному тапу. Сырые jpg-байты, не base64 — см. apiFieldPhoto.
   Future<Uint8List> fetchFieldPhoto(String? taskId, String fieldCode, int index,
@@ -137,10 +117,11 @@ extension FillApi on ApiClient {
       }),
       // полный размер по мобильной сети дальнего магазина в 20 секунд не обязан
       // укладываться — тайм-аут по размеру ноши, как у createTask с фото
-      timeout: thumb ? const Duration(seconds: 20) : const Duration(seconds: 60),
+      timeout: thumb ? ApiTimeouts.normal : ApiTimeouts.slow,
     );
     return r.bodyBytes;
   }
+
   /// Set one table cell. One typed value (number, text or date) per call; [date] —
   /// строка ГГГГ-ММ-ДД, пустая строка в [text] очищает текстовую ячейку и ячейку-дату.
   ///
@@ -161,6 +142,7 @@ extension FillApi on ApiClient {
         if (text != null) 'text': text,
         if (date != null) 'date': date,
       });
+
   /// Добавить строку табличного поля (#36943). Идемпотентно по [rowKey]: повтор из
   /// очереди второй строки не создаёт. [subjectName] — снимок имени на момент выбора:
   /// строка обязана читаться и тогда, когда справочника под рукой нет.
@@ -177,6 +159,7 @@ extension FillApi on ApiClient {
           'subjectName': subjectName,
         if (code != null && code.isNotEmpty) 'code': code,
       });
+
   /// Удалить строку по ключу. Повтор по уже удалённой — no-op на сервере, так что
   /// очередь может отправить его второй раз и не получить отказа.
   Future<void> deleteRow(String taskId, String fieldCode, String rowKey) =>
@@ -185,6 +168,7 @@ extension FillApi on ApiClient {
         'field': fieldCode,
         'rowKey': rowKey,
       });
+
   /// Приложить кадр к пункту; пустой [photoBase64] — команда «стереть весь набор».
   ///
   /// Ключ `photo` едет ВСЕГДА, в том числе пустой строкой: сервер стирает набор по
@@ -209,8 +193,9 @@ extension FillApi on ApiClient {
         if (clientId != null && clientId.isNotEmpty) 'clientId': clientId,
       },
           timeout: photoBase64 == null || photoBase64.isEmpty
-              ? const Duration(seconds: 20)
-              : const Duration(seconds: 120));
+              ? ApiTimeouts.normal
+              : ApiTimeouts.upload);
+
   /// Удалить ОДИН снимок пункта по его серверному индексу (#36946). Индексы после
   /// удаления не уплотняются, а повторный вызов по уже удалённому — no-op на сервере:
   /// очередь может отправить его второй раз и не получить отказа.
@@ -220,8 +205,10 @@ extension FillApi on ApiClient {
         'field': fieldCode,
         'index': index,
       });
+
   Future<void> setResolution(String taskId, String resolution) =>
       postJson('apiSetResolution', {'id': taskId, 'resolution': resolution});
+
   /// [lat]/[lon]/[at] — где и когда нажато «Завершить», по часам устройства — та же
   /// механика момента действия, что у [startExecution].
   ///
@@ -235,9 +222,5 @@ extension FillApi on ApiClient {
         if (lat != null) 'lat': lat,
         if (lon != null) 'lon': lon,
         if (at != null) 'at': at,
-      }, timeout: const Duration(seconds: 60));
-
-  // --- простое выполнение: фотоотчёт с комментарием (#36872) ---
-  // Вторая половина выполнения рядом с первой: у бланка apiExecution*, здесь
-  // apiSimple*. Адресация та же — идентификатор ЗАДАЧИ (ST-номер или UUID телефона).
+      }, timeout: ApiTimeouts.slow);
 }

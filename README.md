@@ -51,7 +51,16 @@ A host that already has hypotheses must add the line before it takes an artifact
 them in `StoreTaskLib`: without it a production start stops at `Dropping tables` (the
 platform's `db.denyDropTables`), and a start with `lightStart` drops the hypothesis
 tables. Working with hypotheses takes the role rights «Вести гипотезы» and «Утверждать
-гипотезы»; by default only the administrator has them. A check run keeps only what the
+гипотезы»; by default only the administrator has them. The package also brings the
+platform's `Eval` module (the code editor on the version card needs its `interpreter` web
+view): the «Интерпретатор» item in the «Система» folder, which runs arbitrary code, and the
+tables `script` and `row`. On every start the package forbids that item and the scheduler's
+«Задания» (`Scheduler.scheduledTask`, whose tasks run scripts through `EVAL`) to everyone
+through the platform role `default`, which the platform gives to every new user (a user
+the administrator has taken out of `default` is not covered). The administrator keeps access
+through the `admin` role's permission on `System.root`, and an explicit permission of any
+role on the item or on its folder wins over the ban. The package leaves alone a permission
+the administrator has set for `default` on the item itself. A check run keeps only what the
 code writes to its contract (`HypothesisContract`) and cancels the rest; code that calls
 `APPLY` itself still writes, so such words are highlighted on the version before approval.
 
@@ -181,6 +190,18 @@ build from that date on. Before switching a host that others call from outside (
 desks, TSD, an ERP) to `0`, check that the actions they call are `@@api` — anything else
 stops answering.
 
+Secrets live in the database as plain values: the AI service key (`aiApiKey`) and the Z.AI
+key (`aiZaiApiKey`) as strings, the Google service-account key (`fcmServiceAccount`) as a
+file, and next to it the token it was exchanged for (`fcmAccessToken`, valid for an hour).
+On the options form only a role with «Править настройки» gets the key fields at all —
+asterisks alone would not do, the value would still reach the browser. Anyone who reads
+the database itself reads them in the clear: its dumps and backups, its administrators,
+and every account at `enableAPI=1` through `/eval`. Treat a dump as a secret and keep
+`enableAPI=0`. Both AI keys also travel with every request to the AI service over plain
+`http://` by default, which is fine with the service on the same machine and is not on
+another one — see `ai-service/INSTALL.md`. The service-account key itself is described in
+`docs/mvp/push-fcm-setup.md`.
+
 ## Writing another host
 
 This is a procedure, written to be followed by somebody who has not seen the subsystem
@@ -246,7 +267,7 @@ A host may also take less than `StoreTaskLib`. `StoreTaskCoreLib` alone is the t
 subsystem with its desktop forms and the core of the JSON API; the other four packages
 each require the core. A host without push and e-mail leaves out `StoreTaskNotifyLib`,
 one without the AI service leaves out `StoreTaskAiLib`, and one that serves no phone at
-all leaves out `StoreTaskMobileLib` too. The layers are not perfectly clean, and three
+all leaves out `StoreTaskMobileLib` too. The layers are not perfectly clean, and two
 module-level links cross them — know them before you cut:
 
 - `StoreTaskHypothesisLib` requires `StoreTaskIntakeLib` whole, so a host that leaves out
@@ -254,10 +275,7 @@ module-level links cross them — know them before you cut:
 - the hypothesis module `hypothesis/HypothesisAi.lsf` requires `AiSettings`, a module of
   `StoreTaskAiLib`: a host that takes hypotheses but leaves out the AI package still gets
   the AI-service settings, and hypothesis code generation calls the ai-service itself
-  (`/v1/hypothesis-code`, `HypothesisAi.lsf`) — without the service it is refused;
-- the core itself requires `home/PulseRail.lsf`, which requires `SupervisorMetrics`, which
-  requires `HomeScreen` — both modules of `StoreTaskMobileLib`: a core-only host carries
-  the home-screen model and the supervisor metrics, though not the phone's handles.
+  (`/v1/hypothesis-code`, `HypothesisAi.lsf`) — without the service it is refused.
 
 None of these links reaches FCM, SMTP or the `AiServiceClient` module, so a host built on the
 core alone still starts without them. The mass
@@ -341,7 +359,7 @@ same way (`EXTEND CLASS Location : CheckObject;`) and close the seams:
 | `ownAddress` | `ISTRING[250]` | a task shows in the phone with an empty address |
 | `ownLatitude`, `ownLongitude` | `DOUBLE` | the object is invisible to every geo query: "where I stand" selects by `id(o) AND isSite(o)`, and `isSite` needs coordinates |
 | `parent` | `CheckObject` | no tree — each object is its own branch, and `site` is the object itself whenever it has coordinates |
-| `archived` | `BOOLEAN` | closed objects never retire. The seam is read by batch task creation (`task/TaskBatch.lsf`), the schedule generator (`schedule/SchedulePlan.lsf`), the phone's catalogue and home screen (`api/HomeApi.lsf`), "where I stand" (`nearestObject`, `chosenObject`, `apiNearbyObjects`) and the web dashboard — without it a closed store keeps getting batch and scheduled tasks and is offered on the phone as the place the person stands at. A change of `archived` bumps the phone catalogue version, so the store leaves the phones on their next sync |
+| `archived` | `BOOLEAN` | closed objects never retire. The seam is read by batch task creation (`planning/TaskBatch.lsf`), the schedule generator (`schedule/SchedulePlan.lsf`), the phone's catalogue and home screen (`api/HomeApi.lsf`), "where I stand" (`nearestObject`, `chosenObject`, `apiNearbyObjects`) and the web dashboard — without it a closed store keeps getting batch and scheduled tasks and is offered on the phone as the place the person stands at. A change of `archived` bumps the phone catalogue version, so the store leaves the phones on their next sync |
 
 The `own` prefix is the point. An object *stores* an address and coordinates only if it
 is the place itself — a store, a warehouse. Everything standing inside it — a till, a
@@ -372,11 +390,12 @@ when it starts to matter:
 | seam | declared in | when you need it |
 |---|---|---|
 | `ObjectCategory` (`id`, `name`), `category (CheckObject)` | `task/ObjectCategory.lsf` | as soon as a schedule runs: the plan selects objects by category, and without the seam it creates no tasks at all. The core ships a thin catalogue for it, `CheckCategory` (`fillable/CheckCategory.lsf`, required by `StoreTaskCoreLib`), and closes `category` for `CheckAsset` in the same module — the standalone host uses both as is; a host with its own classifier bridges its own class onto `ObjectCategory` and leaves `CheckCategory` unused |
-| `dimensionValue (CheckObject, ObjectDimension)` | `task/ObjectDimension.lsf` | read by report slices, by the batch filter (`inDimension`, `task/TaskBatch.lsf`) and by AI draft decisions (`ai/AiDraftDecision.lsf`); without it every slice is empty and a batch given by a dimension selects no objects. A host without its own source adds the option module `task/ObjectDimensionValue` (a user-maintained catalogue); a host with a source (region, city, format) implements the seam itself |
+| `dimensionValue (CheckObject, ObjectDimension)` | `task/ObjectDimension.lsf` | read by report slices, by the batch filter (`inDimension`, `planning/TaskBatch.lsf`) and by AI draft decisions (`ai/AiDraftDecision.lsf`); without it every slice is empty and a batch given by a dimension selects no objects. A host without its own source adds the option module `task/ObjectDimensionValue` (a user-maintained catalogue); a host with a source (region, city, format) implements the seam itself |
 | `available (RefValue, CheckObject)` | `fillable/RefValue.lsf` | filters the subject channels of a form; without it a channel shows the whole catalogue. The option module `fillable/SubjectStock` implements it from stock for the `item` channel; `StoreTaskStandalone` implements it from roles (`staffOn`) |
+| `countsStock (STRING[30])` | `fillable/RefValue.lsf` | when a channel's `available` is the object's stock: the phone's picker then marks a subject outside it «нет в остатках объекта». `fillable/SubjectStock` declares it for `item`; a host with its own stock declares it next to its `available`. Channels where `available` is only a search hint (staff of the store) are left out and get no mark |
 | `responsible (CheckObject, ObjectRole)` | `task/ObjectRole.lsf` | when the host already knows who answers for an object (an ERP knows the store's manager). Whatever the host does not cover is entered by hand (`responsibleData`); the host is checked first on purpose |
 | `overAssigned (TaskPerformer, CheckObject)` | `task/CheckObjectAccess.lsf` | when the host has its own "who answers for what" relation and it should feed the object-access table |
-| `participant (Task, User)` | `task/StoreTaskCore.lsf` | the involvement seam, in OR: assignment and authorship (the core), the acceptor (`StoreTaskAcceptance`), the watcher (`TaskWatcher`) each add an implementation of this CASE abstract, and everything downstream reads the sum — `visibleTask`, the phone's `apiTasks`, correspondence access, the home screen. A host with its own notion of involvement adds one the same way. Do **not** add a second `visibleTask (Task)` implementation: `visibleTask` is a bare `ABSTRACT`, which is exclusive — its implementations must not overlap by classes — so a second one on `(Task)` or on any subclass of it stops the server at startup with `signature intersection of property … for abstract property StoreTask.visibleTask[StoreTask.Task]` instead of OR-ing with the core's |
+| `participant (Task, User)` | `task/StoreTaskCore.lsf` | the involvement seam, in OR: assignment and authorship (the core), the acceptor (`StoreTaskAcceptance`), the watcher (`TaskWatcher`) each add an implementation of this CASE abstract, and everything downstream reads the sum — `visibleTask`, the phone's `apiTasks`, correspondence access, the home screen. A host with its own notion of involvement adds one the same way. Visibility beyond involvement is the separate seam `visibleTask (Task)` (`task/StoreTaskAccess.lsf`), also an `ABSTRACT CASE` read in OR: the core adds involvement, `CheckObjectAccess` adds tasks on objects the performer is responsible for, and a host adds its own `WHEN … THEN TRUE` the same way |
 
 ### Step 4. Split the bridge: a module per entity, extensions apart
 
@@ -461,7 +480,10 @@ In the order you meet them:
    is under "Running it standalone" above.
 4. **Your own task types**, if the built-in ones are not enough: the pattern is
    `fillable/FormTask.lsf` and its siblings (`ChecklistTask`, `Recount`, `PriceCheck`);
-   statuses and priorities are seeded in `task/StoreTaskInitial.lsf`.
+   statuses and priorities are seeded in `task/StoreTaskInitial.lsf`. A type that runs on
+   a template declares it on the seam: `usesTemplate(TaskType tt) += WHEN tt =
+   taskType('yours') THEN TRUE;` — that is what makes it get a filling, take a template in
+   presets and schedule rules, and open as a form on the phone.
 5. **Rights.** Roles and their permissions live in `task/StoreTaskAccess.lsf`; which of
    your people get them is your data, and no bridge can decide it. Task visibility is
    restricted there too: the task list shows a task (`taskVisible`) to the system
@@ -473,7 +495,7 @@ In the order you meet them:
    participants. So "who sees everything" is a role setting, given in rights, while
    widening "who sees this task" is a `participant` implementation (step 3). The right
    «Видеть все задачи» works on the desktop only: the phone's task list (`apiTasks`,
-   `api/StoreTaskApi.lsf`) selects by `participant` alone, so on the phone a supervisor
+   `api/TaskListApi.lsf`) selects by `participant` alone, so on the phone a supervisor
    with that right sees only the tasks they take part in.
 
 ### Where hosts differ, and why it bites
@@ -531,6 +553,15 @@ session (`notification/`). The artifact's own reactions are the examples:
 `notification/StoreTaskNotification` (the assignee, the author and the watchers learn
 that the task is closed or cancelled) and `corrective/Corrective` (follow-up tasks for
 the non-conformities of a finished filling, unless the task was cancelled).
+
+**Who fixes a non-conformity, and by when.** A corrective task goes to whoever holds the
+template's «Роль для устранения» on the inspected object — that is how the fix is handed to
+the store. A template without that role falls back to the assignee of the original task,
+i.e. the inspector who found the problem. The deadline is the template's «Срок устранения»
+counted from the day the corrective task is created, not from the start of the inspection:
+correctives raised from the filling registry at the end of a month for inspections from its
+start would otherwise be born overdue. Without that setting the normative of the corrective
+task type applies, also from today.
 
 An object created inside a reaction is created inside a global event. Session (`LOCAL`)
 events have already run by then, and the global events the platform ordered before the
@@ -626,23 +657,46 @@ so the copies produce exactly the same canonical property names as the originals
 
 **They are forks, not copies.** Each one has since been trimmed to what the task card
 needs and grown its own behaviour, so a fix in mycompany's original does not carry over
-by itself — compare before porting anything. Divergence from `mycompany/utils/*` as of
-2026-09-02 (file sizes raw; "differing" counts lines that still differ after stripping
-the `StoreTask` prefix and collapsing whitespace):
+by itself — compare before porting anything. Divergence as of 2026-11-18, against
+mycompany `8821a4e7` (lines as `wc -l`; "differing" counts lines that still differ after
+stripping the `StoreTask` prefix and collapsing whitespace):
 
 | original → fork | lines orig./fork | differing |
 |---|---|---|
-| ObjectUtils → StoreTaskObjectUtils | 168 / 138 | 84 |
-| FileUtils → StoreTaskFileUtils | 176 / 171 | 53 (adds `canDownload` + a 403 branch) |
-| Comments → StoreTaskCommentUtils | 228 / 182 | 99 (carries the two DateUtils helpers itself) |
-| Doc → StoreTaskDocUtils | 619 / 169 | 396 (about a quarter of the original was taken) |
+| ObjectUtils → StoreTaskObjectUtils | 168 / 149 | 117 |
+| FileUtils → StoreTaskFileUtils | 176 / 172 | 80 (adds `canDownload` + a 403 branch) |
+| Comments → StoreTaskCommentUtils | 232 / 212 | 161 (carries the two DateUtils helpers itself) |
+| Doc → StoreTaskDocUtils | 619 / 166 | 431 (about a quarter of the original was taken) |
 | Color → StoreTaskColor | 52 / 60 | 56 (class renamed, `getWord` instead of `basicName`) |
+| web/utils/comments.js, .css → taskComments.js, .css | 399 / 330, 283 / 279 | 206, 4 |
+| web/utils/kanban.js, .css → kanban.js, .css | 759 / 754, 556 / 454 | 782, 133 (rewritten for the task board) |
+| web/utils/dragula.js, .css → dragula.js, .css | 1180 / 1189, 21 / 28 | 9, 7 |
 
-The same goes for the web assets: `web/storeTasks/kanban.js` is a byte-for-byte copy of
-`mycompany/web/utils/kanban.js` (with `dragula` vendored next to it) and
-`taskComments.{js,css}` a renamed fork of `web/utils/comments.{js,css}`. They are kept as
-forks on purpose — a shared web artifact is not worth it while this is the only second
-consumer — so a fix on either side has to be ported by hand.
+The web assets are forks for the same reason: a shared web artifact is not worth it while
+this is the only second consumer, so a fix on either side has to be ported by hand.
+
+What changed in the originals since the previous check (2026-09-02), and what was done:
+
+| mycompany commit | change | here |
+|---|---|---|
+| `e9d4c848`, 2026-09-23 | Comments: history and files go only to the comment of the same object | already in the fork |
+| `a01defb8`, 2026-10-05 | ObjectUtils: `SHOW … DOCKED` → `WINDOW` (deprecated in 7.0) | nothing to port: the fork has no history-form action |
+| `7afd3fe7`, 2026-10-15 | Comments: `edit` and `delete` are `GRID` columns of the custom view | ported 2026-11-18: on the 7.0 platform both buttons of a comment failed with "names no property of the form level" |
+
+Two older changes came up on the way. `357c6dc2` (2026-06-08) calls the delete action by
+its alias `"delete"` instead of `"DELETE"` — ported with `7afd3fe7`, it is the same
+failure. `58552b31` (2026-07-28) lets only the author or a moderator edit or delete a
+comment — not ported: it is a rule for the task card to decide, not a fix.
+
+To check again, with mycompany checked out next to this repository, list what the
+originals got since the commit named above; an empty list means nothing to port. Look
+at each listed commit (`git -C ../mycompany show <commit>`), record the decision in the
+table and move the commit in the paragraph above:
+
+```bash
+git -C ../mycompany fetch
+git -C ../mycompany log --oneline 8821a4e7..origin/master -- src/main/lsfusion/utils/ObjectUtils.lsf src/main/lsfusion/utils/FileUtils.lsf src/main/lsfusion/utils/Comments.lsf src/main/lsfusion/utils/Doc.lsf src/main/lsfusion/utils/Color.lsf src/main/resources/web/utils/comments.js src/main/resources/web/utils/comments.css src/main/resources/web/utils/kanban.js src/main/resources/web/utils/kanban.css src/main/resources/web/utils/dragula.js src/main/resources/web/utils/dragula.css
+```
 
 `Activity` is the one piece that did not come along — its class hangs off `Employee` and
 `Partner` and it carries its own catalogue and CUSTOM component — so the feed stays an

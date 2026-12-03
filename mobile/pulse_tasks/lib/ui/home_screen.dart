@@ -6,6 +6,7 @@ import '../data/home_controller.dart';
 import '../data/route_controller.dart';
 import '../data/sync_coordinator.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
 import '../models/fill.dart';
 import '../models/home.dart';
 import '../models/task_view.dart';
@@ -137,7 +138,10 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
           if (!repo.online || sync.syncError != null)
-            DsBanner(Icons.cloud_off, sync.syncError ?? 'Офлайн — показаны сохранённые данные'),
+            DsBanner(
+                Icons.cloud_off,
+                sync.syncError ??
+                    '${offlineLead(repo.serverDown)} — показаны сохранённые данные'),
           // проигранная гонка за задачу (#36836): фоновая синхронизация могла
           // случиться, пока человек был на главной, — сообщение ждёт его здесь
           if (repo.takeNotice != null)
@@ -186,7 +190,7 @@ class HomeScreen extends StatelessWidget {
         // worker who sees «1 здесь» and opens six rows stops trusting either number.
         final objectId = b.byObject ? home.objectId : null;
         return [
-          HomeSectionHeader(block: b),
+          HomeSectionHeader(block: b, objectId: objectId),
           HomeMetricsBlock(
             block: b,
             objectId: objectId,
@@ -369,37 +373,15 @@ class _ObjectChip extends StatelessWidget {
 
   Future<void> _pick(BuildContext context) async {
     final selected = home.objectId;
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Wms.card,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text('Объект',
-                  style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: Wms.text)),
-            ),
-            for (final o in home.selectableObjects)
-              ListTile(
-                title: Text(o.name),
-                subtitle: o.address == null ? null : Text(o.address!),
-                trailing: o.id == selected
-                    ? Icon(Icons.check, color: Wms.primary)
-                    : null,
-                onTap: () => Navigator.of(context).pop(o.id),
-              ),
-          ],
-        ),
-      ),
+    final chosen = await showDsChoiceSheet<HomeObject>(
+      context,
+      title: 'Объект',
+      items: home.selectableObjects,
+      label: (o) => o.name,
+      subtitle: (o) => o.address,
+      selected: (o) => o.id == selected,
     );
-    if (chosen != null) await home.selectObject(chosen);
+    if (chosen != null) await home.selectObject(chosen.id);
   }
 }
 

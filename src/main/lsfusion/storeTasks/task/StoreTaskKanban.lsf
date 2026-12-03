@@ -20,11 +20,13 @@ onWebClientInit() + {
     onWebClientInit('storeTasks/storetaskkanban.js') <- 3;
 }
 
-// Закрытые статусы — тоже колонки (closed): в них задачи, закрытые за неделю (recentlyClosed).
+// Закрытые статусы — тоже колонки (closed): при «Актуальных» в них закрытые за неделю (recentlyClosed).
 // Закрывают задачу из её карточки — выполнением или выбором статуса там. С доски закрыть может
 // только автор задачи (решено 24.09, #36733): он ставил работу, ему и решать, что она сделана,
-// одним движением. Остальным закрытые колонки только для чтения; вытащить карточку из
-// закрытой колонки не может никто — переоткрытие тоже из карточки.
+// одним движением. Остальным закрытые колонки только для чтения. Вытащить карточку из
+// закрытой колонки доска не даёт (nextStatuses, держит JS); сервер этот перенос отдельно не
+// запрещает — его судят те же правила переходов (StoreTaskWorkflow), что и выбор статуса в
+// карточке.
 kanbanStatuses () = JSON FROM id = TaskStatus s, name(s), closed = closed(s) WHERE s IS TaskStatus ORDER sortingOrder(s), s;
 
 // Администратор правилами статусов не ограничен (StoreTaskWorkflow) — и здесь тоже.
@@ -32,22 +34,12 @@ kanbanStatuses () = JSON FROM id = TaskStatus s, name(s), closed = closed(s) WHE
 // «Принять», а принимающий по роли на объекте — не обязательно автор.
 closeOnBoard (Task t) = isSystemAdmin() OR (inAll(author(t), currentUser()) AND closeAllowed(t)) OR canDecide(t, currentUser());
 deleteOnBoard (Task t) = t IS Task AND canCloseForeign();
+dropOnBoard = ABSTRACT BOOLEAN (Task, TaskStatus);
 
 jsonTags (Task t) = JSON FROM name(TaskTag tg), idColor(tg) WHERE in(t, tg) ORDER name(tg), tg;
 
 order = DATA LONG (User, Task);
 currentOrder (Task t) = order(currentUser(), t);
-
-createTaskStatus (TaskStatus s) {
-    NEWSESSION {
-        NEW t = Task {
-            status(t) <- s;
-            order(currentUser(), t) <- -LONG(t);
-            onCreate(t);
-            SHOW task OBJECTS t = t DOCKED;
-        }
-    }
-}
 
 EXTEND FORM tasks
     OBJECTS tk = Task CUSTOM 'storeTaskKanban'
@@ -62,8 +54,7 @@ EXTEND FORM tasks
         // Перенос карточки — это смена status с доски. Правило «закрыть с доски может только
         // автор» доска держит ещё при перетаскивании (closeOnBoard → canClose в JS), а сервер —
         // здесь, на случай, если JS его не удержал: перенос в закрытую колонку не от автора —
-        // отказ, статус не меняется. Остальное (тип задачи, матрица переходов) судят
-        // констрейнты при APPLY, как и при смене статуса в карточке.
+        // отказ, статус не меняется.
         //
         // Приёмка (#37157): перенос из «На приёмке» в открытую колонку — это «Вернуть», с тем же
         // диалогом причины, что у кнопки карточки (иначе доска — обход приёмки); в «Выполнено» —
@@ -72,18 +63,30 @@ EXTEND FORM tasks
         // Допустимые колонки доска гасит ещё при перетаскивании (nextStatuses), это — на случай,
         // если JS не удержал.
         status ON CHANGE {
-            INPUT s = TaskStatus DO {
-                IF onAcceptance(tk) AND NOT closed(s) THEN {
-                    IF canDecide(tk, currentUser()) THEN askReturn(tk);
-                    ELSE MESSAGE 'Вернуть задачу с приёмки может принимающий или роль с правом «Закрывать чужую задачу»';
-                } ELSE IF onAcceptance(tk) AND closed(s) AND NOT s = taskStatus('canceled') AND NOT canDecide(tk, currentUser()) THEN
-                    MESSAGE 'Принять задачу может принимающий или роль с правом «Закрывать чужую задачу»';
-                ELSE IF closed(s) AND NOT closeOnBoard(tk) THEN
-                    MESSAGE 'Закрыть задачу с доски может только её автор. Откройте задачу и закройте её в карточке.';
-                ELSE NEWSESSION {
-                    status(tk) <- s;
-                    APPLY;
-                }
+            INPUT id = LONG DO {
+                LOCAL target = BOOLEAN (TaskStatus);
+                target(TaskStatus st) <- TRUE WHERE LONG(st) = id;
+                FOR target(TaskStatus s) DO {
+                    IF status(tk) = s THEN
+                        formRefresh();
+                    ELSE IF onAcceptance(tk) AND NOT closed(s) THEN {
+                        IF canDecide(tk, currentUser()) THEN askReturn(tk);
+                        ELSE MESSAGE 'Вернуть задачу с приёмки может принимающий или роль с правом «Закрывать чужую задачу»';
+                    } ELSE IF onAcceptance(tk) AND closed(s) AND NOT s = canceledStatus() AND NOT canDecide(tk, currentUser()) THEN
+                        MESSAGE 'Принять задачу может принимающий или роль с правом «Закрывать чужую задачу»';
+                    ELSE IF closed(s) AND NOT closeOnBoard(tk) THEN
+                        MESSAGE 'Закрыть задачу с доски может только её автор. Откройте задачу и закройте её в карточке.';
+                    ELSE IF NOT dropOnBoard(tk, s) THEN
+                        MESSAGE (CONCAT '', 'Перевести задачу из «', nameStatus(tk), '» в «', name(s),
+                            '» нельзя: переход вам не разрешён или задача изменилась, пока была открыта доска');
+                    ELSE NEWSESSION {
+                        status(tk) <- s;
+                        APPLY;
+                    }
+                    IF NOT status(tk) = s THEN
+                        formRefresh();
+                } ELSE
+                    formRefresh();
             }
         },
         closeOnBoard,
@@ -101,27 +104,29 @@ EXTEND FORM tasks
             }
         }
     ORDERS status(tk), currentOrder(tk)
-    FILTERS actual(tk)
     // v6: на 7.0 доска наследовала фильтры списка зеркалом [FILTER tasks.t](tk); выражения
     // [FILTER form.obj]/[VIEW form.obj] появились только в 7.0, поэтому условия селекторов
-    // «Объект»/«Тип» применены к tk явно (шаблонный фильтр — своим EXTEND'ом в FormTask:
-    // ядро о бланках не знает). Группы фильтров («Мои задачи», «Актуальные»…) на 6.2
-    // зеркалить нечем — их выбранное значение живёт в панели фильтров клиента, доска
-    // остаётся на «актуальных».
+    // применены к tk явно (шаблонный фильтр — своим EXTEND'ом в FormTask, «Не на объекте» —
+    // в Execution, «Источник» — в ScheduleForms, «Категория задана» — в StoreTaskForms,
+    // переход с плитки — в HomeDashboard). Групп фильтров на форме нет: их выбор
+    // живёт в клиенте, и доске его не передать — вместо них локальные селекторы.
     FILTERS inObjectFilter(tk)
     FILTERS inTypeFilter(tk)
+    FILTERS inMyFilter(tk)
+    FILTERS inActiveFilter(tk)
+    FILTERS inUnplannedFilter(tk)
+    FILTERS inPerformerInactiveFilter(tk)
+    FILTERS inObjectCategoryFilter(tk)
     FILTERS taskVisible(tk)
 
     PROPERTIES(tk) GRID edit = openTask, delete = DELETE NEWSESSION
 
-    // v6: «CUSTOMS createTaskStatus[TaskStatus]» (компонент-кнопка создания задачи в
-    // колонке) — синтаксис 7.0; действие createTaskStatus выше осталось, вызывается
-    // с 7.0-сборки компонентом.
+    // Кнопки «+» в колонке нет: клиент 6.2 не умеет вызывать действия формы из компонента
+    // (только менять свойства). Задачу создают кнопкой «Добавить» списка, она рождается «Новой».
 ;
 
-// v6: счётчики усечения выборки (kanbanShown/kanbanFiltered/kanbanTruncated/
-// kanbanLimitNote) считались на [VIEW tasks.tk]/[FILTER tasks.tk] — 7.0-выражениях;
-// на 6.2 замены нет, плашка «Показано X из Y» не выводится.
+// v6: плашки «Показано X из Y» нет: счёт по видимым строкам доски требует
+// [VIEW tasks.tk]/[FILTER tasks.tk] (7.0), на 6.2 замены нет.
 
 kanbanRefresh 'Обновить' () {
     formRefresh();
@@ -156,7 +161,11 @@ DESIGN tasks {
                 caption = 'Фильтры';
                 width = 260;
                 fill = 1;
-                MOVE FILTERGROUPS(t);
+                MOVE PROPERTY(nameMyFilter());
+                MOVE PROPERTY(nameActiveFilter());
+                MOVE PROPERTY(unplannedFilter());
+                MOVE PROPERTY(performerInactiveFilter());
+                MOVE PROPERTY(objectCategoryFilter());
                 MOVE FILTERCONTROLS(t);
             }
         }

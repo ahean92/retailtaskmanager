@@ -5,6 +5,9 @@ import '../../models/chat.dart';
 /// Чаты (#37369): кэш списка и последних 200 сообщений каждого чата, очередь
 /// отправки с ключом идемпотентности, отметки «прочитано до» и коллеги для поиска
 /// собеседника. Тот же рисунок, что у [CommentsDao] переписки по задаче.
+///
+/// Кто ходит: чат и список чатов (chat_controller.dart), «Не отправлено» (unsent.dart),
+/// переход в чат из пуш-уведомления (main.dart). Модели строк — models/chat.dart.
 
 /// Потолок кэша сообщений одного чата: глубже человек листает с сервера.
 const chatMessageCacheLimit = 200;
@@ -28,10 +31,8 @@ class ChatsDao {
   /// chatId приехавшего диалога с тем же peerId — иначе переписка, начатая до
   /// синхронизации, осталась бы «новым диалогом» рядом со своим серверным двойником
   /// (риск #37369; двойного чата сервер не создаст — createDialogChat идемпотентен,
-  /// слияние нужно только на клиенте). Возвращает пары «userId → chatId», которые
-  /// слились: открытая переписка по userId должна перейти на новый ключ.
-  Future<Map<int, int>> replaceChats(List<ChatSummary> chats) async {
-    final merged = <int, int>{};
+  /// слияние нужно только на клиенте).
+  Future<void> replaceChats(List<ChatSummary> chats) async {
     await _db.transaction((txn) async {
       await txn.delete('chat_cache');
       final batch = txn.batch();
@@ -48,10 +49,8 @@ class ChatsDao {
           where: 'userId = ? AND chatId IS NULL',
           whereArgs: [c.peerId],
         );
-        merged[c.peerId!] = c.id;
       }
     });
-    return merged;
   }
 
   /// Кэш списка, свежие сверху — тем же порядком, каким их отдал сервер
@@ -84,6 +83,42 @@ class ChatsDao {
         whereArgs: [ChatKind.dialog, userId],
         limit: 1);
     return rows.isEmpty ? null : ChatSummary.fromMap(rows.first);
+  }
+
+  /// Забыть чат, из которого человек вышел (#38158): строку списка, кэш сообщений,
+  /// отметку прочтения и неотправленное этого чата — иначе они жили бы до выхода из
+  /// учётки, а «Не отправлено» держало бы строки, которым больше не уехать.
+  /// Возвращает id сообщений с картинкой (их скачанные файлы стирает вызывающий) и
+  /// пути фото неотправленных строк.
+  Future<({Set<int> images, List<String> photos})> forgetChat(
+      int chatId) async {
+    var images = <int>{};
+    var photos = <String>[];
+    await _db.transaction((txn) async {
+      images = {
+        for (final r in await txn.query('chat_message_cache',
+            columns: ['id'],
+            where: 'chatId = ? AND fileImage = 1',
+            whereArgs: [chatId]))
+          r['id'] as int
+      };
+      photos = [
+        for (final r in await txn.query('chat_outbox',
+            columns: ['photoPath'],
+            where: 'chatId = ? AND photoPath IS NOT NULL',
+            whereArgs: [chatId]))
+          r['photoPath']! as String
+      ];
+      await txn.delete('chat_cache', where: 'id = ?', whereArgs: [chatId]);
+      for (final table in const [
+        'chat_message_cache',
+        'chat_read',
+        'chat_outbox'
+      ]) {
+        await txn.delete(table, where: 'chatId = ?', whereArgs: [chatId]);
+      }
+    });
+    return (images: images, photos: photos);
   }
 
   /// Заменить «без звука» в строке кэша — человек переключил звук сейчас, а

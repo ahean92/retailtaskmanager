@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../../models/fill.dart';
-import 'done_button.dart';
 import 'field_editor.dart';
 
 /// Текст в трёх видах: строка, многострочный ([multiline]) и код со сканером
@@ -45,10 +44,10 @@ class _TextInputState extends State<_TextInput> {
   /// поле стоял курсор. А фокус и уход без правки не ставят в очередь ничего.
   bool _edited = false;
 
-  /// A multi-line field cannot show a "done" key: Android replaces it with a newline, so
-  /// the confirm affordance has to live in the form. This node drives both that button
-  /// and — more importantly — a commit on focus loss, so text typed and then scrolled
-  /// away from is never silently dropped.
+  /// Запись по потере фокуса, чтобы текст, набранный и прокрученный прочь, не пропал
+  /// молча. У многострочного поля клавиша «готово» клавиатуры — перевод строки, и
+  /// выйти из него зовёт кнопка «Готово» над клавиатурой: она одна на экран
+  /// (FillScreen), своей у поля нет.
   final FocusNode _textFocus = FocusNode();
 
   @override
@@ -65,7 +64,6 @@ class _TextInputState extends State<_TextInput> {
           _mirror();
         }
       }
-      setState(() {});
     });
   }
 
@@ -106,41 +104,39 @@ class _TextInputState extends State<_TextInput> {
   Widget build(BuildContext context) {
     final multiline = widget.multiline;
     final scan = widget.scan;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
-        TextField(
-          controller: _text,
-          focusNode: _textFocus,
-          minLines: multiline ? 2 : 1,
-          maxLines: multiline ? 4 : 1,
-          textInputAction:
-              multiline ? TextInputAction.newline : TextInputAction.done,
-          decoration: InputDecoration(
-            hintText:
-                scan ? 'Отсканируйте или введите код…' : 'Введите…',
-            suffixIcon: scan
-                ? IconButton(
-                    tooltip: 'Сканировать',
-                    icon: const Icon(Icons.qr_code_scanner),
-                    onPressed: () {
-                      // commit what was typed before the scan overwrites it
-                      _textFocus.unfocus();
-                      widget.actions.onScan!();
-                    },
-                  )
-                : null,
-            border: const OutlineInputBorder(),
-            isDense: true,
-          ),
-          onChanged: (_) => _edited = true,
-          onEditingComplete: () {
-            FocusScope.of(context).unfocus();
-            _commit();
-          },
-        ),
-        DoneButton(_textFocus),
-      ],
+    return TextField(
+      controller: _text,
+      focusNode: _textFocus,
+      minLines: multiline ? 2 : 1,
+      maxLines: multiline ? 4 : 1,
+      textInputAction:
+          multiline ? TextInputAction.newline : TextInputAction.done,
+      scrollPadding: fillScrollPadding(context),
+      // предел — «Макс. длина» поля, а без неё 500: длиннее сервер откажет, а не
+      // обрежет молча. Счётчик — только у поля с заданным пределом
+      maxLength: widget.field.textLimit,
+      decoration: InputDecoration(
+        counterText: widget.field.maxLen == null ? '' : null,
+        hintText: scan ? 'Отсканируйте или введите код…' : 'Введите…',
+        suffixIcon: scan
+            ? IconButton(
+                tooltip: 'Сканировать',
+                icon: const Icon(Icons.qr_code_scanner),
+                onPressed: () {
+                  // commit what was typed before the scan overwrites it
+                  _textFocus.unfocus();
+                  widget.actions.onScan!();
+                },
+              )
+            : null,
+        border: const OutlineInputBorder(),
+        isDense: true,
+      ),
+      onChanged: (_) => _edited = true,
+      onEditingComplete: () {
+        FocusScope.of(context).unfocus();
+        _commit();
+      },
     );
   }
 }

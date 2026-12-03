@@ -109,7 +109,7 @@ CONSTRAINT (CHANGED(allow(UserRole r, TaskType tt, TaskStatus f, TaskStatus s))
 // двигает только тот, кто вправе решать (#37157, StoreTaskAcceptance): закрыть — это
 // «Принять», вернуть в работу — «Вернуть» с причиной; остальным остаётся лишь отмена, и её
 // судит матрица. Администратор здесь не исключение: его судит mayDecide, как и на карточке.
-// Одно правило на доску (nextStatuses ниже) и на телефон (StoreTaskApi: nextStatuses в
+// Одно правило на доску (nextStatuses ниже) и на телефон (TaskListApi: nextStatuses в
 // apiTasks): что человеку предложено, то сервер и принимает. Исключение одно — возврат с
 // приёмки в открытый статус: правило его пропускает, потому что доска перехватывает такой
 // перенос диалогом причины (StoreTaskKanban), а саму смену статуса констрейнт
@@ -118,13 +118,14 @@ canSetStatus (Task t, TaskStatus s) = s IS TaskStatus AND NOT (s = status(t))
     AND (allow(type(t), s) OR NOT type(t))
     AND (isSystemAdmin() OR canChangeStatus(t, currentUser(), status(t), s))
     AND NOT statusBlocked(t, s)
-    AND NOT (onAcceptance(t) AND NOT mayDecide(t, currentUser()) AND NOT s = taskStatus('canceled'))
+    AND NOT (onAcceptance(t) AND NOT mayDecide(t, currentUser()) AND NOT s = canceledStatus())
     AND ((onAcceptance(t) AND mayDecide(t, currentUser())) OR (statusAllowed(t) AND (closeAllowed(t) OR NOT closed(s))));
 
 // Статусы, в которые текущий пользователь может перевести задачу. Доска гасит остальные колонки
 // ещё при перетаскивании, а не отказом после броска (kanban.js, config.canDrop). Идентификатор —
 // сам объект статуса: колонки доски и status карточки приходят в JS им же (kanbanStatuses).
 nextStatuses (Task t) = JSON FROM id = TaskStatus s WHERE canSetStatus(t, s);
+dropOnBoard (Task t, TaskStatus s) += canSetStatus(t, s);
 
 EXTEND FORM tasks
     PROPERTIES(tk) READONLY nextStatuses

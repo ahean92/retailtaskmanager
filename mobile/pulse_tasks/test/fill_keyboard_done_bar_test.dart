@@ -167,6 +167,9 @@ void main() {
       await tester.pump();
       expect(find.text('Далее'), findsNothing);
       expect(find.byKey(const ValueKey('keyboardDoneBar')), findsOneWidget);
+      // «Готово» на экране одна: вторая такая же под полем делала бы то же самое и
+      // звала гадать, чем они различаются
+      expect(find.text('Готово'), findsOneWidget);
 
       // полоска стоит НАД клавиатурой, а не прижата к полу экрана за ней
       // (экран теста 600 logical, клавиатура 800 device px / dpr 3 ≈ 267 —
@@ -179,6 +182,10 @@ void main() {
       expect(bar.height, lessThan(80));
       expect(field.height, greaterThan(40));
       expect(field.top, lessThan(bar.top));
+      // полоска прозрачная: страница идёт под ней до самого низа, а не
+      // обрывается по её верхнему краю — над страницей лежит одна кнопка
+      expect(tester.getRect(find.byType(PageView)).bottom,
+          greaterThanOrEqualTo(bar.bottom));
 
       await tester.tap(find.descendant(
           of: find.byKey(const ValueKey('keyboardDoneBar')),
@@ -194,6 +201,55 @@ void main() {
       await tester.pump();
       expect(find.text('Далее'), findsOneWidget);
 
+      await closeForm(tester);
+    });
+  });
+
+  testWidgets('нижнее поле докручивается над кнопкой «Готово», а не за неё',
+      (tester) async {
+    await tester.runAsync(() async {
+      // раздел длиннее экрана: последнее поле докручивается к клавиатуре
+      server.fields = [
+        for (var i = 1; i <= 4; i++)
+          {
+            'sectionIndex': 1,
+            'section': 'Зал',
+            'fieldIndex': i,
+            'code': 't$i',
+            'name': 'Поле $i',
+          },
+      ];
+      final app = await openForm();
+      await tester.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: MaterialApp(
+          home: Navigator(
+            onGenerateRoute: (_) => MaterialPageRoute(
+                builder: (_) => const FillScreen(taskId: 'ST1')),
+          ),
+        ),
+      ));
+      await until(() => find.byType(TextField).evaluate().length == 4, tester);
+
+      final last = find.byType(TextField).last;
+      await tester.ensureVisible(last);
+      await tester.pump();
+      await tester.tap(last);
+      await tester.pump();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 800);
+      await tester.pump(); // кадр с клавиатурой; докрутка — после него
+      await tester.pump();
+
+      // строка с курсором видна целиком над кнопкой: страница идёт под ней, и
+      // без запаса на кнопку докрутка ставила поле у самой клавиатуры
+      final text = tester.getRect(
+          find.descendant(of: last, matching: find.byType(EditableText)));
+      final bar =
+          tester.getRect(find.byKey(const ValueKey('keyboardDoneBar')));
+      expect(text.bottom, lessThanOrEqualTo(bar.top));
+
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pump();
       await closeForm(tester);
     });
   });

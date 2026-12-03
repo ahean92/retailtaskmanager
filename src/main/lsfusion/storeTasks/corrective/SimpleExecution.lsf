@@ -4,11 +4,24 @@ MODULE SimpleExecution;
 // в ленту (транзитивному REQUIRE не доверять)
 // TaskComment — systemMessage: отчёт зеркалится в ленту, а значит, обязан помечать
 // себя системным (иначе завершение гремит как «новый комментарий», #37125)
-REQUIRE Execution, StoreTaskCore, StoreTaskForms, StoreTaskAccess, TaskComment;
+// StoreTaskStatus — inProgressStatus при старте
+// SystemEvents — onStarted: разовый перевод копий снимков в ссылки
+REQUIRE Execution, StoreTaskCore, StoreTaskForms, StoreTaskAccess, TaskComment, StoreTaskStatus, SystemEvents;
 
 NAMESPACE StoreTask;
 
 CLASS SimpleExecution 'Выполнение с фотоотчётом' : Execution;
+
+// Старт фотоотчёта — одно правило на все типы, которые им выполняются (executionKind 'simple':
+// поручение, корректирующее действие и типы хоста), тем же признаком, по которому телефон
+// открывает задачу экраном фотоотчёта.
+startExecution(Task t) + {
+    IF executionKind(t) = 'simple' THEN {
+        NEW se = SimpleExecution { task(se) <- t; }
+        status(t) <- inProgressStatus();
+        autoStatus(t) <- TRUE;
+    }
+}
 
 // Снимков на выполнении 0..N, как у полей бланка (Filling.photo), и по той же
 // причине: «убрал мусор» укладывается в один кадр, «переставил товар» — в два, и
@@ -22,8 +35,8 @@ photo 'Фото' = DATA IMAGEFILE (SimpleExecution, INTEGER);
 countPhoto 'Фото, шт.' (SimpleExecution e) = GROUP SUM 1 IF photo(e, INTEGER i) MATERIALIZED;
 lastPhotoIndex (SimpleExecution e) = GROUP MAX INTEGER i IF photo(e, i);
 // минимальный СУЩЕСТВУЮЩИЙ индекс, а не единица, — зеркало Filling.firstPhoto (#36946):
-// как только снимок можно будет удалить поштучно и здесь, жёсткое photo(e, 1) оставило
-// бы форму без картинки при countPhoto = 2
+// снимок фотоотчёта удаляется поштучно (apiDeleteSimplePhoto), и после удаления первого
+// жёсткое photo(e, 1) оставило бы форму без картинки при countPhoto = 2
 firstPhotoIndex (SimpleExecution e) = GROUP MIN INTEGER i IF photo(e, i);
 firstPhoto 'Фото' (SimpleExecution e) = photo(e, firstPhotoIndex(e));
 // Фактические индексы через запятую: удаление по индексу оставшиеся НЕ уплотняет,
@@ -78,11 +91,13 @@ onFinish(SimpleExecution e) + {
             // «стало» от снимка проблемы, приложенного автором, — оба лежат в файлах
             // задачи, и другого признака у них нет
             execution(tf) <- e;
-            file(tf) <- RAWFILE(photo(e, i));
+            // ссылкой, а не копией: байты остаются в выполнении (linkedFile ниже)
+            photoIndex(tf) <- i;
             // номер — со второго снимка: у одного он лишний шум, у трёх без него
             // в списке файлов задачи три одинаковые строки
             name(tf) <- ISTRING(CONCAT ' ', 'Фото выполнения', (STRING[10](i) IF i > 1));
-            extension(tf) <- 'jpg';
+            // расширение — по самому снимку (каст в FILE ставит png/bmp по сигнатуре байтов)
+            extension(tf) <- extension(FILE(photo(e, i)));
         }
         mirroredPhoto(e, i) <- TRUE;
     }
@@ -97,6 +112,21 @@ onFinish(SimpleExecution e) + {
         mirroredComment(e) <- TRUE;
     }
 }
+
+// Байты зеркала — снимок самого выполнения: в файлах задачи он не копируется.
+linkedFile(TaskFile tf) += WHEN execution(tf) AND photoIndex(tf)
+    THEN RAWFILE(photo(execution(tf), photoIndex(tf)));
+
+// Зеркала, записанные копией до ссылок, — в ссылки: номер снимка находится по совпадению
+// байтов. Разовый шаг: после первого старта копий с таким совпадением нет, и условие пусто.
+linkExecutionPhotoCopies () {
+    FOR execution(TaskFile tf) = SimpleExecution e AND file(tf) AND NOT photoIndex(tf)
+        AND RAWFILE(photo(e, INTEGER i)) = file(tf) DO {
+        photoIndex(tf) <- i;
+        file(tf) <- NULL;
+    }
+}
+onStarted () + { linkExecutionPhotoCopies(); }
 
 // Приложить снимок с десктопа — тот же тупик, что в бланке: констрейнт «Приложите фото»
 // (выше) отказывал в завершении, а снять отказ из АРМ было нечем. Правка firstPhoto тут не

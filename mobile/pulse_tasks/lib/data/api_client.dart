@@ -5,10 +5,14 @@ import 'package:http/http.dart' as http;
 import 'session.dart';
 import 'settings.dart';
 
+export 'api/ai_api.dart';
 export 'api/chat_api.dart';
 export 'api/comment_api.dart';
+export 'api/device_api.dart';
 export 'api/fill_api.dart';
 export 'api/home_api.dart';
+export 'api/notification_api.dart';
+export 'api/quick_api.dart';
 export 'api/route_api.dart';
 export 'api/simple_api.dart';
 export 'api/task_api.dart';
@@ -20,7 +24,21 @@ class ApiException implements Exception {
   /// into two different sentences, and the token retry keys off 401.
   final int? status;
   final String? code;
-  ApiException(this.message, {this.status, this.code});
+
+  /// Ответ ручки по существу — «задача не назначена», «бланк уже завершён»: сервер жив
+  /// и на тот же запрос ответит тем же, так что строку очереди можно только убрать.
+  /// Иначе — сбой сервера (5xx): строка ждёт и пробуется снова. Без статуса (ответ,
+  /// который не принял сам клиент, — «сервер не выдал токен») это тоже сбой.
+  final bool refusal;
+
+  /// Сервер задач не ответил: 5xx написал тот, кто стоит перед ним, — веб-клиент, когда
+  /// сервер приложений лежит, или прокси ([ApiClient.check]). Для телефона это не ответ, а
+  /// отсутствие связи с сервером (isNetworkFailure): данные не обновляются, очереди ждут.
+  final bool unavailable;
+
+  ApiException(this.message,
+      {this.status, this.code, bool? refusal, this.unavailable = false})
+      : refusal = refusal ?? (status != null && status < 500);
   @override
   String toString() => message;
 }
@@ -56,8 +74,37 @@ class SessionExpiredException implements Exception {
 /// спрашивают до входа.
 ///
 /// Здесь — транспорт и вход; сами ручки лежат по областям расширениями в api/
-/// (задачи, главная, бланк, поручение, переписка) и экспортируются отсюда, так что
+/// (задачи, главная, бланк, поручение, переписка, чат, уведомления, устройства,
+/// создание в поле, AI, маршрут) и экспортируются отсюда, так что
 /// вызов остаётся `api.fetchTasks(...)`, а файл — про одну область.
+/// Сколько ждать ответа сервера. Канал дальнего магазина медленный, и время берётся по
+/// ноше вызова, а не одним числом на всё.
+///
+/// Предел обрывает ожидание, а не сам запрос: тот доигрывает в фоне, и сервер может его
+/// исполнить. Так и оставлено: всё, что пишет, несёт ключ идемпотентности, и повтор
+/// из очереди сервер узнаёт; лишний трафик — один запрос, а обрыв на уровне сокета
+/// стоил бы своего клиента на каждый вызов.
+abstract final class ApiTimeouts {
+  /// Справка до работы: бренд, сведения о чате и AI.
+  static const quick = Duration(seconds: 10);
+
+  /// Объекты рядом — человек стоит и ждёт ответа на «где я».
+  static const nearby = Duration(seconds: 15);
+
+  /// Обычный вызов и миниатюра снимка.
+  static const normal = Duration(seconds: 20);
+
+  /// Долгая работа сервера: завершение выполнения, сборка маршрута, снимок в полный
+  /// размер.
+  static const slow = Duration(seconds: 60);
+
+  /// Тело со снимком в base64.
+  static const upload = Duration(seconds: 120);
+
+  /// Ответ модели при постановке задачи текстом.
+  static const ai = Duration(seconds: 180);
+}
+
 class ApiClient {
   Settings settings;
   final Session session;
@@ -75,7 +122,7 @@ class ApiClient {
   final http.Client _http;
 
   ApiClient(this.settings, this.session, {http.Client? client})
-      : _http = client ?? http.Client();
+      : _http = _AuthRefusalOf62(client ?? http.Client());
 
   Map<String, String> get _headers {
     final h = <String, String>{'Accept': 'application/json'};
@@ -108,7 +155,7 @@ class ApiClient {
         'Authorization':
             'Basic ${base64Encode(utf8.encode('$login:$password'))}',
       },
-    ).timeout(const Duration(seconds: 20));
+    ).timeout(ApiTimeouts.normal);
     check(r);
     final token = utf8.decode(r.bodyBytes, allowMalformed: true).trim();
     if (token.isEmpty) throw ApiException('Сервер не выдал токен');
@@ -133,7 +180,7 @@ class ApiClient {
     final r = await _http.get(
       exec('apiBrand'),
       headers: const {'Accept': 'application/json'},
-    ).timeout(const Duration(seconds: 10));
+    ).timeout(ApiTimeouts.quick);
     check(r);
     final list = decodeList(r.bodyBytes);
     return list.isEmpty ? null : list.first;
@@ -172,7 +219,7 @@ class ApiClient {
         'Accept': 'application/json',
         'Authorization': 'Bearer $token',
       },
-    ).timeout(const Duration(seconds: 20));
+    ).timeout(ApiTimeouts.normal);
     // 403 — учётная запись больше не исполнитель, другой id — сервер связал её с другим
     // человеком: под такой сессией телефон работал бы не за того, кто вошёл
     if (r.statusCode == 401 || r.statusCode == 403) await _loseSession();
@@ -199,6 +246,9 @@ class ApiClient {
   /// Runs a request under the current token and, if the server answers 401, once more
   /// under a freshly issued one. The token expires daily and the person must not notice:
   /// a password prompt in the middle of a shift is the failure this prevents.
+  ///
+  /// Сервер 6.2 отвечает на просроченный токен кодом 500: сюда он доходит уже как 401
+  /// ([_AuthRefusalOf62]).
   ///
   /// [accept] — статусы, которые для вызывающего не ошибка, а ответ по существу
   /// (409 взятия несёт, кто успел раньше): такие возвращаются как есть, с телом.
@@ -228,15 +278,16 @@ class ApiClient {
   }
 
   Future<http.Response> get(Uri uri,
-          {Duration timeout = const Duration(seconds: 20)}) =>
+          {Duration timeout = ApiTimeouts.normal}) =>
       _send((h) => _http.get(uri, headers: h).timeout(timeout));
 
   /// POST a mutation with its arguments as a JSON object in the request body.
   /// Fields whose value is null are dropped by the callers, so the server-side
   /// IMPORT JSON leaves the corresponding local NULL. Numbers are sent natively
-  /// (not stringified) so INTEGER/NUMERIC parameters bind correctly.
-  Future<http.Response> postJson(String action, Map<String, dynamic> body,
-      {Duration timeout = const Duration(seconds: 20),
+  /// (not stringified) so INTEGER/NUMERIC parameters bind correctly. Пачка однотипных
+  /// записей (журнал ошибок) уходит массивом — потому [body] не обязательно объект.
+  Future<http.Response> postJson(String action, Object body,
+      {Duration timeout = ApiTimeouts.normal,
       Set<int> accept = const {}}) async {
     final uri = exec(action);
     return _send(
@@ -269,14 +320,51 @@ class ApiClient {
       // тела ничего внятного не достаётся, остаётся прежняя форма с кодом — «HTTP 500»
       // без текста хотя бы говорит, что это отказ сервера, а не обрыв связи.
       final human = humanError(body);
+      final refusal = r.statusCode < 500 || _refusalIn500(raw);
       throw ApiException(
           human.isNotEmpty && human != body
               ? human
               : 'HTTP ${r.statusCode}${body.isEmpty ? '' : ': $body'}',
           status: r.statusCode,
-          code: errorCode(body));
+          code: errorCode(body),
+          refusal: refusal,
+          unavailable: !refusal && _notFromAppServer(r.statusCode, raw));
     }
   }
+
+  /// 5xx, который написал не сервер приложений. Сам он на сбой отвечает текстом
+  /// исключения (пустым телом, если тексты скрыты), ручки — JSON {error, message}.
+  /// Страница — от веб-клиента: когда сервер приложений лежит, /exec бросает
+  /// AppServerNotAvailable наружу, и Tomcat отвечает 500 своей страницей ошибки, а Jetty —
+  /// по Accept, на application/json объектом {url, status, message, servlet}. 502–504 —
+  /// прокси, который до сервера не достучался.
+  static bool _notFromAppServer(int status, String raw) =>
+      (status >= 502 && status <= 504) ||
+      raw.startsWith('<') ||
+      (raw.startsWith('{') && raw.contains('"servlet"'));
+
+  /// Отказ, пришедший кодом 500: так отвечает встроенный HTTP сервера приложений 6.2
+  /// (статус исключения он не смотрит) и сервер, где ручки ещё отказывают
+  /// throwException. Узнаётся по классу исключения отказа в тексте ответа — у сбоя
+  /// там NullPointerException, ошибка SQL и прочее.
+  static bool _refusalIn500(String raw) =>
+      RegExp(r'\bLSF(Status)?Exception ').hasMatch(raw);
+
+  /// Тело отказа по существу (статус из `accept` вызова) — объект JSON ручки: кто успел
+  /// взять, кто уже решил. Нечитаемое тело — пустой объект: отказ от этого не перестаёт
+  /// быть ответом по существу.
+  static Map<String, dynamic> refusalJson(http.Response r) {
+    try {
+      return (json.decode(utf8.decode(r.bodyBytes, allowMalformed: true)) as Map)
+          .cast<String, dynamic>();
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Текст отказа по существу — словами сервера, как у [check].
+  static String refusalText(http.Response r) =>
+      humanError(utf8.decode(r.bodyBytes, allowMalformed: true).trim());
 
   static String? errorCode(String body) {
     if (!body.startsWith('{')) return null;
@@ -315,7 +403,12 @@ class ApiClient {
     }
     var s = body;
     // сообщение идёт после имени класса исключения — берём хвост последнего
-    for (final marker in const ['LSFException ', 'Exception: ', 'Exception ']) {
+    for (final marker in const [
+      'LSFStatusException ',
+      'LSFException ',
+      'Exception: ',
+      'Exception '
+    ]) {
       final i = s.lastIndexOf(marker);
       if (i >= 0) {
         s = s.substring(i + marker.length);
@@ -353,4 +446,70 @@ class ApiClient {
   }
 
   void close() => _http.close();
+}
+
+/// Отказ в аутентификации, пришедший кодом 500, становится 401.
+///
+/// Встроенный HTTP сервера приложений 6.2 (и ветки v6) статус исключения не смотрит:
+/// просроченный токен, неверный пароль и заблокированная учётная запись приходят
+/// кодом 500, как сбой сервера, с текстом исключения в теле. master и веб-клиент обеих
+/// версий отвечают на них 401. Клиент же решает по 401: перевыпустить токен, а если не
+/// выдают — вернуть на вход; на экране входа — «Неверный логин или пароль». Без этой
+/// подмены на 6.2 через сутки после входа каждый запрос падал бы текстом «Failed to
+/// parse token …» с токеном целиком, пока человек сам не выйдет и не войдёт снова.
+///
+/// Код у отказа на 6.2 один со сбоем, поэтому отказ узнаётся по тексту исключения
+/// платформы — ровно по тому, что master отдаёт с 401. Тексты токена не переводятся;
+/// неверный пароль и блокировка переводятся на язык сервера, и в списке они на всех
+/// языках платформы (ApiResourceBundle 6.2, в v6 те же). Сервер, который скрывает
+/// тексты ошибок (hideAPIErrorStackTrace в v6), шлёт пустое тело — его отказ остаётся
+/// сбоем.
+///
+/// Ветка для старого сервера: не нужна, когда не останется серверов 6.2 и v6, к которым
+/// телефон ходит во встроенный HTTP.
+class _AuthRefusalOf62 extends http.BaseClient {
+  _AuthRefusalOf62(this._inner);
+
+  final http.Client _inner;
+
+  static const _credentialsRefused = {
+    // exceptions.incorrect.user.name.or.password
+    'Incorrect username or password',
+    'Няправільнае імя карыстальніка або пароль',
+    'Nieprawidłowa nazwa użytkownika lub hasło',
+    'Неправильное имя пользователя или пароль',
+    "Неправильне ім'я користувача або пароль",
+    "Noto'g'ri foydalanuvchi nomi yoki parol",
+    '错误的用户名或密码',
+    // exceptions.user.locked
+    'User is locked',
+    'Карыстальнік заблакіраваны',
+    'Użytkownik jest zablokowany',
+    'Пользователь заблокирован',
+    'Користувач заблокований',
+    'Foydalanuvchi bloklangan',
+    '用户被阻止',
+  };
+
+  static bool _isRefusal(String body) =>
+      body.startsWith('Failed to parse token ') ||
+      (body.startsWith('User with login ') && body.endsWith(' not found')) ||
+      _credentialsRefused.contains(body);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final r = await _inner.send(request);
+    if (r.statusCode != 500) return r;
+    final body = await r.stream.toBytes();
+    final refused = _isRefusal(utf8.decode(body, allowMalformed: true).trim());
+    return http.StreamedResponse(
+        http.ByteStream.fromBytes(body), refused ? 401 : 500,
+        contentLength: body.length,
+        request: r.request,
+        headers: r.headers,
+        reasonPhrase: refused ? null : r.reasonPhrase);
+  }
+
+  @override
+  void close() => _inner.close();
 }

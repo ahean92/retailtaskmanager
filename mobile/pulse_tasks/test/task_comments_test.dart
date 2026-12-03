@@ -220,12 +220,13 @@ void main() {
     ]);
     final c = TaskCommentsController(db: app.repo.db, api: app.api, taskId: 'ST1');
     await c.load();
-    server.failWith['apiAddTaskComment'] = 500;
+    // отказ — 4xx: сбой сервера (5xx) сообщение просто держит до его оживления
+    server.failWith['apiAddTaskComment'] = 422;
 
     await c.send('мусор');
     await c.syncAll();
     expect(c.items.single.pending, isTrue);
-    expect(c.items.single.sendError, contains('500'),
+    expect(c.items.single.sendError, contains('422'),
         reason: 'отказ сервера — не обрыв, и человек должен его видеть');
     expect(c.online, isTrue);
 
@@ -353,6 +354,107 @@ void main() {
     });
   });
 
+  testWidgets('неотправленное — часики у времени без подписи; отказ сервера — '
+      'причиной и «Убрать»', (t) async {
+    await t.runAsync(() async {
+      final app = await _repo(settings, server, [
+        {'id': 'ST1', 'name': 'Витрина', 'assigned': true, 'commentCount': 0},
+      ]);
+      server.down = true;
+      await t.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: MaterialApp(
+          home: Scaffold(
+            body: ListView(children: const [TaskCommentsSection(taskId: 'ST1')]),
+          ),
+        ),
+      ));
+      Future<void> settle() async {
+        for (var i = 0; i < 15; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await t.pump();
+        }
+      }
+
+      Future<void> write(String text) async {
+        await t.enterText(find.byType(TextField), text);
+        await t.pump();
+        await t.tap(find.byTooltip('Отправить'));
+        await settle();
+      }
+
+      await settle();
+      await write('дверь подсобки закрыта');
+      expect(find.text('дверь подсобки закрыта'), findsOneWidget);
+      expect(find.byIcon(Icons.schedule), findsOneWidget,
+          reason: 'не на сервере — часики');
+      expect(find.textContaining('не отправлено'), findsNothing,
+          reason: 'без подписи словами');
+
+      // связь есть, сервер отказывает: оба сообщения — с причиной, без часиков
+      server.down = false;
+      server.failWith['apiAddTaskComment'] = 422;
+      await write('ключ у охраны');
+      expect(find.byIcon(Icons.schedule), findsNothing);
+      expect(find.textContaining('не принято'), findsNWidgets(2));
+      expect(find.text('Убрать'), findsNWidgets(2));
+
+      await t.pumpWidget(const SizedBox());
+      app.dispose();
+    });
+  });
+
+  testWidgets('открытая лента узнаёт, что её сообщение увёз фоновый дренаж: '
+      'часики и «Офлайн» гаснут без повторного открытия', (t) async {
+    await t.runAsync(() async {
+      final app = await _repo(settings, server, [
+        {'id': 'ST1', 'name': 'Витрина', 'assigned': true, 'commentCount': 0},
+      ]);
+      server.down = true;
+      await t.pumpWidget(MultiProvider(
+        providers: app.providers,
+        child: MaterialApp(
+          home: Scaffold(
+            body: ListView(children: const [TaskCommentsSection(taskId: 'ST1')]),
+          ),
+        ),
+      ));
+      Future<void> settle() async {
+        for (var i = 0; i < 15; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await t.pump();
+        }
+      }
+
+      await settle();
+      await t.enterText(find.byType(TextField), 'дверь подсобки закрыта');
+      await t.pump();
+      await t.tap(find.byTooltip('Отправить'));
+      await settle();
+      expect(find.byIcon(Icons.schedule), findsOneWidget);
+      expect(find.textContaining('Офлайн'), findsOneWidget);
+
+      // связь вернулась: очередь дожимает синхронизация, а не открытая лента
+      server.down = false;
+      server.comments['ST1'] = [
+        _msg('301', 'Иванов И.И.', 'дверь подсобки закрыта',
+            '2026-08-21T10:00:00', mine: true),
+      ];
+      await app.sync.drainComments();
+      await settle();
+
+      expect(server.sent('apiAddTaskComment'), hasLength(1),
+          reason: 'ушло один раз — лента не отправила его второй раз');
+      expect(find.text('дверь подсобки закрыта'), findsOneWidget);
+      expect(find.byIcon(Icons.schedule), findsNothing,
+          reason: 'на сервере — часики гаснут');
+      expect(find.textContaining('Офлайн'), findsNothing);
+
+      await t.pumpWidget(const SizedBox());
+      app.dispose();
+    });
+  });
+
   test('отметка прочтения ленты переживает ответ 500 и снимается только отказом '
       'в доступе', () async {
     final app = await _repo(settings, server, [
@@ -402,7 +504,7 @@ void main() {
         reason: 'сам себе поставил — исполнитель');
     expect(_view(app, 'ST3').authoredOnly, isFalse);
     expect(_view(app, 'ST4').group, TaskGroup.mine,
-        reason: 'выдача старого сервера вся назначена лично');
+        reason: 'строка без ключей участия назначена лично');
     expect(_view(app, 'ST4').authoredOnly, isFalse);
     app.dispose();
   });

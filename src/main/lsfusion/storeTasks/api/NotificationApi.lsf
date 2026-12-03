@@ -3,7 +3,8 @@ MODULE NotificationApi;
 // ApiCommon — за конвенциями ручек (@@api, throwException, NESTED-locals);
 // Time — за subtract; остальное перечислено явно, транзитивному REQUIRE не доверять
 // Также TaskPerformer — currentPerformer (транзитивному REQUIRE не доверять)
-REQUIRE StoreTaskNotification, StoreTaskCore, ApiCommon, Authentication, Time, TaskPerformer;
+// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
+REQUIRE StoreTaskNotification, StoreTaskCore, ApiCommon, Authentication, Time, TaskPerformer, StoreTaskRefusal;
 
 NAMESPACE StoreTask;
 
@@ -39,16 +40,15 @@ apiNotifications () {
         // Пришло по подписке (#37136) — почему человеку это пришло, а не что случилось:
         // вид события клиент по-прежнему не различает, а причину показывает пометкой на
         // пузыре. Ставится в момент создания записи (StoreTaskNotification.viaWatch), поэтому
-        // переживает и отписку, и закрытие задачи. Прежний клиент ключа не знает и не видит
+        // переживает и отписку, и закрытие задачи
         watching = viaWatch(n),
         // «Какое сегодня» — по СЕРВЕРУ (#37125). Заголовки ленты «Сегодня», «Вчера», «На
         // этой неделе» телефон обязан считать от серверной даты, а не от своих часов: та
         // же ловушка, что закрыл #36944 для «на сегодня» и «просрочено» — телефон в чужом
         // часовом поясе или со сдвинутой датой разложил бы записи по чужим заголовкам.
         // Полем в каждой строке, а не конвертом {today, items}: ответ остаётся массивом,
-        // и клиент прежней версии на новом сервере читает ленту, как читал. IF n IS
-        // Notification — чтобы колонка была выражением НАД строкой, как остальные, а не
-        // константой без параметров.
+        // как у остальных списков. IF n IS Notification — чтобы колонка была выражением
+        // НАД строкой, как остальные, а не константой без параметров.
         today = (currentDate() IF n IS Notification)
         WHERE performer(n) = currentPerformer()
             AND date(n) >= subtract(currentDate(), 30)
@@ -75,12 +75,10 @@ apiNotifications () {
 // день) больше не достаётся. Такую запись отмечаем перебором по (человек, событие,
 // день) среди безадресных.
 //
-// ВЕТВЛЕНИЕ АДРЕСА — ПО РАЗРЕШЁННОЙ ЗАДАЧЕ, А НЕ ПО СТРОКЕ taskId. Импорт JSON
-// отсутствующий ключ связывает ПУСТОЙ СТРОКОЙ (не NULL), а пустая строка в lsFusion
-// истинна (IF '' — TRUE): ветвление «IF aTaskId()» всегда уходило в адрес «с задачей»,
-// taskByAnyId('') ничего не разрешал, и записи без задачи молча не помечались —
-// «вечные непрочитанные» у удалённых задач (2026-10-07). taskByAnyId пустой строки,
-// как и NULL, — NULL, поэтому разрешённая задача различает оба адреса честно.
+// ВЕТВЛЕНИЕ АДРЕСА — ПО РАЗРЕШЁННОЙ ЗАДАЧЕ, А НЕ ПО СТРОКЕ taskId. Строка из телефона
+// может не прийти, прийти пустой или назвать задачу, которой уже нет; taskByAnyId во всех
+// трёх случаях — NULL, а ветвление по строке отправило бы запись удалённой задачи в адрес
+// «с задачей», где её не найти, и она осталась бы непрочитанной навсегда.
 //
 // Не найденный адрес — не ошибка, а тот же 200: запись мог унести регламент чистки
 // (старше срока хранения), пока лента лежала на экране телефона, и падать на этом значило бы
@@ -96,20 +94,16 @@ apiMarkNotificationViewed (FILE body) {
     // required-гварды с константными сообщениями до «not found: + параметр» —
     // throwException с NULL-сообщением молча не делает ничего (см. apiCreateTask)
     IF NOT aEvent() THEN
-        throwException('event required');
+        refuse('event required');
     IF NOT notificationEvent(aEvent()) THEN
-        throwException('Event not found: ' + aEvent());
+        refuse('Event not found: ' + aEvent());
     IF NOT aDate() THEN
-        throwException('date required');
+        refuse('date required');
     t() <- taskByAnyId(aTaskId());
 
     // Массовой записью (форма «<- WHERE»), а не FOR-циклом по строкам (#37498): обе
     // ветки — те же два множества по тому же адресу, просто одним выражением каждая.
-    // Адрес записи — по РАЗРЕШЁННОЙ задаче t(), а не по строке taskId (2026-10-07):
-    // импорт отсутствующего ключа даёт пустую строку, она в lsFusion истинна, и
-    // ветвление «IF aTaskId()» всегда уходило в адрес «с задачей» — «вечные
-    // непрочитанные» у удалённых задач. Удалённая задача (ссылка сброшена в NULL)
-    // честно отличается от «без задачи» через IS Task.
+    // Адрес — по разрешённой задаче t(), а не по строке taskId (см. выше).
     NEWSESSION NESTED (aEvent, aTaskId, aDate, t) {
         IF t() THEN
             viewed(Notification n) <- TRUE
@@ -125,7 +119,7 @@ apiMarkNotificationViewed (FILE body) {
                 AND NOT (task(n) IS Task);
         APPLY;
         IF canceled() THEN
-            throwException(applyMessage());
+            refuse(applyMessage());
     }
 } @@api;
 
@@ -148,6 +142,6 @@ apiMarkAllNotificationsViewed () {
             AND NOT viewed(n);
         APPLY;
         IF canceled() THEN
-            throwException(applyMessage());
+            refuse(applyMessage());
     }
 } @@api;

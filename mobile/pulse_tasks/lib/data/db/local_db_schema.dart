@@ -45,8 +45,6 @@ class LocalDbSchema {
         statusName TEXT,
         createdAt TEXT NOT NULL
       )''');
-    await _createChecklistTables(db);
-    await _createPhotoTable(db);
     await _createFillTables(db);
     await _createHomeTable(db);
     await _createPlaceTable(db);
@@ -65,6 +63,7 @@ class LocalDbSchema {
     await _createCatalogTable(db);
     await _createChatTables(db);
     await _createRouteTable(db);
+    await _createClientErrorsTable(db);
   }
 
   /// Текущая версия схемы — версия последней миграции: одно место с номером, и
@@ -118,6 +117,9 @@ class LocalDbSchema {
     _Migration(38, _createRouteTable),
     _Migration(39, _v39),
     _Migration(40, _v40),
+    _Migration(41, _createClientErrorsTable),
+    _Migration(42, _dropChecklistTables),
+    _Migration(43, _v43),
   ];
 
   static Future<void> onUpgrade(Database db, int oldV, int newV) async {
@@ -460,6 +462,24 @@ class LocalDbSchema {
       )''');
   }
 
+  /// v41: журнал ошибок приложения, ждущих отправки на сервер (ErrorJournal).
+  /// sig — подпись для склейки одинаковых ошибок (ErrorsDao.add).
+  static Future<void> _createClientErrorsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS client_errors (
+        id TEXT PRIMARY KEY,
+        sig TEXT NOT NULL,
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        place TEXT,
+        message TEXT NOT NULL,
+        stack TEXT,
+        count INTEGER NOT NULL DEFAULT 1
+      )''');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS client_errors_sig ON client_errors(sig)');
+  }
+
   /// v18: фото задачи — очередью и во множественном числе (#36914).
   ///
   /// Кадр, снятый при создании, и кадр, досланный к готовой задаче, — одно и то же
@@ -548,6 +568,9 @@ class LocalDbSchema {
     await db.execute('ALTER TABLE fill_photos_v6 RENAME TO fill_photos');
   }
 
+  /// v2 и v3 — таблицы прежнего движка чек-листов. Их заменили fill_*, и ни чтения, ни
+  /// записи в них больше нет: новая база их не создаёт, у старой они уходят в v42.
+  /// Сами миграции остаются — цепочка с v1 проходит через них.
   static Future<void> _createChecklistTables(Database db) async {
     await db.execute('''
       CREATE TABLE checklist_cache (
@@ -574,6 +597,27 @@ class LocalDbSchema {
         createdAt TEXT NOT NULL,
         PRIMARY KEY (taskId, si, ii)
       )''');
+  }
+
+  /// v43: ключ телефона у группы, созданной с телефона (`clientId` из apiChats, #38158).
+  /// NULL у прежних строк честен до следующей синхронизации списка. Гвард — как у v40:
+  /// v37 этим же обновлением создаёт таблицу уже с колонкой.
+  static Future<void> _v43(Database db) async {
+    if (await _hasTable(db, 'chat_cache') &&
+        !await _hasColumn(db, 'chat_cache', 'clientId')) {
+      await db.execute('ALTER TABLE chat_cache ADD COLUMN clientId TEXT');
+    }
+  }
+
+  /// v42: убрать таблицы прежнего движка чек-листов вместе с тем, что в них осталось.
+  static Future<void> _dropChecklistTables(Database db) async {
+    for (final t in const [
+      'checklist_cache',
+      'checklist_outbox',
+      'checklist_photos'
+    ]) {
+      await db.execute('DROP TABLE IF EXISTS $t');
+    }
   }
 
   static Future<void> _createFillTables(Database db) async {
@@ -839,7 +883,7 @@ class LocalDbSchema {
   /// у двух сообщений одной секунды время одинаковое, а id разный (см. ChatApi).
   /// Цитата ответа и вложение лежат в строке сообщения развёрнуто: replyTo{id,
   /// author, text} и file{name, image} приходят из ответа целиком и отдельно не
-  /// запрашиваются.
+  /// запрашиваются. chat_cache.clientId (v43) — ключ группы, созданной с телефона.
   static Future<void> _createChatTables(Database db) async {
     await db.execute('''
       CREATE TABLE chat_cache (
@@ -857,7 +901,8 @@ class LocalDbSchema {
         lastAt TEXT,
         lastText TEXT,
         lastPhoto INTEGER NOT NULL DEFAULT 0,
-        today TEXT
+        today TEXT,
+        clientId TEXT
       )''');
     await db.execute('''
       CREATE TABLE chat_message_cache (

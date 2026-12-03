@@ -5,7 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/sync_coordinator.dart';
 import '../../data/task_repository.dart';
-import '../../models/task.dart';
+import '../../models/format.dart';
 import '../../models/task_view.dart';
 import '../theme.dart';
 
@@ -135,9 +135,7 @@ class _ReturnSheetState extends State<_ReturnSheet> {
                           : null,
                       style: FilledButton.styleFrom(
                         backgroundColor: Wms.danger,
-                        foregroundColor: Wms.isDark
-                            ? const Color(0xFF3B2220)
-                            : Colors.white,
+                        foregroundColor: Wms.onDanger,
                       ),
                       child: const Text('Вернуть'),
                     ),

@@ -10,6 +10,7 @@ import 'api_client.dart';
 import 'local_db.dart';
 import 'photo_disk_cache.dart';
 import 'sync/outbox_drain.dart';
+import 'unsent.dart';
 
 /// Читает одну прошлую проверку для просмотра (#36778): без очередей, без
 /// синхронизации, ничего не пишет на сервер. Две адресации, как у серверных ручек:
@@ -53,6 +54,8 @@ class PastFillController extends ChangeNotifier {
   late final OutboxDrain _link = OutboxDrain(() => db);
   bool get online => _link.online;
 
+  bool get serverDown => _link.serverDown;
+
   bool _disposed = false;
 
   @override
@@ -84,9 +87,8 @@ class PastFillController extends ChangeNotifier {
     });
     if (failure != null && _hasNothing) {
       // отказ сервера — его словами (сеть жива); обрыв связи — про кэш, которого нет
-      error = failure is ApiException
-          ? '$failure'
-          : 'Нет данных офлайн — прошлая проверка ещё не загружалась';
+      error = loadFailureText(failure,
+          offline: 'Нет данных офлайн — прошлая проверка ещё не загружалась');
     }
     loading = false;
     if (!_disposed) notifyListeners();
@@ -188,7 +190,7 @@ class PastFillController extends ChangeNotifier {
       await c._loadFromCache();
       var budget = limit;
       for (final f in c.fields) {
-        for (final i in f.photoGalleryIndexes) {
+        for (final i in f.serverPhotoIndexes) {
           if (budget-- <= 0) return;
           // null — сеть пропала посреди догрузки: остальные ответят тем же
           if (await c.photoFile(f, i, thumb: true) == null) return;
@@ -234,17 +236,15 @@ class PastFillController extends ChangeNotifier {
     return Directory(p.join(dir.path, 'past_photos', userKey));
   }
 
-  static String _fileSafe(String s) => s.replaceAll(RegExp(r'[^\w.-]'), '_');
-
   static String _photoName(
           String kind, String key, String fieldCode, int index, bool thumb) =>
-      '${photoPrefix(kind, key)}${_fileSafe(fieldCode)}_$index'
+      '${photoPrefix(kind, key)}${fileSafe(fieldCode)}_$index'
       '${thumb ? '_t' : ''}.jpg';
 
   /// Начало имени скачанных фото одной проверки — по нему они и стираются вместе с
   /// ней. Тот же вид у снимков отчёта результата (TaskResultController, вид 'result').
   static String photoPrefix(String kind, String key) =>
-      '${kind}_${_fileSafe(key)}_';
+      '${kind}_${fileSafe(key)}_';
 
   static Future<void> _dropPhotoFiles(
       String userKey, String kind, String key) async {

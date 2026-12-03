@@ -33,6 +33,10 @@ class Session {
   String name;
   String performerId;
 
+  /// `roles` from `apiCurrentUser`: роли человека на объектах, строка «Роль · Объект» на
+  /// каждую, — их показывает профиль. Пусто — ролей нет: без них сервер ключа не шлёт.
+  String roles;
+
   /// Last time the server answered anything at all. This — not the last sign-in — is what
   /// the offline window counts from: somebody who signed in on Monday and worked online
   /// all week must not be locked out on Tuesday morning in a shop without a signal.
@@ -49,15 +53,14 @@ class Session {
   /// without a network has nobody to ask, and the gate applies to it just the same.
   ///
   /// False by default, which is what an answer without the key means: the server states
-  /// the requirement by its presence, so absence — an older server, or a role that is
-  /// excused — leaves the gate open.
+  /// the requirement by its presence, so absence — a role that is excused — leaves the
+  /// gate open.
   bool geoRequired;
 
   /// `enabled` from `apiAiInfo`: настроена ли на этом сервере постановка задач текстом.
   /// Хранится рядом с geoRequired и по той же причине — вход без сети спросить некого,
-  /// а меню создания рисуется сразу. False по умолчанию: сервер без AI (и сервер
-  /// постарше, который про такую ручку не слышал) не присылает ничего, и пункта «AI»
-  /// в приложении не появляется.
+  /// а меню создания рисуется сразу. False по умолчанию: сервер без AI не присылает
+  /// ничего, и пункта «AI» в приложении не появляется.
   bool aiEnabled;
 
   /// `enabled` from `apiChatInfo` (#37369): включён ли чат на этом сервере. Тот же
@@ -66,6 +69,11 @@ class Session {
   /// чата отвечает на ручку 404 — флаг гасится, и раздела в приложении нет
   /// (HomeController.refreshChatInfo).
   bool chatEnabled;
+
+  /// `groupCreate` from `apiChatInfo` (#38158): сервер умеет создавать группы с
+  /// телефона — тогда в списке чатов есть «Новая группа». Хранится рядом с
+  /// [chatEnabled] по той же причине; сервер без ключа пункта не даёт.
+  bool chatGroupCreate;
 
   /// Where the device was when the gate let this session in, and when it was measured
   /// there. Cleared on the way out with everything else about the person: the next one to
@@ -81,11 +89,13 @@ class Session {
     this.token = '',
     this.name = '',
     this.performerId = '',
+    this.roles = '',
     this.lastContact,
     this.signedIn = false,
     this.geoRequired = false,
     this.aiEnabled = false,
     this.chatEnabled = false,
+    this.chatGroupCreate = false,
     this.latitude,
     this.longitude,
     this.locatedAt,
@@ -110,11 +120,13 @@ class Session {
   static const _keyToken = 'authToken';
   static const _keyName = 'performerName';
   static const _keyPerformerId = 'performerId';
+  static const _keyRoles = 'performerRoles';
   static const _keySignedIn = 'signedIn';
   static const _keyLastContact = 'lastContact';
   static const _keyGeoRequired = 'geoRequired';
   static const _keyAiEnabled = 'aiEnabled';
   static const _keyChatEnabled = 'chatEnabled';
+  static const _keyChatGroupCreate = 'chatGroupCreate';
   static const _keyLatitude = 'latitude';
   static const _keyLongitude = 'longitude';
   static const _keyLocatedAt = 'locatedAt';
@@ -141,12 +153,14 @@ class Session {
       token: stored[_keyToken] ?? '',
       name: stored[_keyName] ?? '',
       performerId: stored[_keyPerformerId] ?? '',
+      roles: stored[_keyRoles] ?? '',
       lastContact:
           contact == null ? null : DateTime.fromMillisecondsSinceEpoch(contact),
       signedIn: stored[_keySignedIn] == '1',
       geoRequired: stored[_keyGeoRequired] == '1',
       aiEnabled: stored[_keyAiEnabled] == '1',
       chatEnabled: stored[_keyChatEnabled] == '1',
+      chatGroupCreate: stored[_keyChatGroupCreate] == '1',
       latitude: double.tryParse(stored[_keyLatitude] ?? ''),
       longitude: double.tryParse(stored[_keyLongitude] ?? ''),
       locatedAt:
@@ -163,11 +177,13 @@ class Session {
         _keyToken: token,
         _keyName: name,
         _keyPerformerId: performerId,
+        _keyRoles: roles,
         _keySignedIn: signedIn ? '1' : '',
         _keyLastContact: lastContact?.millisecondsSinceEpoch.toString() ?? '',
         _keyGeoRequired: geoRequired ? '1' : '',
         _keyAiEnabled: aiEnabled ? '1' : '',
         _keyChatEnabled: chatEnabled ? '1' : '',
+        _keyChatGroupCreate: chatGroupCreate ? '1' : '',
         _keyLatitude: latitude?.toString() ?? '',
         _keyLongitude: longitude?.toString() ?? '',
         _keyLocatedAt: locatedAt?.millisecondsSinceEpoch.toString() ?? '',
@@ -176,6 +192,11 @@ class Session {
   /// The server just answered — restart the offline window. Called after every successful
   /// response, which is exactly the point: the window follows the last contact. One key,
   /// not the whole session: this runs on every request.
+  ///
+  /// Цена записи в защищённое хранилище (замер на эмуляторе, отладочная сборка):
+  /// 17–27 мс, то есть около секунды на проход очереди из пятидесяти строк поверх их
+  /// сетевых запросов. Пока не прореживается: если станет заметно, писать не чаще раза
+  /// в полминуты — окно входа без сети сдвинется на эти полминуты.
   Future<void> touch() async {
     lastContact = DateTime.now();
     await SecureStore.write(
@@ -209,11 +230,13 @@ class Session {
     token = '';
     name = '';
     performerId = '';
+    roles = '';
     lastContact = null;
     signedIn = false;
     geoRequired = false;
     aiEnabled = false;
     chatEnabled = false;
+    chatGroupCreate = false;
     latitude = null;
     longitude = null;
     locatedAt = null;

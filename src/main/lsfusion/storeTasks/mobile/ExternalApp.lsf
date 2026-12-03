@@ -104,9 +104,7 @@ CONSTRAINT active(ExternalApp a) AND platform(a) = AppPlatform.android
 // запись без единой отмеченной роли видна всем, иначе — только отмеченным ролям.
 // Строка отсюда — команда «открой вот это» на телефоне сотрудника, поэтому форма
 // живёт в настройках, а не в общем разделе (права редактирования — #36839).
-roleOn 'Вкл.' = DATA BOOLEAN (ExternalApp, UserRole);
-hasRoleScope (ExternalApp a) = GROUP SUM 1 IF roleOn(a, UserRole r);
-inCurrentRole (ExternalApp a) = GROUP SUM 1 IF roleOn(a, UserRole r) AND has(currentUser(), r);
+@roleVisibility(ExternalApp);
 visible (ExternalApp a) = active(a) AND (NOT hasRoleScope(a) OR inCurrentRole(a));
 
 // ---- настройка ----
@@ -141,7 +139,7 @@ NAVIGATOR {
 }
 
 // ---- API для мобильного клиента ----
-// Единственная ручка, оставшаяся вне api/, и намеренно: модуль опциональный — его
+// Ручка вне api/, и намеренно: модуль опциональный — его
 // подключает сам хост (mite: StoreTaskMite), в StoreTaskLib его нет. Отдельный
 // ExternalAppApi не потребовал бы никто, и ручка просто исчезла бы у хоста; подключать
 // её строкой в хосте — правка за пределами артефакта.
@@ -168,6 +166,9 @@ apiExternalApps () {
 // Разобранный APK заказчика (luxsoft-tsd-1.2.469): пакет by.luxsoft.tsd, запуск — на
 // главный экран, без параметров (своей схемы нет, внутренние activity не экспортированы).
 // Ссылки на маркет нет намеренно: ТСД распространяется APK-файлом, не через Google Play.
+// Заводится выключенным: модуль подключает любой хост, а ТСД есть не у каждого заказчика —
+// плитка приложения, которого в сети нет, отвечала бы на каждое нажатие отказом открыть.
+// Администратор включает запись там, где терминал действительно стоит.
 loadDefaultData () + {
     IF NOT externalApp('tsd') THEN
         NEW a = ExternalApp {
@@ -177,7 +178,6 @@ loadDefaultData () + {
             platform(a) <- AppPlatform.android;
             androidPackage(a) <- 'by.luxsoft.tsd';
             appOrder(a) <- 1;
-            active(a) <- TRUE;
         }
 }
 
@@ -185,7 +185,4 @@ CONSTRAINT (SET(ExternalApp a IS ExternalApp) OR DROPPED(a IS ExternalApp) OR CH
         OR CHANGED(icon(a)) OR CHANGED(platform(a)) OR CHANGED(androidPackage(a))
         OR CHANGED(uriTemplate(a)) OR CHANGED(marketUrl(a)) OR CHANGED(appOrder(a)) OR CHANGED(active(a)))
     AND optionsLocked()
-    MESSAGE 'Менять настройки может роль с правом «Править настройки»';
-
-CONSTRAINT CHANGED(roleOn(ExternalApp a, UserRole r)) AND a IS ExternalApp AND PREV(a IS ExternalApp) AND r IS UserRole AND optionsLocked()
     MESSAGE 'Менять настройки может роль с правом «Править настройки»';

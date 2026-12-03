@@ -8,9 +8,10 @@ MODULE ScheduleForms;
 // category(CheckObject); StoreTaskType — TaskType; FormTask — formTaskType; CheckObject —
 // CheckObject, id/name; Time — currentDate, iterate/interval/from/to, extractDay,
 // firstDayOfMonth/lastDayOfMonth; StoreTaskAccess — openTask, taskVisible; StoreTaskRights —
-// canEditCatalogs на кнопке «Сгенерировать сейчас» (транзитивному REQUIRE не доверять)
+// canEditCatalogs на кнопке «Сгенерировать сейчас»; StoreTaskKanban — доска tk;
+// StoreTaskTextUtils — dowShort сводного календаря (транзитивному REQUIRE не доверять)
 REQUIRE SchedulePlan, StoreTaskCore, StoreTaskForms, StoreTaskSettings, ObjectCategory, StoreTaskType,
-        FormTask, CheckObject, Time, StoreTaskAccess, StoreTaskRights;
+        FormTask, CheckObject, Time, StoreTaskAccess, StoreTaskRights, StoreTaskKanban, StoreTaskTextUtils;
 
 NAMESPACE StoreTask;
 
@@ -50,11 +51,17 @@ matchesPeriodStart (SchedulePlan r, DATE d) =
 // past periods without an actual task are just history, not plans — they should stay
 // white, not yellow. type(r) may be NULL — the generator falls back to formTaskType(),
 // so a rule without a type matches a filter of "form".
+//
+// Прогноз гаснет, как только задача за этот период по правилу создана (existingTask —
+// тот же ключ «правило × объект × начало периода», по которому дедуплицирует генератор):
+// прогноз стоит на начале периода, а задача — на сроке, и с «За, дней до срока» одна
+// проверка рисовалась двумя клетками, а счётчик клетки складывал обе.
 plannedAt (CheckObject o, DATE d) =
     GROUP MAX SchedulePlan r IF
         active(r) AND category(o) = category(r)
         AND d >= currentDate()
         AND matchesPeriodStart(r, d)
+        AND NOT existingTask(r, o, d)
         AND (NOT taskTypeFilter()
              OR type(r) = taskTypeFilter()
              OR (NOT type(r) AND taskTypeFilter() = formTaskType()));
@@ -70,6 +77,7 @@ countPlanAt (CheckObject o, DATE d) =
                 AND active(r) AND category(o) = category(r)
                 AND d >= currentDate()
                 AND matchesPeriodStart(r, d)
+                AND NOT existingTask(r, o, d)
                 AND (NOT taskTypeFilter()
                      OR type(r) = taskTypeFilter()
                      OR (NOT type(r) AND taskTypeFilter() = formTaskType()));
@@ -82,17 +90,7 @@ countAt (CheckObject o, DATE d) =
 // суббота, приходится считать от начала. Выходные — главный ориентир месячной сетки:
 // они разбивают ленту на недели, и ритм виден сразу.
 //
-// День недели берётся из платформенного extractDOWNumber (ISO: 1 — понедельник).
-// Сокращения заданы списком, а не первыми буквами названия: «суббота» и
-// «воскресенье» дали бы «су» и «во» вместо привычных «сб» и «вс».
-dowShort (DATE d) = CASE
-    WHEN extractDOWNumber(d) = 1 THEN 'пн'
-    WHEN extractDOWNumber(d) = 2 THEN 'вт'
-    WHEN extractDOWNumber(d) = 3 THEN 'ср'
-    WHEN extractDOWNumber(d) = 4 THEN 'чт'
-    WHEN extractDOWNumber(d) = 5 THEN 'пт'
-    WHEN extractDOWNumber(d) = 6 THEN 'сб'
-    ELSE 'вс';
+// Сокращение дня недели — dowShort (StoreTaskTextUtils), тот же список, что у сводов.
 
 isWeekend (DATE d) = TRUE IF extractDOWNumber(d) >= 6;
 
@@ -275,6 +273,7 @@ FORM cellDetails 'Задачи и правила на день'
     FILTERS       active(r) AND category(o) = category(r)
                   AND d >= currentDate()
                   AND matchesPeriodStart(r, d)
+                  AND NOT existingTask(r, o, d)
                   AND (NOT taskTypeFilter()
                        OR type(r) = taskTypeFilter()
                        OR (NOT type(r) AND taskTypeFilter() = formTaskType()))
@@ -353,13 +352,38 @@ NAVIGATOR {
 // --- surface rule provenance on the existing task views ---
 // Task grid gains a "График" column and a filter to split scheduled from manual tasks.
 // The task card shows rule + period read-only when the task was auto-created.
+CLASS TaskSourceFilter 'Источник' {
+    auto 'Авто-создана',
+    manual 'Заведены вручную'
+}
+
+sourceFilter = DATA LOCAL TaskSourceFilter ();
+nameSourceFilter 'Источник' () = caption(sourceFilter());
+
+inSourceFilter (Task t) = CASE
+    WHEN sourceFilter() = TaskSourceFilter.auto THEN TRUE IF rule(t)
+    WHEN sourceFilter() = TaskSourceFilter.manual THEN t IS Task AND NOT rule(t)
+    ELSE t IS Task;
+
+selectAuto 'Авто-создана' () { sourceFilter() <- TaskSourceFilter.auto; } CHANGEKEY 'F3;showing=all' HIDE;
+selectManual 'Заведены вручную' () { sourceFilter() <- TaskSourceFilter.manual; } CHANGEKEY 'F2;showing=all' HIDE;
+
 EXTEND FORM tasks
     PROPERTIES(t) READONLY nameRule, periodStart
+    PROPERTIES nameSourceFilter() SELECT 'dropdown'
+    PROPERTIES selectAuto(), selectManual()
 
-    FILTERGROUP source
-        FILTER 'Авто-создана' rule(t) 'F3'
-        FILTER 'Заведены вручную' NOT rule(t) 'F2'
+    FILTERS inSourceFilter(t)
+    FILTERS inSourceFilter(tk)
 ;
+
+DESIGN tasks {
+    filterPanel {
+        MOVE PROPERTY(nameSourceFilter());
+    }
+    PROPERTY(selectAuto()) { hide = TRUE; }
+    PROPERTY(selectManual()) { hide = TRUE; }
+}
 
 EXTEND FORM task
     PROPERTIES(t) READONLY nameRule SHOWIF rule(t),

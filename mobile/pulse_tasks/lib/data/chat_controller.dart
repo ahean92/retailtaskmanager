@@ -2,13 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
-import 'package:path/path.dart' as p;
+import 'package:flutter/foundation.dart';
 
 import '../models/chat.dart';
 import 'api_client.dart';
 import 'chat_file_cache.dart';
-import 'client_id.dart';
+import 'conversation_controller.dart';
 import 'local_db.dart';
 import 'quiet_after_dispose.dart';
 import 'session.dart';
@@ -47,12 +46,12 @@ class LocalChatDialog {
   const LocalChatDialog(this.userId, this.name, this.pending);
 
   DateTime? get lastAt {
-    DateTime? min;
+    DateTime? latest;
     for (final r in pending) {
       final t = DateTime.tryParse((r['createdAt'] as String?) ?? '');
-      if (t != null && (min == null || t.isAfter(min))) min = t;
+      if (t != null && (latest == null || t.isAfter(latest))) latest = t;
     }
-    return min;
+    return latest;
   }
 
   /// Превью последнего неотправленного: «Вы: …» — так же, как сервер подписывает
@@ -86,10 +85,13 @@ class OpenChatEntry {
   static final List<OpenChatEntry> _open = [];
 
   final int chatId;
-  final Route<dynamic> _route;
+
+  /// Верхний ли сейчас экран этой записи — его маршрут спрашивает экран: слою данных
+  /// навигация не нужна.
+  final bool Function() _isTop;
   final VoidCallback _refresh;
 
-  OpenChatEntry(this.chatId, this._route, this._refresh) {
+  OpenChatEntry(this.chatId, this._isTop, this._refresh) {
     _open.add(this);
   }
 
@@ -99,7 +101,7 @@ class OpenChatEntry {
   /// Верхний ли сейчас экран этого чата: по нему пуш не открывает вторую копию
   /// переписки и не показывает плашку.
   static bool isCurrent(int chatId) =>
-      _open.any((e) => e.chatId == chatId && e._route.isCurrent);
+      _open.any((e) => e.chatId == chatId && e._isTop());
 
   /// Обновить живые экраны этого чата немедленно.
   static void nudge(int chatId) {
@@ -214,9 +216,11 @@ class ChatListController extends ChangeNotifier with QuietAfterDispose {
   /// Забрать список с сервера (синхронизация): заменить кэш, слить локальные
   /// диалоги с серверными и, если принесённое новее всего виденного, отметить
   /// «доставлено» — у авторов в вебе свои сообщения получат второй крючок.
-  /// Коллеги для поиска обновляются тем же заходом: они нужны офлайн. Тихая, как
-  /// refreshHome: офлайн и отказ оставляют кэш.
-  Future<void> refresh() async {
+  /// Коллеги для поиска обновляются тем же заходом: они нужны офлайн; открытой
+  /// переписке, которая освежает список после своей отметки и отправки, они не
+  /// нужны — [withContacts] false. Тихая, как refreshHome: офлайн и отказ
+  /// оставляют кэш.
+  Future<void> refresh({bool withContacts = true}) async {
     final db = base.db;
     if (!settings.isConfigured || !session.isActive || db == null) return;
     try {
@@ -241,7 +245,7 @@ class ChatListController extends ChangeNotifier with QuietAfterDispose {
     } catch (_) {
       // офлайн или отказ — остаётся то, что лежит в кэше
     }
-    unawaited(refreshContacts());
+    if (withContacts) unawaited(refreshContacts());
   }
 
   /// Коллеги (apiChatContacts без запроса) — в кэш для офлайн-поиска собеседника.
@@ -255,6 +259,34 @@ class ChatListController extends ChangeNotifier with QuietAfterDispose {
     } catch (_) {
       // офлайн — остаётся то, что лежит в кэше
     }
+  }
+
+  /// Новая группа (#38158). Вызов ждём: без связи группа не создаётся, отказ и
+  /// обрыв уходят вызывающему исключением — экран показывает причину, а введённое
+  /// остаётся на нём. Успех — список с сервера, и группа находится в нём по своему
+  /// ключу, в том числе когда ответ на прошлое «Создать» потерялся и повтор с тем же
+  /// [clientId] вернулся пустым. null — группа создана, но список не доехал: она
+  /// появится при синхронизации.
+  Future<int?> createGroup(
+      {required String clientId,
+      required List<int> userIds,
+      String? name,
+      String? text,
+      String? photoPath}) async {
+    final photo = photoPath == null
+        ? null
+        : base64Encode(await File(photoPath).readAsBytes());
+    await api.createGroupChat(
+        clientId: clientId,
+        userIds: userIds,
+        name: name,
+        text: text,
+        photo: photo);
+    await refresh();
+    for (final c in chats) {
+      if (c.clientId == clientId) return c.id;
+    }
+    return null;
   }
 
   /// Диалог этого собеседника, если он уже есть в кэше, — id для открытия
@@ -302,10 +334,10 @@ class ChatListController extends ChangeNotifier with QuietAfterDispose {
 /// собеседник [userId] (диалог, начатый без связи): когда синхронизация привозит
 /// серверный диалог, очередь этого userId сцепляется с ним (ChatsDao.replaceChats)
 /// и переписка переходит на серверный ключ — неотправленное остаётся на месте.
-class ChatConversationController extends ChangeNotifier {
-  final LocalDb db;
-  final ApiClient api;
-
+///
+/// Очередь, отправка и подписи отказов — общие с лентой задачи, в
+/// [ConversationController]; здесь адрес, страницы, опрос, отметка и звук.
+class ChatConversationController extends ConversationController {
   /// Серверный чат; null, пока диалог существует только локально.
   int? chatId;
 
@@ -313,33 +345,40 @@ class ChatConversationController extends ChangeNotifier {
   final int? userId;
 
   ChatConversationController(
-      {required this.db, required this.api, this.chatId, this.userId})
+      {required super.db, required super.api, this.chatId, this.userId})
       : assert(chatId != null || userId != null);
 
   /// Очередь отправки и вердикт о сети — общая политика, см. [OutboxDrain];
   /// причины ложатся под `chat:<ключ>` (ключ — id чата или «u<userId>»).
-  late final OutboxDrain _sync = OutboxDrain(() => db,
+  @override
+  late final OutboxDrain drain = OutboxDrain(() => db,
       kind: UnsentKind.chat, taskId: chatOutboxKey(chatId, userId ?? 0));
-
-  bool get online => _sync.online;
-  String? get lastSyncError => _sync.lastError;
 
   ChatSummary? chat;
   List<ChatMessage> items = const [];
-  bool loading = true;
-  bool syncing = false;
-  String? error;
-  bool _disposed = false;
-
-  /// Отказ сервера по конкретному сообщению — подпись под его пузырём.
-  final Map<String, String> _sendErrors = {};
 
   /// Строки кэша чатов и очередей поменялись (отправка, дожим, отметка) — списку
   /// и бейджу пора перечитаться; подключает экран, у которого есть список.
   VoidCallback? onQueueChanged;
 
+  @override
+  void queueChanged() => onQueueChanged?.call();
+
+  /// Забрать список чатов с сервера в кэш (ChatListController.refresh). Диалог по
+  /// [userId] сервер заводит первым сообщением, а id его телефон узнаёт только из
+  /// списка: без этого отправленное исчезает из очереди и не находит своего чата.
+  /// Им же список узнаёт о доехавшей отметке прочтения (см. [sendReadMarks]).
+  /// Подключает экран, у которого есть список.
+  Future<void> Function()? refreshChats;
+
   /// Ключ этой переписки в очередях: id серверного чата, пока его нет — «u<peer>».
   String get outboxKey => chatOutboxKey(chatId, userId ?? 0);
+
+  @override
+  String get syncKey => '${UnsentKind.chat}:$outboxKey';
+
+  @override
+  String get unsentTask => outboxKey;
 
   /// Кэш вложений этого пользователя.
   late final ChatFileCache _files =
@@ -347,7 +386,6 @@ class ChatConversationController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _disposed = true;
     _poll?.cancel();
     // вложения истории старше кэша скачаны только на время экрана: строк под
     // ними в кэше нет, и без уборки байты жили бы на диске до выхода из учётки
@@ -360,6 +398,7 @@ class ChatConversationController extends ChangeNotifier {
     super.dispose();
   }
 
+  @override
   int get pendingCount => items.where((m) => m.pending).length;
 
   /// Имя переписки: серверная строка чата или имя собеседника локального диалога.
@@ -378,29 +417,28 @@ class ChatConversationController extends ChangeNotifier {
     loading = true;
     notifyListeners();
     try {
-      await _loadLocal();
+      await loadLocal();
     } catch (_) {
       // база закрылась, пока переписка поднималась (выход из аккаунта)
       loading = false;
       return;
     }
     // кэш — на экран сразу, не дожидаясь сервера: без связи ответа ждать долго
-    if (!_disposed) notifyListeners();
-    final failure = await _sync.attempt(() async {
+    notifyListeners();
+    final failure = await drain.attempt(() async {
       // своё — первым, чтобы ответ сервера ниже уже содержал его
       await syncAll();
       await _fetchPage(limit: 200); // кэш последних 200 — потолок хранения
       error = null;
     });
     if (failure != null && items.isEmpty) {
-      error = failure is ApiException
-          ? '$failure'
-          : 'Нет связи — переписка ещё не загружалась';
+      error = loadFailureText(failure,
+          offline: 'Нет связи — переписка ещё не загружалась');
     }
     // доступа к чату нет — опрашивать незачем, есть ли что показать из кэша или нет
     if (failure != null && _refusedForGood(failure)) _stopForGood();
     loading = false;
-    if (!_disposed) notifyListeners();
+    notifyListeners();
   }
 
   /// id самого старого сообщения в кэше: всё, что старше, — история, подгруженная
@@ -413,7 +451,8 @@ class ChatConversationController extends ChangeNotifier {
   /// страницы и сообщения, которые потолок вытолкнул, пока переписка открыта. Она
   /// живёт только в памяти — кэш хранит последние 200, а пропадать из-под глаз
   /// читающего ей незачем.
-  Future<void> _loadLocal() async {
+  @override
+  Future<void> loadLocal() async {
     await _resolveAddress();
     chat = chatId != null ? await db.chats.getChat(chatId!) : null;
     title = await _resolveTitle();
@@ -428,7 +467,7 @@ class ChatConversationController extends ChangeNotifier {
           if (!m.pending && m.id < floor) m,
       ...cached,
       for (final r in queued)
-        ChatMessage.pendingFrom(r, sendError: _sendErrors[r['clientId'] as String]),
+        ChatMessage.pendingFrom(r, sendError: sendErrors[r['clientId'] as String]),
     ];
   }
 
@@ -451,7 +490,7 @@ class ChatConversationController extends ChangeNotifier {
     for (final messageId in evict) {
       await _files.evict(messageId);
     }
-    await _loadLocal();
+    await loadLocal();
   }
 
   /// Страница истории при прокрутке к верху.
@@ -459,7 +498,7 @@ class ChatConversationController extends ChangeNotifier {
 
   /// Дозагрузка истории, когда человек доскроллил до верха. Старые страницы в
   /// кэш не пишутся — его потолок, 200 последних, тут же вытолкнул бы их, — а
-  /// встают в начало [items] и живут, пока открыт экран (см. [_loadLocal]). Сервер
+  /// встают в начало [items] и живут, пока открыт экран (см. [loadLocal]). Сервер
   /// вернул старее границы меньше страницы — история в этом чате кончилась, и
   /// больше её не спрашивают.
   Future<void> loadOlder() async {
@@ -472,7 +511,7 @@ class ChatConversationController extends ChangeNotifier {
     _loadingOlder = true;
     notifyListeners();
     try {
-      await _sync.attempt(() async {
+      await drain.attempt(() async {
         final id = chatId;
         if (id == null) return;
         final page = await api.fetchChatMessages(id,
@@ -488,7 +527,7 @@ class ChatConversationController extends ChangeNotifier {
       });
     } finally {
       _loadingOlder = false;
-      if (!_disposed) notifyListeners();
+      notifyListeners();
     }
   }
 
@@ -503,6 +542,10 @@ class ChatConversationController extends ChangeNotifier {
   /// Тик идёт: стенд отвечает и по 15–20 секунд, и следующий тик не накладывает
   /// второй запрос страницы на неотвеченный первый.
   bool _refreshing = false;
+
+  /// Конец тика в полёте — его дожидается [forget]: страница, приехавшая после
+  /// уборки, вернула бы забытый чат в кэш.
+  Future<void>? _tick;
 
   /// Сервер отказал в этом чате навсегда (403 — доступа нет, 404 — чата нет):
   /// опрос остановлен и с возвратом приложения на экран не заводится.
@@ -535,19 +578,22 @@ class ChatConversationController extends ChangeNotifier {
   /// Экран будится, только если тик что-то поменял: раз в 10 секунд перерисовывать
   /// неизменную ленту незачем.
   Future<void> refreshNow() async {
-    if (_disposed || _denied || loading || syncing || _refreshing) return;
+    if (disposed || _denied || loading || syncing || _refreshing) return;
     _refreshing = true;
     final before = _shown();
+    final tick = Completer<void>();
+    _tick = tick.future;
     try {
-      final failure = await _sync.attempt(() async {
+      final failure = await drain.attempt(() async {
         await syncAll();
         await _fetchPage(limit: 50);
       });
       if (failure != null && _refusedForGood(failure)) _stopForGood();
     } finally {
       _refreshing = false;
+      tick.complete();
     }
-    if (!_disposed && _shown() != before) notifyListeners();
+    if (_shown() != before) notifyListeners();
   }
 
   /// То, что рисует экран переписки: заголовок, сеть, звук и сообщения со
@@ -566,132 +612,69 @@ class ChatConversationController extends ChangeNotifier {
 
   // --- отправка ---
 
-  /// Написать: строка в очередь (мгновенно и офлайн-безопасно), пузырь в том же
-  /// кадре, отправка — следом. Фото копируется в каталог этого пользователя и
-  /// уходит внутри того же POST: одно сообщение — один ретрай. Ответ адресуется
+  /// Написать — см. [ConversationController.enqueueAndSend]. Ответ адресуется
   /// серверным id сообщения ([replyTo]) — ответить можно только на серверное.
-  Future<void> send(String text, {String? photoPath, int? replyTo}) async {
-    final clientId = newClientId();
-    final trimmed = text.trim();
-    String? stored;
-    if (photoPath != null) {
-      final dir = await photoDirectory(db.userKey);
-      if (!await dir.exists()) await dir.create(recursive: true);
-      stored = p.join(dir.path, 'out_$clientId.jpg');
-      await File(photoPath).copy(stored);
-    }
-    await db.chats.enqueueMessage(clientId,
-        chatId: chatId,
-        userId: chatId == null ? userId : null,
-        text: trimmed.isEmpty ? null : trimmed,
-        photoPath: stored,
-        replyTo: replyTo,
-        createdAtIso: DateTime.now().toIso8601String());
-    await _loadLocal();
-    notifyListeners();
-    onQueueChanged?.call();
-    unawaited(_sendAndRefresh());
+  Future<void> send(String text, {String? photoPath, int? replyTo}) =>
+      enqueueAndSend(
+          text,
+          photoPath,
+          (clientId, text, photoPath) => db.chats.enqueueMessage(clientId,
+              chatId: chatId,
+              userId: chatId == null ? userId : null,
+              text: text,
+              photoPath: photoPath,
+              replyTo: replyTo,
+              createdAtIso: DateTime.now().toIso8601String()));
+
+  // --- что общей основе нужно от чата ---
+
+  @override
+  Future<Directory> outgoingDirectory() => photoDirectory(db.userKey);
+
+  @override
+  Future<List<Map<String, Object?>>> outbox() =>
+      db.chats.getOutbox(chatId: chatId, userId: userId);
+
+  @override
+  Future<void> dequeue(String clientId) => db.chats.dequeue(clientId);
+
+  @override
+  Future<void> deleteFiles(List<String> paths) =>
+      ChatFileCache.deleteFiles(paths);
+
+  /// Адрес — серверный чат, а пока его нет — собеседник (сервер найдёт диалог или
+  /// создаст).
+  @override
+  Map<String, dynamic> bodyHead(Map<String, Object?> row) {
+    final replyTo = row['replyTo'] as int?;
+    return {
+      if (chatId != null)
+        'chatId': chatId
+      else if (userId != null)
+        'userId': userId,
+      if (replyTo != null) 'replyTo': replyTo,
+    };
   }
 
-  Future<void> _sendAndRefresh() async {
-    final sent = await syncAll();
-    if (!sent || _disposed) return;
-    try {
-      // ушло — у сообщений теперь серверные id; диалог без связи мог стать серверным
-      await _fetchPage(limit: 50);
-      _sync.online = true;
-    } catch (_) {}
-    if (!_disposed) notifyListeners();
+  @override
+  Future<void> post(Map<String, dynamic> body) => api.addChatMessage(body);
+
+  /// Ушло — у сообщений теперь серверные id; диалог по userId стал серверным —
+  /// переписка переходит на его ключ, как только список принёс его id.
+  @override
+  Future<void> refreshAfterSend() async {
+    if (chatId == null) {
+      await refreshChats?.call();
+      await _resolveAddress();
+    }
+    await _fetchPage(limit: 50);
   }
 
-  /// Убрать из очереди сообщение, которое сервер отверг: ретраить бесполезно, а
-  /// висеть «не отправленным» вечно оно не должно (тот же жест, что у ленты).
-  Future<void> discard(String clientId) async {
-    for (final r in await db.chats.getOutbox(chatId: chatId, userId: userId)) {
-      if (r['clientId'] != clientId) continue;
-      final path = r['photoPath'] as String?;
-      if (path != null) await ChatFileCache.deleteFiles([path]);
-    }
-    await db.chats.dequeue(clientId);
-    _sendErrors.remove(clientId);
-    await _loadLocal();
-    notifyListeners();
-    onQueueChanged?.call();
-  }
-
-  /// Дожать очередь этой переписки (и её отметку прочтения). Возвращает, ушло ли
-  /// хоть одно сообщение. Открытая переписка и дренаж репозитория толкают одну
-  /// очередь по очереди — [drainLocked].
-  Future<bool> syncAll() =>
-      drainLocked('${UnsentKind.chat}:$outboxKey', _drainOutbox);
-
-  Future<bool> _drainOutbox() async {
-    final outbox = await db.chats.getOutbox(chatId: chatId, userId: userId);
-    // слать нечего — ни индикатора, ни перерисовки: опрос заходит сюда каждые
-    // 10 секунд
-    if (outbox.isEmpty && (await _pendingReads()).isEmpty) return false;
-    syncing = true;
-    if (!_disposed) notifyListeners();
-    var sent = false;
-    try {
-      final key = outboxKey;
-      await _sync.each(
-        outbox,
-        (e) async {
-          final cid = e['clientId'] as String;
-          await api.addChatMessage(await _body(e));
-          await db.chats.dequeue(cid);
-          _sendErrors.remove(cid);
-          final path = e['photoPath'] as String?;
-          if (path != null) await ChatFileCache.deleteFiles([path]);
-          sent = true;
-        },
-        kind: UnsentKind.chat,
-        taskOf: (_) => key,
-        onRefused: (e, ex) {
-          // сервер ответил отказом (сеть жива): сообщение остаётся с подписью,
-          // следующее пробуем — отказ по одному не блокирует остальные
-          _sendErrors[e['clientId'] as String] = '$ex';
-        },
-      );
-      await _sendReadMarks();
-    } finally {
-      syncing = false;
-      if (!_disposed) {
-        await _loadLocal();
-        notifyListeners();
-      }
-    }
-    if (sent) onQueueChanged?.call();
-    return sent;
-  }
-
-  /// Тело apiAddChatMessage из строки очереди: адрес — серверный чат, а пока его
-  /// нет — собеседник (сервер найдёт диалог или создаст). Файл, честно пропавший с
-  /// диска (очищенное хранилище), текст не останавливает: сообщение едет без него,
-  /// а сообщение из одного пропавшего фото сервер отвергнет — и оно покажется с
-  /// подписью, откуда его можно убрать.
-  Future<Map<String, dynamic>> _body(Map<String, Object?> e) async {
-    final body = <String, dynamic>{'clientId': e['clientId']};
-    if (chatId != null) {
-      body['chatId'] = chatId;
-    } else if (userId != null) {
-      body['userId'] = userId;
-    }
-    final text = e['text'] as String?;
-    if (text != null && text.isNotEmpty) body['text'] = text;
-    final replyTo = e['replyTo'] as int?;
-    if (replyTo != null) body['replyTo'] = replyTo;
-    final path = e['photoPath'] as String?;
-    if (path != null) {
-      try {
-        body['photo'] = base64Encode(await File(path).readAsBytes());
-      } on PathNotFoundException {
-        // см. выше
-      }
-    }
-    return body;
-  }
+  /// Слать нечего — ни индикатора, ни перерисовки: опрос заходит сюда каждые 10
+  /// секунд.
+  @override
+  Future<bool> nothingToSend() async =>
+      (await outbox()).isEmpty && (await _pendingReads()).isEmpty;
 
   // --- прочитано ---
 
@@ -709,13 +692,13 @@ class ChatConversationController extends ChangeNotifier {
     if (upTo == 0) return;
     try {
       await db.chats.markRead(id, upTo);
-      await _sendReadMarks();
+      await sendReadMarks();
     } catch (_) {
       // база закрылась под отметкой (выход из аккаунта, конец работы приложения),
       // а экран звал без ожидания: записанная отметка уйдёт дренажем
       return;
     }
-    onQueueChanged?.call();
+    queueChanged();
   }
 
   /// Отметки прочтения этого чата, ещё не доехавшие до сервера.
@@ -728,10 +711,12 @@ class ChatConversationController extends ChangeNotifier {
     ];
   }
 
-  Future<void> _sendReadMarks() async {
+  @override
+  Future<void> sendReadMarks() async {
     final id = chatId;
     if (id == null) return;
-    await _sync.each(await _pendingReads(), (r) async {
+    var sent = false;
+    await drain.each(await _pendingReads(), (r) async {
       final upTo = r['upTo'] as int;
       try {
         await api.markChatRead(id, upTo);
@@ -741,8 +726,15 @@ class ChatConversationController extends ChangeNotifier {
         if (!_refusedForGood(e)) rethrow;
       }
       await db.chats.markReadSent(id, upTo);
+      sent = true;
     }, kind: UnsentKind.chat, taskOf: (_) => outboxKey);
-    onQueueChanged?.call();
+    // отметка доехала — список верит серверному непрочитанному, а снимок apiChats
+    // в кэше взят до неё: без свежего список держал бы прочитанный чат
+    // непрочитанным и с прежним последним сообщением до синхронизации. Свой ответ
+    // приезжает этим же путём: ушедшее сообщение лента тоже отмечает прочитанным.
+    // Список — до queueChanged, чтобы тот не успел показать старое число
+    if (sent) await refreshChats?.call();
+    queueChanged();
   }
 
   // --- «без звука» ---
@@ -755,8 +747,34 @@ class ChatConversationController extends ChangeNotifier {
     if (id == null) return;
     await api.setChatMuted(id, muted);
     await db.chats.setMuted(id, muted);
-    await _loadLocal();
+    await loadLocal();
     notifyListeners();
+  }
+
+  // --- выход из группы ---
+
+  /// Человек вышел из группы (#38158) — телефон забывает чат: строку списка, кэш
+  /// сообщений, отметку, неотправленное и скачанные вложения, в том числе истории,
+  /// подгруженной на время экрана. Опрос останавливается навсегда, а тик в полёте
+  /// дожидается: иначе его страница вернула бы чат в кэш уже после уборки.
+  Future<void> forget() async {
+    final id = chatId;
+    if (id == null) return;
+    _stopForGood();
+    await _tick;
+    final gone = await db.chats.forgetChat(id);
+    final images = {
+      ...gone.images,
+      for (final m in items)
+        if (m.fileImage && !m.pending) m.id,
+    };
+    for (final messageId in images) {
+      await _files.evict(messageId);
+    }
+    await deleteFiles(gone.photos);
+    items = const [];
+    chat = null;
+    queueChanged();
   }
 
   // --- вложения ---
@@ -883,5 +901,78 @@ class ChatContactsController extends ChangeNotifier {
   Future<void> _show(List<ChatContact> list) async {
     items = list;
     if (!_disposed) notifyListeners();
+  }
+}
+
+/// «О группе» (#38158): состав чата с сервера и два действия своей группы —
+/// добавить участника и выйти. Всё без очереди, как «Без звука»: вызов ждём, отказ
+/// — причиной. Состав в кэше не лежит: без связи экран говорит «Нет связи» и
+/// предлагает повторить.
+class ChatMembersController extends ChangeNotifier {
+  final ApiClient api;
+  final int chatId;
+
+  ChatMembersController({required this.api, required this.chatId});
+
+  List<ChatContact> members = const [];
+
+  /// Состав пришёл с сервера хотя бы раз — до этого действий с ним нет.
+  bool loaded = false;
+  bool loading = false;
+
+  /// Почему состав не загрузился; null — загрузился или ещё грузится.
+  String? error;
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> load() async {
+    loading = true;
+    error = null;
+    _changed();
+    try {
+      members = await api.fetchChatMembers(chatId);
+      loaded = true;
+    } catch (e) {
+      error = loadFailureText(e, offline: 'Нет связи');
+    } finally {
+      loading = false;
+      _changed();
+    }
+  }
+
+  /// Добавить выбранных по одному: отказ по одному не мешает остальным, обрыв
+  /// связи прекращает попытки. Возвращает причины отказов «Имя: причина»; состав
+  /// перечитывается в любом случае.
+  Future<List<String>> add(List<ChatContact> picked) async {
+    final refusals = <String>[];
+    for (final p in picked) {
+      try {
+        await api.addChatMember(chatId, p.userId);
+      } catch (e) {
+        refusals.add('${p.name ?? 'Без имени'}: ${failureReason(e)}');
+        if (isNetworkFailure(e)) break;
+      }
+    }
+    await load();
+    return refusals;
+  }
+
+  /// Выйти из группы. 403 — участника в чате уже нет (ответ на прошлый выход
+  /// потерялся или его убрали в вебе): итог тот же, и телефон забывает чат так же.
+  Future<void> leave() async {
+    try {
+      await api.leaveChat(chatId);
+    } on ApiException catch (e) {
+      if (e.status != 403) rethrow;
+    }
   }
 }

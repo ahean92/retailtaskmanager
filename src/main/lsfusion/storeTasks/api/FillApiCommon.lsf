@@ -1,7 +1,7 @@
 MODULE FillApiCommon;
 
 // ApiCommon — гварды доступа (canTouch/requireTouch) и отказы (denyTask/denyNotPerformer);
-// Filling — Filling, template(Filling), prevFilling, lastFinishedFilling; Execution —
+// Filling — Filling, template(Filling), fillingTask, prevFilling, lastFinishedFilling; Execution —
 // task/dateTime/executor/finished/executedByOther (Filling : Execution); FillRow —
 // row(filling, rowKey); Field — field(template, code); Column — column(field, code);
 // Resolution — Resolution/code; StoreTaskCore — Task, taskByAnyId; CheckObject —
@@ -9,14 +9,15 @@ MODULE FillApiCommon;
 // отказе «кто заполняет» (#37349);
 // StoreTaskAccess — taskVisible (объектный вход чтения); StoreTaskTextUtils — dateTimeText
 // в отказе «кто заполняет» (#37349) (транзитивному REQUIRE не доверять)
+// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
 REQUIRE ApiCommon, Filling, Execution, FillRow, Field, Column, Resolution, StoreTaskCore, CheckObject,
-        TaskPerformer, StoreTaskAccess, StoreTaskTextUtils;
+        TaskPerformer, StoreTaskAccess, StoreTaskTextUtils, StoreTaskRefusal;
 
 NAMESPACE StoreTask;
 
 // ===== Общее у ручек бланка (Filling): адресация и гварды. =====
-// Сами ручки — в трёх модулях рядом: FillReadApi (шапка, поля, варианты, колонки, строки,
-// снимок — чтение в трёх режимах адресации), FillWriteApi (старт, значения полей, снимки,
+// Сами ручки — в трёх модулях рядом: FillReadApi (шапка, агрегат бланка, снимок — чтение
+// в трёх режимах адресации), FillWriteApi (старт, значения полей, снимки,
 // строки таблицы, исход, завершение) и RowSubjectsApi (кандидаты справочника для поля).
 // Здесь то, что обязано быть одним на все: активное заполнение задачи (fillingByTask),
 // поле/колонка/строка по коду (answerField/answerColumn/answerRow), гварды пишущих ручек
@@ -28,22 +29,17 @@ NAMESPACE StoreTask;
 // addressed by their stable `code` (not positionally). Mutations take a JSON body
 // (single FILE param unpacked with IMPORT JSON ... TO()); reads keep an `id` query
 // parameter. Read and mutation are SEPARATE actions (EXPORT after APPLY comes back
-// empty on this server — see [[feedback_eval_apply]]). EVERY handle must start with
+// empty on this server — see the ApiCommon header). EVERY handle must start with
 // the canTouch guard (ApiCommon) — @@api itself lets any authenticated user in (see the
 // ApiCommon header). A task id in any handle is either the server ST number or the
 // client's offline UUID — every resolve goes through taskByAnyId (#36714).
 
-// active (unfinished-or-latest) filling of a task
-// MATERIALIZED: читается каждой ручкой бланка — и читающей (resolveRead), и каждой
-// пишущей (requireFilling, answerField/answerColumn/answerRow) — по несколько раз за
-// запрос, а меняется один раз, при создании заполнения. Тот же профиль, что у
-// prevFilling/lastFinishedFilling (Filling), которые уже материализованы.
-fillingTask (Task t) = GROUP LAST Filling f ORDER dateTime(f), f BY task(f) MATERIALIZED;
+// активное заполнение задачи по id из запроса; само заполнение — Filling.fillingTask
 fillingByTask (STRING[50] id) = fillingTask(taskByAnyId(id));
 
 // ===== Прошлая проверка — просмотр только для чтения (#36778) =====
 // Одна адресация на все читающие ручки: по задаче (текущее заполнение), по задаче с
-// prev (прошлая проверка относительно её бланка — prevFilling, см. Filling.lsf) или
+// prev (прошлая проверка относительно её бланка — prevFilling, см. FillingValue.lsf) или
 // по объекту (последняя завершённая, шаблон любой — решение 2026-08-19). Просмотр
 // прошлой проверки — это чтение ЧУЖОГО заполнения: знать объект — не то же, что видеть
 // результаты его проверок (#36839), поэтому прошлая проверка по задаче, которая человеку
@@ -67,7 +63,7 @@ answerRow (STRING[50] id, STRING[36] rowKey) = row(fillingByTask(id), rowKey);
 // проверками это была одна и та же пара строк, переписанная восемь раз.
 requireFilling (STRING[50] id) {
     requireTouch(id);
-    IF NOT fillingByTask(id) THEN throwException('Filling not found');
+    IF NOT fillingByTask(id) THEN refuse(noExecutionRefusal(id));
 }
 
 // ===== Пишет в бланк его исполнитель, и только пока бланк не завершён (#37349). =====
@@ -85,7 +81,7 @@ requireFilling (STRING[50] id) {
 
 // Завершённое не меняется — тем же текстом, что у простого выполнения (SimpleApi).
 requireUnfinished (STRING[50] id) {
-    IF finished(fillingByTask(id)) THEN throwException('Execution already finished');
+    IF finished(fillingByTask(id)) THEN refuse('Execution already finished');
 }
 
 // Пишет executor выполнения — общее правило бланка и фотоотчёта (Execution.executedByOther);
@@ -97,7 +93,7 @@ filledByOther (STRING[50] id) = executedByOther(fillingByTask(id));
 // (#36835, apiTakeTask): второй узнаёт, КТО держит бланк и с какого времени, а не безликое
 // «нельзя». message человекочитаем — экран «Не отправлено» телефона показывает его как есть
 // (ApiClient.humanError), код error остаётся клиенту. Смена владельца — действием
-// «Передать заполнение» у супервайзера (Filling.lsf), не молча и не обходом. Флаг, а не
+// «Передать заполнение» у супервайзера (FillingForm.lsf), не молча и не обходом. Флаг, а не
 // исключение: у мутации нет частичного ответа, но и прервать её может только собственный
 // RETURN — сама по себе пара statusHttpTo+EXPORT из вызванного действия ручку не
 // останавливает (тот же приём, что readDenied у resolveRead).
@@ -141,8 +137,10 @@ canRead (STRING[50] id, ISTRING[30] objectId) =
 denyRead (STRING[50] id, ISTRING[30] objectId) {
     CASE
         WHEN NOT objectId THEN denyTask(id);
-        WHEN NOT currentPerformer() THEN denyNotPerformer();
+        // заблокированной учётке — 401 locked, как во всех ручках (#37179): у неё и
+        // currentPerformer пуст, поэтому проверка блокировки идёт раньше
         WHEN callerLocked() THEN denyLocked();
+        WHEN NOT currentPerformer() THEN denyNotPerformer();
         ELSE {
             statusHttpTo() <- 403;
             EXPORT JSON FROM error = 'forbidden',

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../models/ai_draft.dart';
+import '../models/chat.dart';
 import '../models/external_app.dart';
 import '../models/fill.dart';
 import '../models/home.dart';
@@ -50,8 +51,8 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
   HomeLayout layout = const HomeLayout();
 
   /// Каталог объектов проверки целиком (#37047) — из базы вошедшего, куда его фоном
-  /// кладёт [refreshCatalog]. Пустой — каталог ещё не качали или сервер постарше без
-  /// apiObjects: тогда выбор на главной ограничен объектами из ответа apiHome.
+  /// кладёт [refreshCatalog]. Пустой — каталог ещё не качали: тогда выбор на главной
+  /// ограничен объектами из ответа apiHome.
   List<HomeObject> catalog = const [];
 
   /// Версия, под которой каталог скачан, — сверяется с catalogVersion профиля; null —
@@ -110,45 +111,70 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
   ///
   /// С координатами места (#37047): сервер отдаёт не весь каталог, а объекты рядом,
   /// объекты открытых задач и выбранный на главной — координаты те же, что уходят в
-  /// apiTasks. Без них (роль без геопривязки, место ещё не определяли) — как раньше,
-  /// каталог целиком.
+  /// apiTasks. Без них (роль без геопривязки, место ещё не определяли) — только
+  /// объекты открытых задач и выбранный (scope=self): выбирать есть из чего — каталог
+  /// лежит в базе, а полный разрез по сети в тысячи мест — сотни килобайт на каждый
+  /// возврат на главную. Каталога ещё нет (первый запуск, сервер без apiObjects) —
+  /// как раньше, весь список с сервера: иначе выбирать было бы не из чего.
   Future<void> refreshHome() async {
     final db = base.db;
     if (!settings.isConfigured || !session.isActive || db == null) return;
     try {
+      final lat = location.place.latitude ?? session.latitude;
+      final lon = location.place.longitude ?? session.longitude;
       final j = await api.fetchHome(
-          lat: location.place.latitude ?? session.latitude,
-          lon: location.place.longitude ?? session.longitude,
-          objectId: settings.objectId);
+          lat: lat,
+          lon: lon,
+          objectId: settings.objectId,
+          self: (lat == null || lon == null) && catalog.isNotEmpty);
       if (j == null) return;
-      final layout = HomeLayout.fromJson(j);
+      var layout = HomeLayout.fromJson(j);
       // An empty answer means "not configured on this server" — keep whatever we had
-      // rather than replacing a working home screen with a blank one.
-      if (layout.isEmpty) return;
+      // rather than replacing a working home screen with a blank one. Числа дня
+      // («сегодня сделано N из M» над списком задач) сервер считает и без блоков —
+      // их берём, остальное остаётся прежним.
+      if (layout.isEmpty) {
+        if (layout.todayDone == null && layout.todayTotal == null) return;
+        layout = HomeLayout(
+            blocks: this.layout.blocks,
+            objects: this.layout.objects,
+            todayDone: layout.todayDone,
+            todayTotal: layout.todayTotal);
+      }
       this.layout = layout;
       await db.cache.saveHome(
           jsonEncode(layout.toJson()), DateTime.now().toIso8601String());
       notifyListeners();
     } catch (_) {
-      // offline or an older server without the endpoint — the cached layout stands
+      // offline or refused — the cached layout stands
     }
   }
 
   /// Фоновая докачка каталога объектов (#37047): версия — из профиля
   /// (apiCurrentUser), сам каталог — apiObjects, и только если версия не та, под
   /// которой он лежит в базе. Профиль спрашивается заново, а не берётся из сессии:
-  /// там он от момента входа, а каталог меняется и после; из ответа читается одна
-  /// версия — geoRequired и имя посреди смены не трогаются, их момент — вход.
+  /// там он от момента входа, а каталог меняется и после. Из ответа читаются версия и
+  /// роли на объектах — их показывает профиль, и роль, сменённая посреди смены, должна
+  /// дойти без перевхода; geoRequired и имя не трогаются, их момент — вход.
   ///
-  /// Ошибки тихие, как у главной: офлайн, отказ и сервер постарше (без версии в
-  /// профиле у него нет и ручки) оставляют то, что лежит в кэше, — выбор на главной
-  /// живёт им.
+  /// Ошибки тихие, как у главной: офлайн и отказ оставляют то, что лежит в кэше, —
+  /// выбор на главной живёт им.
   Future<void> refreshCatalog() async {
     final db = base.db;
     if (!settings.isConfigured || !session.isActive || db == null) return;
     try {
-      final version =
-          jsonStr((await api.fetchCurrentUser())?['catalogVersion']);
+      final profile = await api.fetchCurrentUser();
+      // ответ о том, кто спрашивал: пока шёл запрос, на телефоне могли выйти из
+      // учётной записи или войти другим — роли чужого профиля ему не записываются
+      if (profile != null && jsonStr(profile['id']) == session.performerId) {
+        final roles = jsonStr(profile['roles']) ?? '';
+        if (roles != session.roles) {
+          session.roles = roles;
+          await session.save();
+          notifyListeners();
+        }
+      }
+      final version = jsonStr(profile?['catalogVersion']);
       if (version == null || version == catalogVersion) return;
       final raw = await api.fetchObjectsRaw();
       catalog = HomeObject.parseList(raw);
@@ -180,8 +206,7 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
   ///
   /// Пустой ответ, в отличие от главной, ЗАПИСЫВАЕТСЯ: пресеты выключили в бэк-офисе —
   /// кнопка обязана пропасть при следующей синхронизации. Кэш переживает только ошибку
-  /// (офлайн или старый сервер без ручек) — тогда телефон продолжает жить тем, что
-  /// успел забрать.
+  /// (офлайн, отказ) — тогда телефон продолжает жить тем, что успел забрать.
   Future<void> refreshQuickCreate() async {
     final db = base.db;
     if (!settings.isConfigured || !session.isActive || db == null) return;
@@ -279,15 +304,24 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
     notifyListeners();
   }
 
-  /// Включён ли чат на этом сервере (#37369). Спрашивается тем же циклом, что и
-  /// AI: это тот же вопрос — «какие разделы этому человеку показывает сервер», — и
-  /// по тому же правилу: 404 (пакета чата на сервере нет) гасит иконку, офлайн и
-  /// 5xx оставляют известное.
+  /// Включён ли чат на этом сервере (#37369) и создаются ли в нём группы с телефона
+  /// (#38158). Спрашивается тем же циклом, что и AI: это тот же вопрос — «какие
+  /// разделы этому человеку показывает сервер», — и по тому же правилу: 404 (пакета
+  /// чата на сервере нет) гасит иконку, офлайн и 5xx оставляют известное.
   Future<void> refreshChatInfo() async {
     if (!settings.isConfigured || !session.isActive) return;
-    final enabled = await _sectionEnabled(api.fetchChatInfo);
-    if (enabled == null || enabled == session.chatEnabled) return;
+    ChatInfo? info;
+    final enabled = await _sectionEnabled(() async {
+      info = await api.fetchChatInfo();
+      return info!.enabled;
+    });
+    if (enabled == null) return;
+    final groups = enabled && (info?.groupCreate ?? false);
+    if (enabled == session.chatEnabled && groups == session.chatGroupCreate) {
+      return;
+    }
     session.chatEnabled = enabled;
+    session.chatGroupCreate = groups;
     await session.save();
     notifyListeners();
   }
@@ -306,7 +340,7 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
 
   /// Спросить AI о задаче. Место и координаты — те же, которыми живёт весь клиент:
   /// по ним сервер понимает «здесь» и подбирает кандидатов рядом.
-  /// [card] — черновик на карточке с правками человека (см. [HomeApi.aiDraft]).
+  /// [card] — черновик на карточке с правками человека (см. [AiApi.aiDraft]).
   Future<AiDraft> aiDraft(String dialogId, String text, {AiDraft? card}) =>
       api.aiDraft(
         dialogId,
@@ -342,6 +376,8 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
         description: draft.description,
         assigneeId: draft.performerId,
         assigneeName: draft.performerName,
+        // исполнителя AI не назвал — решают правила назначения, как в бэк-офисе
+        assignByRule: draft.performerId == null,
         clientId: draft.dialogId,
         startFilling: false,
       );
@@ -359,8 +395,7 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
   }
 
   /// Между какими объектами человек выбирает на главной: весь каталог, когда он
-  /// скачан (#37047), иначе объекты из ответа apiHome — сервер постарше отдаёт в нём
-  /// каталог целиком, новый — объекты рядом и объекты задач.
+  /// скачан (#37047), иначе объекты из ответа apiHome — объекты рядом и объекты задач.
   List<HomeObject> get selectableObjects =>
       catalog.isNotEmpty ? catalog : layout.objects;
 
@@ -459,6 +494,8 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
       assigneeName: assignee?.name,
       quickActionCode: preset.code,
       messageId: d.messageId,
+      acceptance: preset.acceptance,
+      assignByRule: preset.assign == 'byRule',
     );
     if (session.geoRequired &&
         object.id != location.place.objectId &&

@@ -3,11 +3,14 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/json.dart';
+
 import 'api_client.dart';
 import 'local_db.dart';
 import 'past_fill_controller.dart';
 import 'photo_disk_cache.dart';
 import 'sync/outbox_drain.dart';
+import 'unsent.dart';
 
 /// Сданный отчёт поручения или корректирующего действия — для экрана результата
 /// (#37158): все снимки «стало» и комментарий исполнителя. Только чтение, без очередей.
@@ -59,9 +62,8 @@ class TaskResultController extends ChangeNotifier {
       error = null;
     });
     if (failure != null && date == null && photoIndexes.isEmpty) {
-      error = failure is ApiException
-          ? '$failure'
-          : 'Нет данных офлайн — результат ещё не загружался';
+      error = loadFailureText(failure,
+          offline: 'Нет данных офлайн — результат ещё не загружался');
     }
     loading = false;
     if (!_disposed) notifyListeners();
@@ -76,7 +78,7 @@ class TaskResultController extends ChangeNotifier {
       comment = j['comment']?.toString();
       executor = j['executor']?.toString();
       date = j['date']?.toString();
-      photoIndexes = _indexes(j['photoIndexes'], j['photoCount']);
+      photoIndexes = jsonIndexes(j['photoIndexes']);
     } catch (_) {
       // нечитаемый кэш — как его отсутствие
     }
@@ -129,16 +131,5 @@ class TaskResultController extends ChangeNotifier {
     final round = (date ?? '').replaceAll(RegExp(r'[^\w]'), '');
     return '${PastFillController.photoPrefix('result', taskId)}'
         '${round}_$index${thumb ? '_t' : ''}.jpg';
-  }
-
-  /// «1,3» → [1, 3]; строки нет (старый сервер) — плотная нумерация по числу снимков.
-  static List<int> _indexes(Object? raw, Object? count) {
-    final parsed = [
-      for (final part in (raw?.toString() ?? '').split(','))
-        if (int.tryParse(part.trim()) != null) int.parse(part.trim()),
-    ];
-    if (parsed.isNotEmpty) return parsed;
-    final n = count is num ? count.toInt() : int.tryParse('$count') ?? 0;
-    return [for (var i = 1; i <= n; i++) i];
   }
 }
