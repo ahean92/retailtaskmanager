@@ -178,6 +178,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 hintText: 'server.example.com',
                 helperText: 'Задаётся один раз: протокол — переключателем, '
                     'в поле — только адрес',
+                // без лимита подсказка — одна строка с многоточием
+                helperMaxLines: 3,
                 border: OutlineInputBorder(),
               ),
               validator: (v) =>

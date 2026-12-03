@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -129,5 +130,18 @@ void main() {
 
     expect(seen.single.url.toString(),
         'https://pulse.example.com/exec/StoreTask.apiBrand');
+  });
+
+  testWidgets('подсказка под адресом на ширине телефона — целиком, без многоточия',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await boot(tester, Settings(baseUrl: 'http://test.local:9080'));
+
+    final helper = find.textContaining('Задаётся один раз');
+    expect(helper, findsOneWidget);
+    expect(tester.renderObject<RenderParagraph>(helper).didExceedMaxLines, isFalse,
+        reason: 'конец подсказки — «в поле — только адрес» — виден');
   });
 }
