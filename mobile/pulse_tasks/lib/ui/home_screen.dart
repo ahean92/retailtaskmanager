@@ -118,61 +118,58 @@ class HomeScreen extends StatelessWidget {
           ],
         ),
       ),
-      body: Column(
-        children: [
-          // «Сегодня» с датой (#37411, п. 10): крупный заголовок вкладки, как
-          // «Задачи» и «Лента». Дата — устройства: других часов у клиента нет, а
-          // серверные блоки своей даты не присылают.
-          DsScreenTitle('Сегодня', subtitle: _todayLine()),
-          // Чей это магазин — чипом строкой ниже заголовка, прижат к правому
-          // краю (#37411, п. 10). Тянется на длину имени объекта, но не шире
-          // контентного поля (экран − 16 − 16 — как у блока задач ниже); дальше
-          // имя режется многоточием, полностью оно — в шторке выбора.
-          // Показывается, только когда выбор есть: один объект — не вопрос.
-          if (home.layout.hasObjectBlocks && home.selectableObjects.length > 1)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: _ObjectChip(home: home),
+      // Шапка вкладки — в прокрутке вместе с блоками, закреплена только панель
+      // приложения: закреплённые над списком заголовок и полосы-входы ничем от
+      // него не отделены и резали бы своим краем уезжающие под них блоки.
+      body: RefreshIndicator(
+        onRefresh: sync.syncAndRefresh,
+        child: ListView(
+          // запас под нижнюю панель вкладки
+          padding: const EdgeInsets.only(bottom: 96),
+          children: [
+            // «Сегодня» с датой (#37411, п. 10): крупный заголовок вкладки, как
+            // «Задачи» и «Лента». Дата — устройства: других часов у клиента нет, а
+            // серверные блоки своей даты не присылают.
+            DsScreenTitle('Сегодня', subtitle: _todayLine()),
+            // Чей это магазин — чипом строкой ниже заголовка, прижат к правому
+            // краю (#37411, п. 10). Тянется на длину имени объекта, но не шире
+            // контентного поля (экран − 16 − 16 — как у блока задач ниже); дальше
+            // имя режется многоточием, полностью оно — в шторке выбора.
+            // Показывается, только когда выбор есть: один объект — не вопрос.
+            if (home.layout.hasObjectBlocks && home.selectableObjects.length > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: _ObjectChip(home: home),
+                ),
               ),
+            if (!repo.online || sync.syncError != null)
+              DsBanner(
+                  Icons.cloud_off,
+                  sync.syncError ??
+                      '${offlineLead(repo.serverDown)} — показаны сохранённые данные'),
+            // проигранная гонка за задачу (#36836): фоновая синхронизация могла
+            // случиться, пока человек был на главной, — сообщение ждёт его здесь
+            if (repo.takeNotice != null)
+              NoticeBar(Icons.front_hand_outlined, repo.takeNotice!,
+                  onClose: repo.dismissTakeNotice),
+            // «что было здесь в прошлый раз» с карточки объекта (#36778) — вход
+            // не зависит от того, по какому шаблону идёт текущая задача
+            if (home.objectId != null) _PastCheckStrip(home: home),
+            const _RouteStrip(),
+            for (final b in blocks) ..._block(context, repo, home, b),
+            // Внешние приложения (#36840) — после блоков: их состав и
+            // порядок настраиваются в своём справочнике, а не в блоках
+            // главной, поэтому вперемешку с ними секция не встаёт. Пустой
+            // список (модуль не подключён, роли не совпали) рисует ничего.
+            ExternalAppsSection(
+              apps: home.externalApps,
+              objectId: home.objectId,
+              login: home.session.login,
             ),
-          if (!repo.online || sync.syncError != null)
-            DsBanner(
-                Icons.cloud_off,
-                sync.syncError ??
-                    '${offlineLead(repo.serverDown)} — показаны сохранённые данные'),
-          // проигранная гонка за задачу (#36836): фоновая синхронизация могла
-          // случиться, пока человек был на главной, — сообщение ждёт его здесь
-          if (repo.takeNotice != null)
-            NoticeBar(Icons.front_hand_outlined, repo.takeNotice!,
-                onClose: repo.dismissTakeNotice),
-          // «что было здесь в прошлый раз» с карточки объекта (#36778) — вход
-          // не зависит от того, по какому шаблону идёт текущая задача
-          if (home.objectId != null) _PastCheckStrip(home: home),
-          const _RouteStrip(),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: sync.syncAndRefresh,
-              child: ListView(
-                // запас под нижнюю панель вкладки
-                padding: const EdgeInsets.only(bottom: 96),
-                children: [
-                  for (final b in blocks) ..._block(context, repo, home, b),
-                  // Внешние приложения (#36840) — после блоков: их состав и
-                  // порядок настраиваются в своём справочнике, а не в блоках
-                  // главной, поэтому вперемешку с ними секция не встаёт. Пустой
-                  // список (модуль не подключён, роли не совпали) рисует ничего.
-                  ExternalAppsSection(
-                    apps: home.externalApps,
-                    objectId: home.objectId,
-                    login: home.session.login,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
