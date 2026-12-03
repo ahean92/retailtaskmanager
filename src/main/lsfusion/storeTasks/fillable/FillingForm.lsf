@@ -1,14 +1,13 @@
 MODULE FillingForm;
 
-// Десктоп заполнения: подсветка пунктов, снимки пункта с десктопа, «Передать заполнение» и
-// форма бланка, открываемая из карточки задачи. FillingResult — всё, что форма показывает;
-// StoreTaskForms — карточка task, которую модуль расширяет; StoreTaskAccess — taskVisible при
-// открытии; StoreTaskObjectUtils — TaskHistory; StoreTaskRights — canAssign; TaskPerformer —
-// performer/active — кандидаты передачи; Authentication — currentUser/currentComputer —
-// строка истории; Time — currentDateTime там же; StoreTaskColor — цвета подсветки; Execution,
-// Field, Template — выполнение, разделы и пункты бланка (транзитивному REQUIRE не доверять)
-REQUIRE FillingResult, FillingValue, StoreTaskForms, StoreTaskAccess, StoreTaskObjectUtils, StoreTaskRights,
-        TaskPerformer, Authentication, Time, StoreTaskColor, Execution, Field, Template;
+// Десктоп заполнения: подсветка пунктов, снимки пункта с десктопа и форма бланка,
+// открываемая из карточки задачи. FillingResult — всё, что форма показывает; StoreTaskForms —
+// карточка task, которую модуль расширяет; StoreTaskAccess — taskVisible при открытии;
+// StoreTaskRights — canAssign; StoreTaskColor — цвета подсветки; Execution — выполнение: режим
+// просмотра (viewOnly) и передача; Field, Template — разделы и пункты бланка (транзитивному
+// REQUIRE не доверять)
+REQUIRE FillingResult, FillingValue, StoreTaskForms, StoreTaskAccess, StoreTaskRights,
+        StoreTaskColor, Execution, Field, Template;
 
 NAMESPACE StoreTask;
 
@@ -16,18 +15,6 @@ NAMESPACE StoreTask;
 backgroundNonconformity (Filling e, Field f) = rgb(TaskColor.dangerSubtle) IF nonconformity(e, f);
 backgroundEvidence (Filling e, Field f) = rgb(TaskColor.warningSubtle) IF needsEvidence(e, f);
 backgroundPrevNonconformity (Filling e, Field f) = rgb(TaskColor.dangerSubtle) IF prevNonconformity(e, f);
-
-// --- только просмотр ---
-// Завершённый бланк — документ, а незавершённый пишет его исполнитель: то же правило, что
-// у ручек телефона (FillApiCommon.requireFillWrite). Открытая форма и телефон не видят
-// записей друг друга, и правка одного поля с двух сторон молча теряла бы ответ того, кто
-// записал раньше. Поправить чужой бланк можно, забрав его, — «Передать заполнение».
-viewOnly (Filling e) = finished(e) OR executedByOther(e);
-
-// Кто держит бланк — словами: без подписи исчезнувшие колонки ввода выглядят поломкой.
-// У учётки без ФИО имени нет — тогда логин
-filledByNote 'Только просмотр' (Filling e) = ISTRING[250](CONCAT ' ', 'Бланк заполняет',
-    (OVERRIDE nameExecutor(e), id(executor(e)))) IF executedByOther(e) AND NOT finished(e);
 
 // --- фото пункта: просмотр И приложение с десктопа ---
 // Приложить снимок из АРМ, а не только с телефона: обязательное фото-поле и «фото при
@@ -56,7 +43,7 @@ deletePhoto 'Удалить' (Filling e, Field f, INTEGER i) {
 
 // Строки диалога — фактические индексы снимков: после удаления по индексу (#36946)
 // индексы НЕ уплотняются, поэтому «от 1 до countPhoto» потерял бы снимки за дырой.
-// Правка — там же, где у самого бланка (viewOnly).
+// Правка — там же, где у самого бланка (Execution.viewOnly).
 FORM fillingPhotos 'Фото'
     OBJECTS e = Filling PANEL, f = Field PANEL
     PROPERTIES READONLY name(f), comment(e, f)
@@ -92,65 +79,6 @@ showPhotos 'Фото' (Filling e, Field f) {
         SHOW fillingPhotos OBJECTS e = e, f = f;
 }
 
-// ===== «Передать заполнение» (#37349) =====
-// Санкционированная смена заполняющего. Бланк задачи на подразделение держит один
-// человек (FillApiCommon.requireOwnFilling), и если он ушёл со смены, не закрыв
-// проверку, — супервайзер передаёт бланк коллеге, и тот продолжает с места остановки.
-// Меняется executor выполнения — ровно то свойство, на которое смотрят гварды ручек и
-// эта форма (viewOnly): писать может новый исполнитель, прежний получает 409 «Бланк
-// заполняет …», и его офлайн-ответы остаются в «Не отправлено» с причиной, а не затирают чужие.
-// Право — «Назначать исполнителя»: передача заполнения — то же назначение, только
-// внутри задачи. Не молча: смена пишется в историю задачи («кто → кому»).
-//
-// Выбор исполнителя — DIALOG формы taskPerformers, а не INPUT класса: INPUT
-// кастомного класса в веб-клиенте отрисовался пустой строкой ввода вместо окна
-// (поймано на стенде), DIALOG-форма — проектный образец выбора из справочника
-// (шаблон в FormTask, фильтры в ScorecardReport). Стартовое значение — текущий
-// исполнитель: диалог открывается с ним выделенным.
-transferFilling 'Передать заполнение' (Filling e) {
-    IF NOT canAssign() THEN {
-        MESSAGE 'Передавать заполнение может роль с правом «Назначать исполнителя»';
-        RETURN;
-    }
-    IF finished(e) THEN {
-        MESSAGE 'Проверка завершена — её заполнение документ, передавать нечего';
-        RETURN;
-    }
-    DIALOG taskPerformers OBJECTS p = executor(e) INPUT NULL DO {
-        IF NOT p THEN RETURN;
-        IF NOT active(p) THEN {
-            MESSAGE 'Архивного исполнителя назначить нельзя';
-            RETURN;
-        }
-        // кандидат — тот, кто может работать по задаче: его учётка назначена на неё
-        // (транзитивно по подразделениям). Передача постороннему бессмысленна: ручки
-        // бланка отказали бы ему ещё в requireTouch.
-        IF NOT (GROUP SUM 1 IF assignedTo(task(e), User u) AND performer(u) = p) THEN {
-            MESSAGE 'Этот исполнитель не назначен на задачу — писать в бланк он не сможет';
-            RETURN;
-        }
-        IF executor(e) = p THEN {
-            MESSAGE 'Заполнение уже у этого исполнителя';
-            RETURN;
-        }
-        APPLY;
-        IF canceled() THEN RETURN;
-        NEWSESSION {
-            // история — до смены executor: её описание «кто → кому» читает ещё прежнего
-            NEW l = TaskHistory {
-                task(l) <- task(e);
-                dateTime(l) <- currentDateTime();
-                user(l) <- currentUser();
-                computer(l) <- currentComputer();
-                type(l) <- 'Передал заполнение';
-                description(l) <- (OVERRIDE name(executor(e)), '—') + ' → ' + name(p);
-            }
-            executor(e) <- p;
-            APPLY;
-        }
-    }
-}
-
 // ===== desktop review/fill form (ARM). The mobile Flutter client uses FillReadApi/FillWriteApi. =====
 // Структура бланка: дерево «раздел -> пункты». Разделы — группирующие строки с
 // подытогом, а не текстовая колонка в каждом пункте. Свойства раздела ложатся в
@@ -172,9 +100,9 @@ FORM filling 'Заполнение'
                   percent READONLY, nameVerdict READONLY BACKGROUND rgbColorVerdict(e),
                   nameResolution READONLYIF viewOnly(e),
                   nameState READONLY, answeredSummary READONLY,
-                  filledByNote READONLY SHOWIF filledByNote(e) BACKGROUND rgb(TaskColor.warningSubtle)
+                  executedByNote READONLY SHOWIF executedByNote(e) BACKGROUND rgb(TaskColor.warningSubtle)
     PROPERTIES(e) finish SHOWIF NOT viewOnly(e)
-    PROPERTIES(e) transferFilling SHOWIF NOT finished(e) AND canAssign()
+    PROPERTIES(e) 'Передать заполнение' = transferExecution SHOWIF NOT finished(e) AND canAssign()
 
     TREE check sec = Section, fld = Field
     PROPERTIES(sec) READONLY index, name
@@ -230,7 +158,7 @@ DESIGN filling {
                     MOVE PROPERTY(dateTime(e));
                     MOVE PROPERTY(nameState(e));
                 }
-                MOVE PROPERTY(filledByNote(e));
+                MOVE PROPERTY(executedByNote(e));
             }
             NEW score {
                 MOVE PROPERTY(percent(e)) { fontSize = 22; }
@@ -238,7 +166,7 @@ DESIGN filling {
                 MOVE PROPERTY(nameVerdict(e));
                 MOVE PROPERTY(nameResolution(e));
                 MOVE PROPERTY(finish(e));
-                MOVE PROPERTY(transferFilling(e));
+                MOVE PROPERTY(transferExecution(e));
             }
         }
         MOVE BOX(TREE check) {

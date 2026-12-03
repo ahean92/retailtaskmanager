@@ -6,7 +6,9 @@ MODULE SimpleExecution;
 // себя системным (иначе завершение гремит как «новый комментарий», #37125)
 // StoreTaskStatus — inProgressStatus при старте
 // SystemEvents — onStarted: разовый перевод копий снимков в ссылки
-REQUIRE Execution, StoreTaskCore, StoreTaskForms, StoreTaskAccess, TaskComment, StoreTaskStatus, SystemEvents;
+// StoreTaskRights — canAssign у «Передать отчёт»; StoreTaskColor — цвет подписи «Только просмотр»
+REQUIRE Execution, StoreTaskCore, StoreTaskForms, StoreTaskAccess, TaskComment, StoreTaskStatus, SystemEvents,
+        StoreTaskRights, StoreTaskColor;
 
 NAMESPACE StoreTask;
 
@@ -138,6 +140,7 @@ addPhoto 'Добавить фото' (SimpleExecution e) {
         photo(e, (OVERRIDE lastPhotoIndex(e), 0) + 1) <- img;
 }
 
+// Завершённый и чужой отчёт — только просмотр (Execution.viewOnly), как у бланка
 FORM simpleExecution 'Выполнение'
     OBJECTS e = SimpleExecution PANEL
     PROPERTIES(e) nameObject READONLY, nameType READONLY,
@@ -145,8 +148,10 @@ FORM simpleExecution 'Выполнение'
         nameState READONLY,
         // READONLY: показ «первого из N», а правка идёт через addPhoto — ячейка писала бы
         // в photo(e, firstPhotoIndex(e)) и у пустого выполнения теряла бы снимок
-        firstPhoto READONLY, countPhoto READONLY, comment
-    PROPERTIES(e) addPhoto SHOWIF NOT finished(e), finish
+        firstPhoto READONLY, countPhoto READONLY, comment READONLYIF viewOnly(e),
+        executedByNote READONLY SHOWIF executedByNote(e) BACKGROUND rgb(TaskColor.warningSubtle)
+    PROPERTIES(e) addPhoto SHOWIF NOT viewOnly(e), finish SHOWIF NOT viewOnly(e)
+    PROPERTIES(e) 'Передать отчёт' = transferExecution SHOWIF NOT finished(e) AND canAssign()
 
     EDIT SimpleExecution OBJECT e
 ;
@@ -166,9 +171,11 @@ DESIGN simpleExecution {
                     MOVE PROPERTY(dateTime(e));
                     MOVE PROPERTY(nameState(e));
                 }
+                MOVE PROPERTY(executedByNote(e));
             }
             NEW actions {
                 MOVE PROPERTY(finish(e)) { fontSize = 16; }
+                MOVE PROPERTY(transferExecution(e));
             }
         }
         NEW body {

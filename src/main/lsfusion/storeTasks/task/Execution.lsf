@@ -9,9 +9,11 @@ MODULE Execution;
 // возврата returned/returnedAt (перевыполнение) и журнал шагов AcceptanceStep, которому
 // здесь дописывается выполнение (#37157); GeoPolicy — geoRequired по исполнителю, допуск
 // «на объекте», текст расстояния и запрет старта вне объекта (#37342); StoreTaskKanban — доска tk
-// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
+// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500; StoreTaskRights — canAssign:
+// кто передаёт выполнение; Authentication — currentUser/currentComputer строки истории там же
 REQUIRE StoreTaskCore, StoreTaskForms, StoreTaskType, TaskPerformer, Time, Utils, CheckObject,
-        StoreTaskStatus, StoreTaskTakeover, StoreTaskAcceptance, GeoPolicy, StoreTaskKanban, StoreTaskRefusal;
+        StoreTaskStatus, StoreTaskTakeover, StoreTaskAcceptance, GeoPolicy, StoreTaskKanban, StoreTaskRefusal,
+        StoreTaskRights, Authentication;
 
 NAMESPACE StoreTask;
 
@@ -47,6 +49,17 @@ state = DATA ExecutionState (Execution);
 nameState 'Статус' (Execution e) = name(state(e)) IN id;
 WHEN LOCAL SET(Execution e IS Execution) AND NOT CHANGED(state(e)) DO state(e) <- ExecutionState.active;
 finished 'Завершено' (Execution e) = state(e) = ExecutionState.finished;
+
+// Форма выполнения в бэк-офисе — только просмотр. Завершённое — документ, а незавершённое пишет
+// его исполнитель: то же правило, что у ручек телефона (executedByOther). Открытая форма и
+// телефон не видят записей друг друга, и правка одного поля с двух сторон молча теряла бы ответ
+// того, кто записал раньше. Поправить чужое можно, забрав его, — transferExecution ниже.
+viewOnly (Execution e) = finished(e) OR executedByOther(e);
+
+// Кто держит выполнение — словами: без подписи исчезнувшие поля ввода и «Завершить» выглядят
+// поломкой. У учётки без ФИО имени нет — тогда логин.
+executedByNote 'Только просмотр' (Execution e) = ISTRING[250](CONCAT ' ', 'Выполняет',
+    (OVERRIDE nameExecutor(e), id(executor(e)))) IF executedByOther(e) AND NOT finished(e);
 
 // short per-type result summary, shown in the executions list (e.g. "84% — passed")
 resultSummary = ABSTRACT ISTRING[100] (Execution);
@@ -403,6 +416,64 @@ returnToNew 'Вернуть в новые' (Task t) {
         takenAt(t) <- NULL;
         status(t) <- newStatus();
         APPLY;
+    }
+}
+
+// ===== передача выполнения (#37349) =====
+// Санкционированная смена исполнителя. Выполнение держит один человек (executedByOther), и если
+// он ушёл со смены, не закрыв работу, — супервайзер передаёт её коллеге, и тот продолжает с
+// места остановки. Меняется executor выполнения — ровно то свойство, на которое смотрят гварды
+// ручек и формы бланка и фотоотчёта (viewOnly): писать может новый исполнитель, прежний получает
+// 409, и его офлайн-ответы остаются в «Не отправлено» с причиной, а не затирают чужие.
+// Право — «Назначать исполнителя»: передача — то же назначение, только внутри задачи. Не молча:
+// смена пишется в историю задачи («кто → кому»).
+//
+// Выбор исполнителя — DIALOG формы taskPerformers, а не INPUT класса: INPUT
+// кастомного класса в веб-клиенте отрисовался пустой строкой ввода вместо окна
+// (поймано на стенде), DIALOG-форма — проектный образец выбора из справочника
+// (шаблон в FormTask, фильтры в ScorecardReport). Стартовое значение — текущий
+// исполнитель: диалог открывается с ним выделенным.
+transferExecution 'Передать выполнение' (Execution e) {
+    IF NOT canAssign() THEN {
+        MESSAGE 'Передавать выполнение может роль с правом «Назначать исполнителя»';
+        RETURN;
+    }
+    IF finished(e) THEN {
+        MESSAGE 'Выполнение завершено — передавать нечего';
+        RETURN;
+    }
+    DIALOG taskPerformers OBJECTS p = executor(e) INPUT NULL DO {
+        IF NOT p THEN RETURN;
+        IF NOT active(p) THEN {
+            MESSAGE 'Архивного исполнителя назначить нельзя';
+            RETURN;
+        }
+        // кандидат — тот, кто может работать по задаче: его учётка назначена на неё
+        // (транзитивно по подразделениям). Передача постороннему бессмысленна: ручки
+        // телефона отказали бы ему ещё в requireTouch.
+        IF NOT (GROUP SUM 1 IF assignedTo(task(e), User u) AND performer(u) = p) THEN {
+            MESSAGE 'Этот исполнитель не назначен на задачу — продолжить выполнение он не сможет';
+            RETURN;
+        }
+        IF executor(e) = p THEN {
+            MESSAGE 'Выполнение уже у этого исполнителя';
+            RETURN;
+        }
+        APPLY;
+        IF canceled() THEN RETURN;
+        NEWSESSION {
+            // история — до смены executor: её описание «кто → кому» читает ещё прежнего
+            NEW l = TaskHistory {
+                task(l) <- task(e);
+                dateTime(l) <- currentDateTime();
+                user(l) <- currentUser();
+                computer(l) <- currentComputer();
+                type(l) <- 'Передал выполнение';
+                description(l) <- (OVERRIDE name(executor(e)), '—') + ' → ' + name(p);
+            }
+            executor(e) <- p;
+            APPLY;
+        }
     }
 }
 
