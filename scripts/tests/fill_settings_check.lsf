@@ -23,7 +23,9 @@
 //      неподдержанного типа — отказ APPLY;
 //   S10 тип с бланком — шов: form, checklist, recount, pricing — да, поручение — нет;
 //   S11 «Фото/Коммент. при несоотв.» и «Критичное» карточка поля предлагает только типам, у
-//      которых несоответствие бывает (hasNonconformity): шкала, выбор, число.
+//      которых несоответствие бывает (hasNonconformity): шкала, выбор, число;
+//   S12 форма бланка в бэк-офисе (viewOnly): чужой незавершённый — только просмотр с именем
+//      заполняющего, свой и без исполнителя — правится, завершённый — просмотр без подписи.
 // Ответ — ok / checks / failures. Синтетика ZZZ29 удаляется.
 
 LOCAL NESTED fails = STRING ();
@@ -298,6 +300,29 @@ CANCEL NESTED LOCAL;
 n() <- n() + 1;
 IF NOT out() = 'choice,number,scale' THEN
     fails() <- CONCAT '\n', fails(), 'S11.несоответствие бывает у типов: ' + (OVERRIDE out(), 'ни у каких') + ', ожидались choice,number,scale';
+
+// ---------- S12. чужой бланк в бэк-офисе (в сессии) ----------
+n() <- n() + 1;
+IF StoreTask.viewOnly(e()) OR StoreTask.filledByNote(e()) THEN
+    fails() <- CONCAT '\n', fails(), 'S12.свой незавершённый бланк открыт только на просмотр';
+NEW u = CustomUser {
+    login(u) <- 'zzz29.other'; firstName(u) <- 'Иван'; lastName(u) <- 'ZZZ29';
+    StoreTask.executor(e()) <- StoreTask.performer(u);
+}
+n() <- n() + 1;
+IF NOT (StoreTask.viewOnly(e()) AND StoreTask.filledByNote(e()) LIKE '%ZZZ29%') THEN
+    fails() <- CONCAT '\n', fails(), 'S12.чужой бланк: ' + (IF StoreTask.viewOnly(e()) THEN 'просмотр' ELSE 'правится')
+        + ', подпись: ' + (OVERRIDE StoreTask.filledByNote(e()), 'нет');
+StoreTask.executor(e()) <- NULL;
+n() <- n() + 1;
+IF StoreTask.viewOnly(e()) THEN
+    fails() <- CONCAT '\n', fails(), 'S12.бланк без исполнителя открыт только на просмотр — заполнять его стало некому';
+CANCEL NESTED LOCAL;
+StoreTask.state(e()) <- StoreTask.ExecutionState.finished;
+n() <- n() + 1;
+IF NOT StoreTask.viewOnly(e()) OR StoreTask.filledByNote(e()) THEN
+    fails() <- CONCAT '\n', fails(), 'S12.свой завершённый бланк правится или подписан «заполняет»';
+CANCEL NESTED LOCAL;
 
 // ---------- уборка ----------
 FOR StoreTask.template(StoreTask.Task k) = tpl() DO {

@@ -17,6 +17,18 @@ backgroundNonconformity (Filling e, Field f) = rgb(TaskColor.dangerSubtle) IF no
 backgroundEvidence (Filling e, Field f) = rgb(TaskColor.warningSubtle) IF needsEvidence(e, f);
 backgroundPrevNonconformity (Filling e, Field f) = rgb(TaskColor.dangerSubtle) IF prevNonconformity(e, f);
 
+// --- только просмотр ---
+// Завершённый бланк — документ, а незавершённый пишет его исполнитель: то же правило, что
+// у ручек телефона (FillApiCommon.requireFillWrite). Открытая форма и телефон не видят
+// записей друг друга, и правка одного поля с двух сторон молча теряла бы ответ того, кто
+// записал раньше. Поправить чужой бланк можно, забрав его, — «Передать заполнение».
+viewOnly (Filling e) = finished(e) OR executedByOther(e);
+
+// Кто держит бланк — словами: без подписи исчезнувшие колонки ввода выглядят поломкой.
+// У учётки без ФИО имени нет — тогда логин
+filledByNote 'Только просмотр' (Filling e) = ISTRING[250](CONCAT ' ', 'Бланк заполняет',
+    (OVERRIDE nameExecutor(e), id(executor(e)))) IF executedByOther(e) AND NOT finished(e);
+
 // --- фото пункта: просмотр И приложение с десктопа ---
 // Приложить снимок из АРМ, а не только с телефона: обязательное фото-поле и «фото при
 // несоответствии» (needsPhoto) иначе не закрыть — «Завершить» отказывает верно, а снять
@@ -44,14 +56,14 @@ deletePhoto 'Удалить' (Filling e, Field f, INTEGER i) {
 
 // Строки диалога — фактические индексы снимков: после удаления по индексу (#36946)
 // индексы НЕ уплотняются, поэтому «от 1 до countPhoto» потерял бы снимки за дырой.
-// Правка — только у незавершённого заполнения: завершённая проверка это документ.
+// Правка — там же, где у самого бланка (viewOnly).
 FORM fillingPhotos 'Фото'
     OBJECTS e = Filling PANEL, f = Field PANEL
     PROPERTIES READONLY name(f), comment(e, f)
-    PROPERTIES addPhoto(e, f) SHOWIF NOT finished(e)
+    PROPERTIES addPhoto(e, f) SHOWIF NOT viewOnly(e)
     OBJECTS i = INTEGER
     PROPERTIES READONLY photo(e, f, i)
-    PROPERTIES deletePhoto(e, f, i) SHOWIF NOT finished(e) TOOLBAR
+    PROPERTIES deletePhoto(e, f, i) SHOWIF NOT viewOnly(e) TOOLBAR
     FILTERS photo(e, f, i)
 ;
 
@@ -72,11 +84,11 @@ DESIGN fillingPhotos {
     }
 }
 
-// Открывается и при нуле снимков, пока бланк не завершён: «Добавить» живёт внутри этого
+// Открывается и при нуле снимков, пока бланк можно править: «Добавить» живёт внутри этого
 // диалога, и прежнее условие countPhoto делало первый снимок недостижимым с десктопа.
-// У завершённой проверки пустой диалог по-прежнему не открывается — показывать нечего.
+// В просмотре пустой диалог не открывается — показывать нечего.
 showPhotos 'Фото' (Filling e, Field f) {
-    IF countPhoto(e, f) OR NOT finished(e) THEN
+    IF countPhoto(e, f) OR NOT viewOnly(e) THEN
         SHOW fillingPhotos OBJECTS e = e, f = f;
 }
 
@@ -84,9 +96,9 @@ showPhotos 'Фото' (Filling e, Field f) {
 // Санкционированная смена заполняющего. Бланк задачи на подразделение держит один
 // человек (FillApiCommon.requireOwnFilling), и если он ушёл со смены, не закрыв
 // проверку, — супервайзер передаёт бланк коллеге, и тот продолжает с места остановки.
-// Меняется executor выполнения — ровно то свойство, на которое смотрят гварды ручек:
-// писать может новый исполнитель, прежний получает 409 «Бланк заполняет …», и его
-// офлайн-ответы остаются в «Не отправлено» с причиной, а не затирают чужие.
+// Меняется executor выполнения — ровно то свойство, на которое смотрят гварды ручек и
+// эта форма (viewOnly): писать может новый исполнитель, прежний получает 409 «Бланк
+// заполняет …», и его офлайн-ответы остаются в «Не отправлено» с причиной, а не затирают чужие.
 // Право — «Назначать исполнителя»: передача заполнения — то же назначение, только
 // внутри задачи. Не молча: смена пишется в историю задачи («кто → кому»).
 //
@@ -145,8 +157,8 @@ transferFilling 'Передать заполнение' (Filling e) {
 // первые колонки пунктов (№ / Пункт / Норма) — эти три колонки видимы в обоих
 // режимах, поэтому выравнивание строк разделов от режима не зависит.
 //
-// Два явных режима по SHOWIF finished(e): завершённое заполнение читается одной
-// колонкой «Ответ» (READONLY), активное правится типовыми DATA-колонками. Ввод
+// Два явных режима по viewOnly(e): в просмотре — завершённое или чужое заполнение —
+// ответ читается одной колонкой (READONLY), своё правится типовыми DATA-колонками. Ввод
 // СОЗНАТЕЛЬНО не свёрнут в одну колонку с ON CHANGE-диспетчером по типу: у такого
 // диспетчера клиент не знает редактор до похода на сервер — каждый клик получает
 // секундную «загрузку» (а штатный обход OPTIMISTICASYNC работает только через
@@ -158,9 +170,10 @@ FORM filling 'Заполнение'
     PROPERTIES(e) nameObject READONLY, nameTemplate READONLY,
                   dateTime READONLY, nameExecutor READONLY,
                   percent READONLY, nameVerdict READONLY BACKGROUND rgbColorVerdict(e),
-                  nameResolution READONLYIF finished(e),
-                  nameState READONLY, answeredSummary READONLY
-    PROPERTIES(e) finish SHOWIF NOT finished(e)
+                  nameResolution READONLYIF viewOnly(e),
+                  nameState READONLY, answeredSummary READONLY,
+                  filledByNote READONLY SHOWIF filledByNote(e) BACKGROUND rgb(TaskColor.warningSubtle)
+    PROPERTIES(e) finish SHOWIF NOT viewOnly(e)
     PROPERTIES(e) transferFilling SHOWIF NOT finished(e) AND canAssign()
 
     TREE check sec = Section, fld = Field
@@ -172,19 +185,19 @@ FORM filling 'Заполнение'
     ORDERS index(sec)
 
     PROPERTIES(fld) READONLY index, name BACKGROUND backgroundNonconformity(e, fld), norm
-    PROPERTIES answer(e, fld) READONLY SHOWIF finished(e) BACKGROUND backgroundNonconformity(e, fld),
-               nameOptionValue(e, fld) SHOWIF NOT finished(e),
-               numberValue(e, fld) SHOWIF NOT finished(e),
-               textValue(e, fld) SHOWIF NOT finished(e),
-               boolValue(e, fld) SHOWIF NOT finished(e),
-               dateValue(e, fld) SHOWIF NOT finished(e),
+    PROPERTIES answer(e, fld) READONLY SHOWIF viewOnly(e) BACKGROUND backgroundNonconformity(e, fld),
+               nameOptionValue(e, fld) SHOWIF NOT viewOnly(e),
+               numberValue(e, fld) SHOWIF NOT viewOnly(e),
+               textValue(e, fld) SHOWIF NOT viewOnly(e),
+               boolValue(e, fld) SHOWIF NOT viewOnly(e),
+               dateValue(e, fld) SHOWIF NOT viewOnly(e),
                // предмет поля-ссылки (#36841): снимок-первым, поэтому READONLY — правится
                // выбором на телефоне, а не текстом в гриде поверх снимка. В просмотре его
                // показывает колонка «Ответ», так что здесь — только режим правки
-               nameRefValue(e, fld) READONLY SHOWIF NOT finished(e),
+               nameRefValue(e, fld) READONLY SHOWIF NOT viewOnly(e),
                prevAnswer(e, fld) READONLY SHOWIF prevFilling(e) BACKGROUND backgroundPrevNonconformity(e, fld),
                prevNonconformity(e, fld) READONLY SHOWIF prevFilling(e),
-               comment(e, fld) READONLYIF finished(e),
+               comment(e, fld) READONLYIF viewOnly(e),
                countPhoto(e, fld) ON CHANGE showPhotos(e, fld),
                needsEvidence(e, fld) READONLY BACKGROUND backgroundEvidence(e, fld),
                itemScore(e, fld) READONLY, maxPoints(e, fld) READONLY
@@ -217,6 +230,7 @@ DESIGN filling {
                     MOVE PROPERTY(dateTime(e));
                     MOVE PROPERTY(nameState(e));
                 }
+                MOVE PROPERTY(filledByNote(e));
             }
             NEW score {
                 MOVE PROPERTY(percent(e)) { fontSize = 22; }
