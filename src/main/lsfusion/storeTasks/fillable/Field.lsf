@@ -121,6 +121,11 @@ requireComment 'Коммент. при несоотв.' = DATA BOOLEAN (Field);
 requirePhotoAlways 'Фото обязательно' = DATA BOOLEAN (Field);
 requireCommentAlways 'Коммент. обязательно' = DATA BOOLEAN (Field);
 critical 'Критичное' = DATA BOOLEAN (Field);
+// Несоответствие бывает только у варианта с отметкой и у числа вне нормы
+// (FillingValue.liveNonconformity); у остальных типов, включая «да/нет», «Фото при несоотв.»,
+// «Коммент. при несоотв.» и «Критичное» не сработали бы никогда — карточка поля их не
+// предлагает. Вопрос, где «Нет» — несоответствие, собирается набором вариантов.
+hasNonconformity (Field f) = hasOptions(f) OR type(f) = FieldType.number;
 weight 'Вес' = DATA NUMERIC[8,2] (Field);
 WHEN LOCAL SET(Field f IS Field) AND NOT CHANGED(weight(f)) DO weight(f) <- 1;
 
@@ -199,7 +204,11 @@ FORM field 'Поле'
                   allowFreeSubject SHOWIF (type(f) = FieldType.table OR type(f) = FieldType.objectref),
                   notifySubject SHOWIF type(f) = FieldType.objectref,
                   uniqueSubject SHOWIF type(f) = FieldType.table
-    PROPERTIES(f) required, requirePhoto, requirePhotoAlways, requireComment, requireCommentAlways, critical, scoreable, weight
+    // уже включённый флажок виден у любого типа: спрятанный нечем было бы снять, а телефон его показывает
+    PROPERTIES(f) required,
+                  requirePhoto SHOWIF (hasNonconformity(f) OR requirePhoto(f)), requirePhotoAlways,
+                  requireComment SHOWIF (hasNonconformity(f) OR requireComment(f)), requireCommentAlways,
+                  critical SHOWIF (hasNonconformity(f) OR critical(f)), scoreable, weight
 
     EDIT Field OBJECT f
 ;

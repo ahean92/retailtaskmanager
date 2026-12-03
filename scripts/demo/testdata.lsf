@@ -97,7 +97,7 @@ IF NOT templateByName('Приёмка товара') THEN
                 required(f) <- TRUE; requirePhoto(f) <- TRUE;
                 hint(f) <- 'Замер термощупом в трёх точках, записать худшее значение'; }
             NEW f = Field { section(f) <- sec; code(f) <- 'clean'; name(f) <- 'Кузов чистый, без посторонних запахов';
-                type(f) <- FieldType.boolean; requireComment(f) <- TRUE; }
+                type(f) <- FieldType.boolean; }
             NEW f = Field { section(f) <- sec; code(f) <- 'photoTruck'; name(f) <- 'Фото машины с номером';
                 type(f) <- FieldType.photo; required(f) <- TRUE; }
         }
@@ -120,7 +120,7 @@ IF NOT templateByName('Приёмка товара') THEN
                 type(f) <- FieldType.scale; optionSet(f) <- optionSetByName('Соответствие');
                 scoreable(f) <- TRUE; weight(f) <- 2; critical(f) <- TRUE; }
             NEW f = Field { section(f) <- sec; code(f) <- 'label'; name(f) <- 'Маркировка соответствует накладной';
-                type(f) <- FieldType.choice; optionSet(f) <- optionSetByName('Да/Нет'); }
+                type(f) <- FieldType.choice; optionSet(f) <- optionSetByName('Да/Нет'); requireComment(f) <- TRUE; }
             NEW f = Field { section(f) <- sec; code(f) <- 'grade'; name(f) <- 'Оценка поставщика';
                 type(f) <- FieldType.score; weight(f) <- 5; step(f) <- 0.5; scoreable(f) <- TRUE; }
             NEW f = Field { section(f) <- sec; code(f) <- 'positions'; name(f) <- 'Позиции накладной';

@@ -21,7 +21,9 @@
 //      (live*) — нет;
 //   S9 значения настроек: опечатка в «Источнике строк» и в «Канале справочника», колонка
 //      неподдержанного типа — отказ APPLY;
-//   S10 тип с бланком — шов: form, checklist, recount, pricing — да, поручение — нет.
+//   S10 тип с бланком — шов: form, checklist, recount, pricing — да, поручение — нет;
+//   S11 «Фото/Коммент. при несоотв.» и «Критичное» карточка поля предлагает только типам, у
+//      которых несоответствие бывает (hasNonconformity): шкала, выбор, число.
 // Ответ — ok / checks / failures. Синтетика ZZZ29 удаляется.
 
 LOCAL NESTED fails = STRING ();
@@ -287,6 +289,15 @@ IF NOT (StoreTask.usesTemplate(StoreTask.taskType('form')) AND StoreTask.usesTem
         AND StoreTask.usesTemplate(StoreTask.taskType('recount')) AND StoreTask.usesTemplate(StoreTask.taskType('pricing'))
         AND NOT StoreTask.usesTemplate(StoreTask.issueTaskType())) THEN
     fails() <- CONCAT '\n', fails(), 'S10.шов usesTemplate: не все бланочные типы объявлены или поручение считается бланочным';
+
+// ---------- S11. у каких типов бывает несоответствие (в сессии) ----------
+FOR StoreTask.FieldType ft IS StoreTask.FieldType DO
+    NEW f = StoreTask.Field { StoreTask.code(f) <- 'ZZZ29nc'; StoreTask.type(f) <- ft; }
+out() <- GROUP CONCAT StoreTask.typeCode(StoreTask.Field f) IF StoreTask.code(f) = 'ZZZ29nc' AND StoreTask.hasNonconformity(f), ',' ORDER StoreTask.typeCode(f);
+CANCEL NESTED LOCAL;
+n() <- n() + 1;
+IF NOT out() = 'choice,number,scale' THEN
+    fails() <- CONCAT '\n', fails(), 'S11.несоответствие бывает у типов: ' + (OVERRIDE out(), 'ни у каких') + ', ожидались choice,number,scale';
 
 // ---------- уборка ----------
 FOR StoreTask.template(StoreTask.Task k) = tpl() DO {
