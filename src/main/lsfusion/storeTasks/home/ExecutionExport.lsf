@@ -25,7 +25,7 @@ MODULE ExecutionExport;
 // readResource/resource, escapeXMLValue. Перечислено явно, транзитивному REQUIRE
 // не доверять.
 REQUIRE ExecutionView, Execution, SimpleExecution, Filling, Field, Template, StoreTaskCore,
-        StoreTaskAccess, StoreTaskForms, ApiCommon, Utils;
+        StoreTaskAccess, StoreTaskForms, ApiCommon, Utils, StoreTaskNumberUtils;
 
 NAMESPACE StoreTask;
 
@@ -48,13 +48,17 @@ FORM printFilling 'Выполнение'
 
     OBJECTS s = Section
     PROPERTIES(s) READONLY index, name
-    PROPERTIES(fl, s) READONLY sectionScoreShown, sectionMaxShown, sectionPercent, sectionVerdict
+    PROPERTIES READONLY sectionScoreText 'Балл раздела' = numericString(sectionScoreShown(fl, s)),
+                        sectionMaxText 'Максимум раздела' = numericString(sectionMaxShown(fl, s))
+    PROPERTIES(fl, s) READONLY sectionPercent, sectionVerdict
     FILTERS inFilling(fl, s)
 
     OBJECTS f = Field
     PROPERTIES(f) READONLY index, name, hint, norm
     // балл и максимум пункта — как в акте задачи: «Факт» и «Норма» оценочного чек-листа
-    PROPERTIES READONLY answer(fl, f), itemScore(fl, f), maxPoints(fl, f),
+    PROPERTIES READONLY answer(fl, f),
+                        itemScoreText 'Балл' = numericString(itemScore(fl, f)),
+                        maxPointsText 'Макс. балл' = numericString(maxPoints(fl, f)),
                         comment(fl, f), countPhoto(fl, f), firstPhoto(fl, f)
     FILTERS section(f) = s AND inFilling(fl, f)
 
