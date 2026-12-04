@@ -484,6 +484,10 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
       }
       return;
     }
+    // взятия — раньше выполнений: завершение закрывает задачу, а на закрытой сервер
+    // взятие не пишет и отвечает 200 — «взял и выполнил без сети» осталось бы без
+    // «Взял на себя». Создания они не ждут: взять можно только задачу из выдачи сервера
+    if (ids.isNotEmpty || simple.isNotEmpty) await repo.syncTakes();
     String? firstError;
     for (final id in ids) {
       final c = FillController(db: db, api: api, taskId: id);

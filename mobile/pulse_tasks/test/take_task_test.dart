@@ -9,6 +9,7 @@ import 'package:pulse_tasks/app_controllers.dart';
 import 'package:pulse_tasks/data/api_client.dart';
 import 'package:pulse_tasks/data/session.dart';
 import 'package:pulse_tasks/data/settings.dart';
+import 'package:pulse_tasks/data/simple_controller.dart';
 import 'package:pulse_tasks/models/task_view.dart';
 import 'package:pulse_tasks/models/task.dart';
 import 'support/test_env.dart';
@@ -385,4 +386,42 @@ void main() {
     expect(_view(app, 'ST6').takenById, 'p1');
     app.dispose();
   });
+
+  // Завершение закрывает задачу, а на закрытой сервер взятие не пишет и отвечает 200:
+  // взятие, приехавшее вторым, пропадает молча. Отправляют двое — общий проход
+  // (возврат связи, «Отправить сейчас») и дренаж после создания задачи или снимка.
+  for (final (name, push) in <(String, Future<void> Function(AppControllers))>[
+    ('общий проход', (app) => app.sync.pushPending()),
+    ('дренаж задач', (app) => app.repo.pushLocalTasks!()),
+  ]) {
+    test('взял и выполнил без сети: взятие уезжает раньше завершения — $name',
+        () async {
+      final app = await _repo(settings, server, [
+        {'id': 'ST2', 'name': 'Поручение', 'canTake': true, 'executionKind': 'simple'},
+        {'id': 'ST6', 'name': 'Бланк', 'canTake': true, 'executionKind': 'fill'},
+      ]);
+      server.down = true;
+
+      await app.repo.takeTask('ST2');
+      await app.repo.takeTask('ST6');
+      final simple = SimpleExecutionController(
+          db: app.repo.db, api: server.api, taskId: 'ST2');
+      await simple.load();
+      expect(await simple.finish(), isTrue, reason: 'закрыто на телефоне');
+      simple.dispose();
+      await app.repo.db.queues
+          .enqueueFinish('ST6', DateTime.now().toIso8601String());
+      await app.repo.syncTakes(); // дождаться дренажа, упёршегося в «нет сети»
+
+      server.down = false;
+      server.calls.clear();
+      await push(app);
+
+      expect(server.calls.take(2), ['apiTakeTask', 'apiTakeTask']);
+      expect(server.calls.skip(2),
+          containsAll(['apiFinishSimple', 'apiFinishExecution']));
+      expect(await app.repo.db.queues.pendingChanges(), 0);
+      app.dispose();
+    });
+  }
 }
