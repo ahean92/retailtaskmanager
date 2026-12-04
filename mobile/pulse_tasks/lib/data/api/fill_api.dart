@@ -11,15 +11,18 @@ extension FillApi on ApiClient {
   /// Сняты в момент действия, а не отправки: вызов из очереди несёт значения,
   /// записанные при постановке, — офлайн-дожим не подменяет место работы местом
   /// появления сети. Отсутствующие координаты не отправляются вовсе — пусто на
-  /// сервере честнее нуля.
+  /// сервере честнее нуля. [madeAt] — у вызова из очереди (см. [ApiClient.postJson]).
   Future<void> startExecution(String taskId,
-          {double? lat, double? lon, String? at}) =>
-      postJson('apiStartExecution', {
-        'id': taskId,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
-        if (at != null) 'at': at,
-      });
+          {double? lat, double? lon, String? at, String? madeAt}) =>
+      postJson(
+          'apiStartExecution',
+          {
+            'id': taskId,
+            if (lat != null) 'lat': lat,
+            if (lon != null) 'lon': lon,
+            if (at != null) 'at': at,
+          },
+          madeAt: madeAt);
 
   /// Одна тройка адресации у всех читающих ручек бланка (#36778): по задаче — её
   /// текущее заполнение; с prev — прошлая проверка того же объекта и шаблона; с
@@ -216,11 +219,11 @@ extension FillApi on ApiClient {
   /// 15–20 секунд — вплотную к общему пределу, и обрыв по нему выглядел бы как
   /// отсутствие связи.
   Future<void> finishExecution(String taskId,
-          {double? lat, double? lon, String? at}) =>
+          {double? lat, double? lon, String? at, String? madeAt}) =>
       postJson('apiFinishExecution', {
         'id': taskId,
         if (lat != null) 'lat': lat,
         if (lon != null) 'lon': lon,
         if (at != null) 'at': at,
-      }, timeout: ApiTimeouts.slow);
+      }, timeout: ApiTimeouts.slow, madeAt: madeAt);
 }

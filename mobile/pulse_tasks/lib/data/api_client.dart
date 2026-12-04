@@ -286,16 +286,29 @@ class ApiClient {
   /// IMPORT JSON leaves the corresponding local NULL. Numbers are sent natively
   /// (not stringified) so INTEGER/NUMERIC parameters bind correctly. Пачка однотипных
   /// записей (журнал ошибок) уходит массивом — потому [body] не обязательно объект.
+  ///
+  /// [madeAt] — когда человек сделал действие: createdAt строки очереди. Сделанное без
+  /// сети уходит, когда она появится, и серверу едет давность — `delay`, секунды от
+  /// действия до отправки. Не само время: в разности сокращаются и сдвинутые часы
+  /// телефона, и его часовой пояс.
   Future<http.Response> postJson(String action, Object body,
       {Duration timeout = ApiTimeouts.normal,
-      Set<int> accept = const {}}) async {
+      Set<int> accept = const {},
+      String? madeAt}) async {
     final uri = exec(action);
     return _send(
         (h) => _http
             .post(
               uri,
               headers: {...h, 'Content-Type': 'application/json'},
-              body: jsonEncode(body),
+              body: jsonEncode(madeAt == null
+                  ? body
+                  : {
+                      ...body as Map<String, dynamic>,
+                      'delay': DateTime.now()
+                          .difference(DateTime.parse(madeAt))
+                          .inSeconds,
+                    }),
             )
             .timeout(timeout),
         accept: accept);

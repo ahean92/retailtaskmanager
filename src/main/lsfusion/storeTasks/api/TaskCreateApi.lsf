@@ -8,10 +8,10 @@ MODULE TaskCreateApi;
 // FormTask, Template — шаблон и редакция по коду (#37174); CheckObject — объект по коду;
 // TaskPerformer — исполнитель по коду, currentPerformer, archived; StoreTaskRights —
 // canAssign; StoreTaskAcceptance — политика приёмки по коду (#37157); StoreTaskRefusal —
-// refuse: отказ по существу кодом 422 вместо 500.
+// refuse: отказ по существу кодом 422 вместо 500; ActionTime — actionDelay: давность действия.
 // Перечислено явно, транзитивному REQUIRE не доверять.
 REQUIRE ApiCommon, StoreTaskCreate, StoreTaskCore, StoreTaskType, StoreTaskPriority, FormTask, Template,
-        CheckObject, TaskPerformer, StoreTaskRights, StoreTaskAcceptance, StoreTaskRefusal;
+        CheckObject, TaskPerformer, StoreTaskRights, StoreTaskAcceptance, StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -108,7 +108,7 @@ apiCreateTask (FILE body) {
         aAssigneeId = assigneeId, aCreated = created, aDeadline = deadline,
         aPriorityId = priorityId, aDescription = description,
         aRequirePhoto = requirePhoto, aAcceptance = acceptance,
-        aQuickAction = quickActionCode, aAssignByRule = assignByRule;
+        aQuickAction = quickActionCode, aAssignByRule = assignByRule, actionDelay = delay;
 
     IF NOT currentPerformer() THEN { denyNotPerformer(); RETURN; }
     IF NOT aClientId() THEN

@@ -513,7 +513,8 @@ class SimpleExecutionController extends ChangeNotifier
         await api.startSimple(taskId,
             lat: (startEntry['lat'] as num?)?.toDouble(),
             lon: (startEntry['lon'] as num?)?.toDouble(),
-            at: wireAt(startEntry['createdAt'] as String));
+            at: wireAt(startEntry['createdAt'] as String),
+            madeAt: startEntry['createdAt'] as String);
         await db.simple.dequeueSimpleStart(taskId);
       });
       if (started != SendOutcome.sent) return;
@@ -590,7 +591,8 @@ class SimpleExecutionController extends ChangeNotifier
         await api.finishSimple(taskId,
             lat: (finishEntry['lat'] as num?)?.toDouble(),
             lon: (finishEntry['lon'] as num?)?.toDouble(),
-            at: wireAt(finishEntry['createdAt'] as String));
+            at: wireAt(finishEntry['createdAt'] as String),
+            madeAt: finishEntry['createdAt'] as String);
         await db.simple.dequeueSimpleFinish(taskId);
         finished = true;
       });

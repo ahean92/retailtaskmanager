@@ -102,6 +102,12 @@
     flex: 1 1 auto;
 }
 
+.cmt-done {
+    font-size: 11.5px;
+    color: #94a0b0;
+    margin-bottom: 4px;
+}
+
 .cmt-actions {
     display: flex;
     gap: 3px;

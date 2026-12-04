@@ -4,10 +4,11 @@ MODULE TaskTakeApi;
 // ApiCommon — конвенции ручек (denyNotPerformer); StoreTaskTakeover — doTake/doRelease,
 // takenBy/canRelease; StoreTaskCore — Task, taskByAnyId, opened, author, assignedTo;
 // StoreTaskAcceptance — onAcceptance; TaskPerformer — currentPerformer; Authentication —
-// currentUser; StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500.
+// currentUser; StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500; ActionTime —
+// actionDelay: давность действия.
 // Перечислено явно, транзитивному REQUIRE не доверять.
 REQUIRE ApiCommon, StoreTaskTakeover, StoreTaskCore, StoreTaskAcceptance, TaskPerformer, Authentication,
-        StoreTaskRefusal;
+        StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -35,7 +36,7 @@ NAMESPACE StoreTask;
 apiTakeTask (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL t = Task();
-    IMPORT JSON FROM body AS FILE TO() aId = id;
+    IMPORT JSON FROM body AS FILE TO() aId = id, actionDelay = delay;
 
     IF NOT aId() THEN
         refuse('id required');
@@ -80,7 +81,7 @@ apiTakeTask (FILE body) {
 apiReleaseTask (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL t = Task();
-    IMPORT JSON FROM body AS FILE TO() aId = id;
+    IMPORT JSON FROM body AS FILE TO() aId = id, actionDelay = delay;
 
     IF NOT aId() THEN
         refuse('id required');

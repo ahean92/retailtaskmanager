@@ -47,9 +47,10 @@ class TakeSync extends QueueSync {
       final local = db!;
       final id = entry['taskId'] as String;
       final action = entry['action'] as String;
+      final madeAt = entry['createdAt'] as String;
       final refusal = action == 'take'
-          ? await ctx.api.takeTask(id)
-          : await ctx.api.releaseTask(id);
+          ? await ctx.api.takeTask(id, madeAt: madeAt)
+          : await ctx.api.releaseTask(id, madeAt: madeAt);
       if (refusal == null) {
         // принято. Строка кэша приводится к подтверждённому состоянию до
         // dequeue — между ними её не успеет перезаписать параллельный fetch, и

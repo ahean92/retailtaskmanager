@@ -1,7 +1,8 @@
 MODULE StoreTaskCommentUtils;
 
-// Time, Utils — for the "5m ago" helpers below (транзитивному REQUIRE не доверять)
-REQUIRE SystemEvents, Authentication, Icon, Time, Utils;
+// Time, Utils — for the "5m ago" helpers below; ActionTime — doneOnPhone; StoreTaskTextUtils —
+// dateTimeText (транзитивному REQUIRE не доверять)
+REQUIRE SystemEvents, Authentication, Icon, Time, Utils, ActionTime, StoreTaskTextUtils;
 
 NAMESPACE StoreTask;
 
@@ -45,6 +46,10 @@ META defineTaskComments (obj, let, container)
     dateTime(###obj##Comment f) <- currentDateTime() WHEN SET(f IS ###obj##Comment);
 
     textTimeDuration (###obj##Comment c) = textTimeDuration(dateTime(c));
+
+    doneAt '{storeTask.doneOnPhone}' = DATA DATETIME (###obj##Comment);
+    doneAt(###obj##Comment f) <- doneOnPhone() WHEN SET(f IS ###obj##Comment);
+    doneNote (###obj##Comment c) = '{storeTask.doneOnPhone}: ' + dateTimeText(doneAt(c));
     
     user = DATA User (###obj##Comment);
     nameUser '{storeTask.user}' (###obj##Comment f) = name(user(f));
@@ -84,7 +89,7 @@ META defineTaskComments (obj, let, container)
     EXTEND FORM obj
         OBJECTS cmt = ###obj##Comment CUSTOM 'storeTaskComments'
         PROPERTIES id = VALUE(cmt)
-        PROPERTIES(cmt) nameUser, textTimeDuration, dateTime, text = html
+        PROPERTIES(cmt) nameUser, textTimeDuration, dateTime, doneNote, text = html
         // GRID: the actions are columns of the custom view, so taskComments.js runs them with
         // changeProperty('edit' / 'delete', row); a PANEL action is not a column of the view, and
         // on the 7.0 platform the form resolves it only by its group-qualified name ('cmt.edit')

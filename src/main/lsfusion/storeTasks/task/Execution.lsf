@@ -10,10 +10,11 @@ MODULE Execution;
 // здесь дописывается выполнение (#37157); GeoPolicy — geoRequired по исполнителю, допуск
 // «на объекте», текст расстояния и запрет старта вне объекта (#37342); StoreTaskKanban — доска tk
 // StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500; StoreTaskRights — canAssign:
-// кто передаёт выполнение; Authentication — currentUser/currentComputer строки истории там же
+// кто передаёт выполнение; Authentication — currentUser/currentComputer строки истории там же;
+// ActionTime — markDoneOnPhone
 REQUIRE StoreTaskCore, StoreTaskForms, StoreTaskType, TaskPerformer, Time, Utils, CheckObject,
         StoreTaskStatus, StoreTaskTakeover, StoreTaskAcceptance, GeoPolicy, StoreTaskKanban, StoreTaskRefusal,
-        StoreTaskRights, Authentication;
+        StoreTaskRights, Authentication, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -330,6 +331,7 @@ canBegin 'Можно начать' (Task t) = TRUE IF executionKind(t) AND opene
 // Ответ вызывающий строит по зафиксированному состоянию: APPLY обнуляет его локали.
 doStart (Task t, DOUBLE lat, DOUBLE lon, DATETIME atTime) {
     NEWSESSION {
+        markDoneOnPhone();
         IF opened(t) AND (NOT lastExecution(t) OR restartable(t)) THEN {
             startExecution(t);
             startedAt(t) <- atTime;

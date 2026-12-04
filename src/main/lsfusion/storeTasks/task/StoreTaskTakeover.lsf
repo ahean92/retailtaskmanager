@@ -4,8 +4,8 @@ MODULE StoreTaskTakeover;
 // TaskPerformer — TaskPerformer, performer/currentPerformer, name; StoreTaskObjectUtils —
 // @defineTaskPropertyTemplate (значение для шаблонов печати), disableHistory;
 // StoreTaskTextUtils — dateTimeText; Time — currentDateTime; Authentication —
-// currentUser/User, currentComputer (транзитивному REQUIRE не доверять)
-REQUIRE StoreTaskCore, TaskPerformer, StoreTaskObjectUtils, StoreTaskTextUtils, Time, Authentication;
+// currentUser/User, currentComputer; ActionTime — markDoneOnPhone (транзитивному REQUIRE не доверять)
+REQUIRE StoreTaskCore, TaskPerformer, StoreTaskObjectUtils, StoreTaskTextUtils, Time, Authentication, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -105,6 +105,7 @@ mine 'Моя' (Task t, User u) = mineOf(t, performer(u));
 // трогаем, коммитим пусто, а ответ каждый слой строит по зафиксированному состоянию.
 doTake (Task t) {
     NEWSESSION {
+        markDoneOnPhone();
         APPLY SERIALIZABLE {
             // currentPerformer() в гварде обязателен: без него учётка без исполнителя
             // записала бы takenAt при пустом takenBy — битая строка
@@ -118,6 +119,7 @@ doTake (Task t) {
 
 doRelease (Task t) {
     NEWSESSION {
+        markDoneOnPhone();
         APPLY SERIALIZABLE {
             // право перепроверяется в той же транзакции: параллельный чужой захват не
             // затирается — снять НОВОГО взявшего вправе только автор

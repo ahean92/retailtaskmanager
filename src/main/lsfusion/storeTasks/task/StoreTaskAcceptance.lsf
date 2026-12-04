@@ -11,10 +11,11 @@ MODULE StoreTaskAcceptance;
 // seedRequiredData, которым сидируется статус; StoreTaskInitial — статусы done/canceled, которые
 // сид сдвигает: реализации seedRequiredData идут в порядке модулей, и сдвиг должен застать их
 // заведёнными; StoreTaskObjectUtils — disableHistory: закрытие без принимающего пишется в
-// историю (класс TaskHistory — из StoreTaskCore) (транзитивному REQUIRE не доверять)
+// историю (класс TaskHistory — из StoreTaskCore); ActionTime — markDoneOnPhone (транзитивному
+// REQUIRE не доверять)
 REQUIRE StoreTaskCore, StoreTaskStatus, StoreTaskType, ObjectRole, TaskPerformer, StoreTaskRights,
         StoreTaskForms, TaskComment, StoreTaskTextUtils, Time, Authentication, Utils, StoreTaskSettings,
-        StoreTaskInitial, StoreTaskObjectUtils;
+        StoreTaskInitial, StoreTaskObjectUtils, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -391,6 +392,7 @@ CONSTRAINT SETCHANGED(status(Task t)) AND PREV(onAcceptance(t)) AND opened(t) AN
 // («первый выигрывает», как взятие в #36835). Ключ клиента — с телефона, у карточки его нет.
 doAccept (Task t, STRING[36] key) {
     NEWSESSION {
+        markDoneOnPhone();
         APPLY SERIALIZABLE {
             IF canDecide(t, currentUser()) THEN {
                 status(t) <- doneStatus();
@@ -403,6 +405,7 @@ doAccept (Task t, STRING[36] key) {
 
 doReturn (Task t, ISTRING[500] why, STRING[36] key) {
     NEWSESSION {
+        markDoneOnPhone();
         APPLY SERIALIZABLE {
             IF canDecide(t, currentUser()) THEN {
                 status(t) <- inProgressStatus();

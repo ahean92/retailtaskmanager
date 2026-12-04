@@ -3,9 +3,10 @@ MODULE StoreTaskCreate;
 // Примитив создания задачи (doCreateTask) — один для ручки телефона, AI-черновика, пачки,
 // сообщения чата и ручной перепроверки: проверки, сама задача, назначение исполнителя.
 // StoreTaskTextUtils — htmlFromPlain: описание приходит простым текстом, поле — RICHTEXT;
-// AssignRule — ruleAssignee, TaskPerformer — currentPerformer в assignCreatedTask
+// AssignRule — ruleAssignee, TaskPerformer — currentPerformer в assignCreatedTask; ActionTime —
+// markDoneOnPhone: задача, созданная без сети, помнит когда
 REQUIRE FormTask, SimpleExecution, StoreTaskTextUtils, AssignRule, TaskPerformer, StoreTaskCore, StoreTaskType,
-        StoreTaskPriority, StoreTaskAcceptance, CheckObject, Template;
+        StoreTaskPriority, StoreTaskAcceptance, CheckObject, Template, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -36,6 +37,7 @@ doCreateTask (TaskType type, CheckObject object, ISTRING[250] name, Template tpl
               BOOLEAN fromPhone) {
     createdTask() <- NULL;
     createRefusal() <- NULL;
+    IF fromPhone THEN markDoneOnPhone();
     NEW t = Task {
         IF clientId THEN clientId(t) <- clientId;
         type(t) <- type;

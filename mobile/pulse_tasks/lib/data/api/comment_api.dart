@@ -15,11 +15,12 @@ extension CommentApi on ApiClient {
   /// по которому сервер узнаёт повтор, text и/или photo в base64). Повтор того же
   /// clientId — тот же 200 без тела, поэтому ретраи безопасны. Телу с фото — время по
   /// размеру ноши, как у createTask.
-  Future<void> addTaskComment(Map<String, dynamic> body) =>
+  Future<void> addTaskComment(Map<String, dynamic> body, {String? madeAt}) =>
       postJson('apiAddTaskComment', body,
           timeout: body.containsKey('photo')
               ? ApiTimeouts.upload
-              : ApiTimeouts.normal);
+              : ApiTimeouts.normal,
+          madeAt: madeAt);
 
   /// Прочитано до [upTo] — серверного времени последнего показанного сообщения.
   /// Идемпотентна и монотонна на сервере: повтор и отставшая отметка безвредны.

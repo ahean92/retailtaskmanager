@@ -9,13 +9,16 @@ extension SimpleApi on ApiClient {
   /// Начать работу: сервер заводит выполнение, если его ещё нет. [lat]/[lon]/[at] —
   /// момент действия, как у [startExecution] бланка.
   Future<void> startSimple(String taskId,
-          {double? lat, double? lon, String? at}) =>
-      postJson('apiStartSimple', {
-        'id': taskId,
-        if (lat != null) 'lat': lat,
-        if (lon != null) 'lon': lon,
-        if (at != null) 'at': at,
-      });
+          {double? lat, double? lon, String? at, String? madeAt}) =>
+      postJson(
+          'apiStartSimple',
+          {
+            'id': taskId,
+            if (lat != null) 'lat': lat,
+            if (lon != null) 'lon': lon,
+            if (at != null) 'at': at,
+          },
+          madeAt: madeAt);
 
   /// Состояние выполнения: завершено ли, комментарий, сколько снимков и с какими
   /// индексами. Кэшируется целиком — экран открывается по нему и без сети.
@@ -75,11 +78,11 @@ extension SimpleApi on ApiClient {
   /// текстом констрейнта — «выполнено» без снимка не должно доезжать как успех.
   /// Предел 60 секунд — как у завершения бланка ([finishExecution]).
   Future<void> finishSimple(String taskId,
-          {double? lat, double? lon, String? at}) =>
+          {double? lat, double? lon, String? at, String? madeAt}) =>
       postJson('apiFinishSimple', {
         'id': taskId,
         if (lat != null) 'lat': lat,
         if (lon != null) 'lon': lon,
         if (at != null) 'at': at,
-      }, timeout: ApiTimeouts.slow);
+      }, timeout: ApiTimeouts.slow, madeAt: madeAt);
 }

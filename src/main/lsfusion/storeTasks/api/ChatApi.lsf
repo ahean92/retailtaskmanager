@@ -10,11 +10,12 @@ MODULE ChatApi;
 // StoreTaskCore — Task, taskByClientId; StoreTaskType/Template/StoreTaskPriority/
 // StoreTaskAcceptance — лукапы словарей тела.
 // Перечислено явно, транзитивному REQUIRE не доверять.
-// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
+// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500; ActionTime — actionDelay:
+// давность создания задачи из сообщения
 REQUIRE StoreTaskChat, ApiCommon, StoreTaskTextUtils, TaskPerformer, Authentication, Utils,
         Time, CheckObject,
         TaskFromMessage, TaskCreateApi, StoreTaskCore, StoreTaskType,
-        Template, StoreTaskPriority, StoreTaskAcceptance, StoreTaskRefusal;
+        Template, StoreTaskPriority, StoreTaskAcceptance, StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -630,7 +631,7 @@ apiCreateTaskFromMessage (FILE body) {
         aAssigneeId = assigneeId, aCreated = created, aDeadline = deadline,
         aPriorityId = priorityId, aDescription = description, aNoDescription = noDescription,
         aRequirePhoto = requirePhoto, aAcceptance = acceptance,
-        aQuickAction = quickActionCode, aAssignByRule = assignByRule;
+        aQuickAction = quickActionCode, aAssignByRule = assignByRule, actionDelay = delay;
 
     IF NOT aClientId() THEN
         refuse('clientId required');

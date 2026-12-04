@@ -78,7 +78,8 @@ class StatusSync {
       // отказ по статусу одной задачи её строку оставляет, а следующие едут; обрыв
       // связи оставляет в очереди всё до следующего захода
       final go = await ctx.drain.each(ready, (entry) async {
-        await ctx.api.setStatus(entry.taskId, entry.statusId);
+        await ctx.api.setStatus(entry.taskId, entry.statusId,
+            madeAt: entry.createdAt);
         await db.tasks.updateTaskStatus(
             entry.taskId, entry.statusId, entry.statusName);
         await db.tasks.dequeue(entry.taskId, createdAt: entry.createdAt);

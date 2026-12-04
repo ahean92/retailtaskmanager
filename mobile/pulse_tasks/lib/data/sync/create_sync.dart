@@ -34,10 +34,11 @@ class TaskCreateSync {
       // и сервер собирает ту же задачу плюс sourceMessage и ответ в чат. Тело одно,
       // очередь одна, идемпотентность одна (clientId).
       final body = _body(entry);
+      final madeAt = entry['createdAt'] as String;
       if (body.containsKey('messageId')) {
-        await api.createTaskFromMessage(body);
+        await api.createTaskFromMessage(body, madeAt: madeAt);
       } else {
-        await api.createTask(body);
+        await api.createTask(body, madeAt: madeAt);
       }
       await db.queues.dequeueCreate(taskId);
     }, kind: UnsentKind.create, task: taskId);

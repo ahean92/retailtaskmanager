@@ -6,10 +6,11 @@ MODULE StoreTaskApi;
 // в apiCurrentUser (#37342); GeoLog — logGeo; CheckObject — каталог объектов, расстояния,
 // catalogVersion; StoreTaskCore — taskByAnyId и статус задачи; StoreTaskStatus — TaskStatus;
 // TaskPerformer — currentPerformer; Authentication — currentUserLogin; StoreTaskRefusal —
-// refuse: отказ по существу кодом 422 вместо 500; ObjectRole — rolesLine для профиля.
+// refuse: отказ по существу кодом 422 вместо 500; ObjectRole — rolesLine для профиля;
+// ActionTime — actionDelay, markDoneOnPhone: давность действия.
 // Перечислено явно, транзитивному REQUIRE не доверять.
 REQUIRE ApiCommon, GeoPolicy, GeoLog, CheckObject, StoreTaskCore, StoreTaskStatus, TaskPerformer,
-        Authentication, StoreTaskRefusal, ObjectRole;
+        Authentication, StoreTaskRefusal, ObjectRole, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -126,7 +127,7 @@ apiStatuses () {
 apiSetStatus (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL aStatusId = STRING[20]();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aStatusId = statusId;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aStatusId = statusId, actionDelay = delay;
     // Гвард доступа первым (requireMoveStatus, ApiCommon): статусом двигает назначенный или
     // автор, наблюдатель — нет; несуществующий id проваливается так же, как чужой, — перебор
     // не раскрывает, какие задачи есть. Он же закрывает пустой id. Какой именно переход
@@ -141,6 +142,7 @@ apiSetStatus (FILE body) {
         refuse('Status not found: ' + aStatusId());
 
     NEWSESSION NESTED (aId, aStatusId) {
+        markDoneOnPhone();
         status(taskByAnyId(aId())) <- taskStatus(aStatusId());
         APPLY;
         IF canceled() THEN

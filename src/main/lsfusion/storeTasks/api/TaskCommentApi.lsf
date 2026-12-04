@@ -7,7 +7,9 @@ MODULE TaskCommentApi;
 // Utils — decode (фото в base64); Authentication — currentUser; Time — currentDateTime.
 // Перечислено явно, транзитивному REQUIRE не доверять.
 // StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
-REQUIRE TaskComment, StoreTaskCore, StoreTaskForms, StoreTaskTextUtils, ApiCommon, Utils, Authentication, Time, StoreTaskRefusal;
+// ActionTime — actionDelay, markDoneOnPhone: давность действия
+REQUIRE TaskComment, StoreTaskCore, StoreTaskForms, StoreTaskTextUtils, ApiCommon, Utils, Authentication, Time,
+        StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -72,7 +74,8 @@ apiAddTaskComment (FILE body) {
     LOCAL aClientId = STRING[36]();
     LOCAL aText = TEXT();
     LOCAL aPhoto = TEXT();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aText = text, aPhoto = photo;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aText = text, aPhoto = photo,
+        actionDelay = delay;
 
     IF NOT aClientId() THEN
         refuse('clientId required');
@@ -83,6 +86,7 @@ apiAddTaskComment (FILE body) {
     requirePhotoSize(aPhoto());
 
     NEWSESSION NESTED (aId, aClientId, aText, aPhoto) {
+        markDoneOnPhone();
         NEW c = TaskComment {
             task(c) <- taskByAnyId(aId());
             clientId(c) <- aClientId();

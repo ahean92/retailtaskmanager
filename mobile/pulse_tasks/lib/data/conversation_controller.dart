@@ -77,9 +77,9 @@ abstract class ConversationController extends ChangeNotifier
   @protected
   Map<String, dynamic> bodyHead(Map<String, Object?> row);
 
-  /// Отправить одно сообщение.
+  /// Отправить одно сообщение; [row] — его строка очереди.
   @protected
-  Future<void> post(Map<String, dynamic> body);
+  Future<void> post(Map<String, dynamic> body, Map<String, Object?> row);
 
   /// Отложенные отметки прочтения этой переписки — на сервер.
   @protected
@@ -165,7 +165,7 @@ abstract class ConversationController extends ChangeNotifier
     try {
       await drain.each(await outbox(), (e) async {
         final cid = e['clientId'] as String;
-        await post(await _body(e));
+        await post(await _body(e), e);
         await dequeue(cid);
         sendErrors.remove(cid);
         final path = e['photoPath'] as String?;

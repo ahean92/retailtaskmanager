@@ -93,6 +93,14 @@ function storeTaskComments() {
                     controller.changeProperty("delete", comment);
                 }));
 
+                // made offline on the phone and delivered later: when it was really made
+                if (comment.doneNote) {
+                    let done = document.createElement("div");
+                    done.className = "cmt-done";
+                    done.textContent = comment.doneNote;
+                    main.appendChild(done);
+                }
+
                 let message = document.createElement("div");
                 message.className = "cmt-message ql-editor ql-bubble";
                 message.innerHTML = comment.text;

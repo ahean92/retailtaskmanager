@@ -657,7 +657,8 @@ class ChatConversationController extends ConversationController {
   }
 
   @override
-  Future<void> post(Map<String, dynamic> body) => api.addChatMessage(body);
+  Future<void> post(Map<String, dynamic> body, Map<String, Object?> row) =>
+      api.addChatMessage(body);
 
   /// Ушло — у сообщений теперь серверные id; диалог по userId стал серверным —
   /// переписка переходит на его ключ, как только список принёс его id.

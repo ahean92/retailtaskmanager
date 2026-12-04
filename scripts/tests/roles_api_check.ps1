@@ -46,6 +46,9 @@
          ним — отказ словами про отмену; задача, переназначенная на другого, — отказ статусу и
          комментарию словами «больше не назначена» / «больше не доступна»; в задаче на
          подразделение коллега не пишет в отчёт, начатый исполнителем, — 409, отчёт цел;
+      T  действие, сделанное без сети (delay в теле): история и лента задачи хранят время
+         получения и «сделано на телефоне» — у создания (и из сообщения чата), комментария, снимка,
+         взятия, старта, завершения, смены статуса, возврата и приёмки; без delay и с задержкой до минуты второго времени нет;
       X  известные, ещё не исправленные дефекты — ожидаемый отказ, а не падение: снимок
          фотоотчёта по id выполнения не отдаётся. Когда дефект исправят, проверка упадёт со
          словами «снять пометку».
@@ -104,6 +107,7 @@ NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T2'; StoreTask.name(t) <- 'ZZ
 NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T3'; StoreTask.name(t) <- 'ZZZ 17 отменённая'; StoreTask.type(t) <- StoreTask.taskType('issue'); StoreTask.checkObject(t) <- obj(); StoreTask.author(t) <- author(); StoreTask.assignedTo(t) <- worker(); StoreTask.acceptancePolicy(t) <- StoreTask.AcceptancePolicy.notRequired; }
 NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T5'; StoreTask.name(t) <- 'ZZZ 17 бланк'; StoreTask.type(t) <- StoreTask.taskType('checklist'); StoreTask.checkObject(t) <- obj(); StoreTask.author(t) <- author(); StoreTask.assignedTo(t) <- worker(); StoreTask.template[StoreTask.Task](t) <- StoreTask.template('zzz17'); }
 NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T6'; StoreTask.name(t) <- 'ZZZ 17 сдача статусом'; StoreTask.type(t) <- StoreTask.taskType('issue'); StoreTask.checkObject(t) <- obj(); StoreTask.author(t) <- author(); StoreTask.assignedTo(t) <- worker(); StoreTask.acceptancePolicy(t) <- StoreTask.AcceptancePolicy.required; }
+NEW t = StoreTask.Task { StoreTask.id(t) <- 'ZZZ17-T7'; StoreTask.name(t) <- 'ZZZ 17 без сети'; StoreTask.type(t) <- StoreTask.taskType('issue'); StoreTask.checkObject(t) <- obj(); StoreTask.author(t) <- author(); StoreTask.assignedTo(t) <- StoreTask.taskUnit('ZZZ17-UNIT'); StoreTask.acceptancePolicy(t) <- StoreTask.AcceptancePolicy.required; }
 NEW ro = StoreTask.ObjectRole { StoreTask.id(ro) <- 'zzz17'; StoreTask.name(ro) <- 'ZZZ17 Роль'; }
 StoreTask.responsibleData(obj(), StoreTask.objectRole('zzz17')) <- worker();
 APPLY;
@@ -112,7 +116,7 @@ EXPORT JSON FROM canceled = System.canceled(), msg = System.applyMessage();
 
 $cleanup = @'
 LOCAL bad = TEXT ();
-FOR (StoreTask.id(StoreTask.Task t) LIKE 'ZZZ17-%' OR t = StoreTask.taskByClientId('ZZZ17-C1')) DO {
+FOR (StoreTask.id(StoreTask.Task t) LIKE 'ZZZ17-%' OR t = StoreTask.taskByClientId('ZZZ17-C1') OR t = StoreTask.taskByClientId('ZZZ17-C2') OR t = StoreTask.taskByClientId('ZZZ17-C3')) DO {
     DELETE StoreTask.Notification n WHERE StoreTask.task(n) = t;
     DELETE StoreTask.TaskHistory h WHERE StoreTask.task(h) = t;
     DELETE StoreTask.TaskStatusChange sc WHERE StoreTask.task(sc) = t;
@@ -309,6 +313,67 @@ try {
     $r = Post-Api 'apiSetSimpleComment' $tPeer '{"id":"ZZZ17-T2","comment":"ZZZ17 поверх"}'
     $c = (Eval "EXPORT JSON FROM c = StoreTask.comment(StoreTask.lastSimple(StoreTask.task('ZZZ17-T2')));").c
     Check 'P.коллега пишет в чужой отчёт — 409, отчёт цел' ($r.Status -eq 409 -and $c -eq 'ZZZ17 отчёт исполнителя') "$($r.Status), комментарий «$c»"
+
+    Write-Host 'T действие без сети: сделано на телефоне и получено сервером'
+    # строки истории и ленты задачи, появившиеся после прошлого вызова, и на сколько секунд
+    # «сделано на телефоне» у них раньше времени сервера
+    $seen = 0
+    function Offline([string]$task) {
+        $h = "StoreTask.task(StoreTask.TaskHistory h) = $task AND LONG(h AS StoreTask.TaskHistory) > $script:seen"
+        $c = "StoreTask.task(StoreTask.TaskComment c) = $task AND LONG(c AS StoreTask.TaskComment) > $script:seen"
+        $hw = $h.Replace('StoreTask.task(StoreTask.TaskHistory h)', 'StoreTask.task(h)')
+        $cw = $c.Replace('StoreTask.task(StoreTask.TaskComment c)', 'StoreTask.task(c)')
+        $dh = 'Time.subtractSeconds(StoreTask.doneAt(StoreTask.TaskHistory h), StoreTask.dateTime(h))'
+        $dc = 'Time.subtractSeconds(StoreTask.doneAt(StoreTask.TaskComment c), StoreTask.dateTime(c))'
+        $o = Eval ("EXPORT JSON FROM h = (OVERRIDE (GROUP SUM 1 IF $h), 0), c = (OVERRIDE (GROUP SUM 1 IF $c), 0), " +
+            "hDone = (OVERRIDE (GROUP SUM 1 IF $h AND StoreTask.doneAt(h)), 0), cDone = (OVERRIDE (GROUP SUM 1 IF $c AND StoreTask.doneAt(c)), 0), " +
+            "lo = (MIN (GROUP MIN $dh IF $hw), (GROUP MIN $dc IF $cw)), hi = (MAX (GROUP MAX $dh IF $hw), (GROUP MAX $dc IF $cw)), " +
+            "last = (MAX (GROUP MAX LONG(StoreTask.TaskHistory x AS StoreTask.TaskHistory)), (GROUP MAX LONG(StoreTask.TaskComment x AS StoreTask.TaskComment)));")
+        $script:seen = $o.last
+        return $o
+    }
+    # $sec = 0 — второго времени быть не должно; $hist — строк истории действие пишет. Запас:
+    # «сделано» отсчитано от начала запроса, а строки пишет транзакция — завершение считает долго
+    function CheckOffline([string]$step, $r, [string]$task, [int]$sec, [bool]$hist = $true) {
+        $o = Offline $task
+        $rows = $o.c -gt 0 -and ($o.h -gt 0 -or -not $hist)
+        $ok = if ($sec) { $o.hDone -eq $o.h -and $o.cDone -eq $o.c -and $o.lo -ge $sec -and $o.hi -le $sec + 30 } else { $o.hDone -eq 0 -and $o.cDone -eq 0 }
+        Check "T.$step" ($r.Status -eq 200 -and $rows -and $ok) "$($r.Status), история $($o.hDone) из $($o.h), лента $($o.cDone) из $($o.c), раньше на $($o.lo)–$($o.hi) с $(Short $r.Body)"
+    }
+    $t7 = "StoreTask.task('ZZZ17-T7')"
+    $null = Offline $t7
+    $c2 = "StoreTask.taskByClientId('ZZZ17-C2')"
+    $r = Post-Api 'apiCreateTask' $tWorker '{"clientId":"ZZZ17-C2","typeId":"checklist","templateId":"zzz17","name":"ZZZ17 создана без сети","objectId":"ZZZ-SITE","delay":900}'
+    CheckOffline 'создание' $r $c2 900
+    $r = Post-Api 'apiStartExecution' $tWorker '{"id":"ZZZ17-C2","delay":890}'
+    CheckOffline 'старт бланка' $r $c2 890
+    $r = Post-Api 'apiFinishExecution' $tWorker '{"id":"ZZZ17-C2","delay":880}'
+    CheckOffline 'завершение бланка' $r $c2 880
+    $r = Post-Api 'apiCreateTaskFromMessage' $tWorker "{`"clientId`":`"ZZZ17-C3`",`"messageId`":$($nt.last),`"typeId`":`"issue`",`"name`":`"ZZZ17 из сообщения без сети`",`"objectId`":`"ZZZ-SITE`",`"delay`":700}"
+    CheckOffline 'создание из сообщения' $r "StoreTask.taskByClientId('ZZZ17-C3')" 700
+    $r = Post-Api 'apiTakeTask' $tWorker '{"id":"ZZZ17-T7","delay":300}'
+    CheckOffline 'взятие' $r $t7 300
+    $r = Post-Api 'apiReleaseTask' $tWorker '{"id":"ZZZ17-T7","delay":290}'
+    CheckOffline 'снятие' $r $t7 290
+    $r = Post-Api 'apiStartSimple' $tWorker '{"id":"ZZZ17-T7","delay":280}'
+    CheckOffline 'старт' $r $t7 280
+    $r = Post-Api 'apiAddTaskComment' $tWorker '{"id":"ZZZ17-T7","clientId":"zzz17-t-c1","text":"ZZZ17 без сети","delay":270}'
+    CheckOffline 'комментарий' $r $t7 270 $false
+    $r = Post-Api 'apiAddTaskFile' $tWorker "{`"id`":`"ZZZ17-T7`",`"clientId`":`"zzz17-t-f1`",`"photo`":`"$png`",`"delay`":260}"
+    CheckOffline 'снимок задачи' $r $t7 260 $false
+    $r = Post-Api 'apiFinishSimple' $tWorker '{"id":"ZZZ17-T7","delay":250}'
+    CheckOffline 'завершение' $r $t7 250
+    $r = Post-Api 'apiReturnTask' $tAuthor '{"id":"ZZZ17-T7","clientId":"zzz17-t-r1","reason":"ZZZ17 доделать","delay":240}'
+    CheckOffline 'возврат' $r $t7 240
+    # выбор «Выполнено» на задаче с приёмкой — сдача
+    $r = Post-Api 'apiSetStatus' $tWorker '{"id":"ZZZ17-T7","statusId":"done","delay":230}'
+    CheckOffline 'смена статуса' $r $t7 230
+    $r = Post-Api 'apiAcceptTask' $tAuthor '{"id":"ZZZ17-T7","clientId":"zzz17-t-a1","delay":220}'
+    CheckOffline 'приёмка' $r $t7 220
+    $r = Post-Api 'apiAddTaskComment' $tWorker '{"id":"ZZZ17-T7","clientId":"zzz17-t-c2","text":"ZZZ17 при связи","delay":59}'
+    CheckOffline 'задержка до минуты — второго времени нет' $r $t7 0 $false
+    $r = Post-Api 'apiAddTaskComment' $tWorker '{"id":"ZZZ17-T7","clientId":"zzz17-t-c3","text":"ZZZ17 прежнее приложение"}'
+    CheckOffline 'без delay — второго времени нет' $r $t7 0 $false
 
     Write-Host 'A AI-черновик: исполнитель, которого роль назначить не вправе'
     # Решение по ответу модели (aiResolve) — под самой учёткой через /eval: живая модель здесь

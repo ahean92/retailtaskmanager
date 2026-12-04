@@ -11,8 +11,9 @@ MODULE FillWriteApi;
 // Utils — decode, regexPatternMatch, left/right; Time — toDateFormat, sum(DATE, INTEGER),
 // extractDay (транзитивному REQUIRE не доверять)
 // StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
+// ActionTime — actionDelay, markDoneOnPhone: давность действия
 REQUIRE FillApiCommon, ApiCommon, Filling, FillRow, Field, Column, ColumnCalc, FieldType, FillOption,
-        RefValue, Execution, StoreTaskCore, Utils, Time, StoreTaskRefusal;
+        RefValue, Execution, StoreTaskCore, Utils, Time, StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -53,7 +54,7 @@ apiStartExecution (FILE body) {
     LOCAL aLat = DOUBLE();
     LOCAL aLon = DOUBLE();
     LOCAL aAt = DATETIME();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aLat = lat, aLon = lon, aAt = at;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aLat = lat, aLon = lon, aAt = at, actionDelay = delay;
     requireTouch(aId());
     IF NOT opened(taskByAnyId(aId())) THEN RETURN;
     IF NOT fillingByTask(aId()) OR restartable(taskByAnyId(aId())) THEN {
@@ -339,11 +340,12 @@ apiFinishExecution (FILE body) {
     LOCAL aLat = DOUBLE();
     LOCAL aLon = DOUBLE();
     LOCAL aAt = DATETIME();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aLat = lat, aLon = lon, aAt = at;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aLat = lat, aLon = lon, aAt = at, actionDelay = delay;
     requireFilling(aId());
     requireOwnFilling(aId());
     IF fillDenied() THEN RETURN;
     NEWSESSION NESTED (aId, aLat, aLon, aAt) {
+        markDoneOnPhone();
         IF NOT finished(fillingByTask(aId())) THEN {
             finishedAt(taskByAnyId(aId())) <- aAt();
             finishedLatitude(taskByAnyId(aId())) <- aLat();

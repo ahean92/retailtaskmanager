@@ -5,7 +5,8 @@ MODULE AcceptanceApi;
 // клиента; StoreTaskCore — taskByAnyId, participant; TaskPerformer — currentPerformer, id/name;
 // Authentication — currentUser (транзитивному REQUIRE не доверять)
 // StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
-REQUIRE ApiCommon, StoreTaskAcceptance, StoreTaskCore, TaskPerformer, Authentication, StoreTaskRefusal;
+// ActionTime — actionDelay: давность действия
+REQUIRE ApiCommon, StoreTaskAcceptance, StoreTaskCore, TaskPerformer, Authentication, StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -72,7 +73,7 @@ decisionOutcome (STRING[50] id, STRING[36] clientId) {
 apiAcceptTask (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL aClientId = STRING[36]();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, actionDelay = delay;
 
     resolveDecision(aId(), aClientId());
     IF NOT readyToDecide() THEN RETURN;
@@ -87,7 +88,8 @@ apiReturnTask (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL aClientId = STRING[36]();
     LOCAL aReason = ISTRING[500]();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aReason = reason;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aReason = reason,
+        actionDelay = delay;
 
     IF NOT aReason() OR aReason() = '' THEN
         refuse('reason required');

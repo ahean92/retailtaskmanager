@@ -95,23 +95,27 @@ extension TaskApi on ApiClient {
     return decodeList(r.bodyBytes).map(TaskStatus.fromJson).toList();
   }
 
-  Future<void> setStatus(String id, String statusId) =>
-      postJson('apiSetStatus', {'id': id, 'statusId': statusId});
+  /// [madeAt] здесь и у остальных действий из очереди — см. [ApiClient.postJson].
+  Future<void> setStatus(String id, String statusId, {String? madeAt}) =>
+      postJson('apiSetStatus', {'id': id, 'statusId': statusId}, madeAt: madeAt);
 
   // --- взятие задачи из пула подразделения (#36836) ---
 
   /// Взять задачу на себя. null — принято (в том числе повтор своего же взятия и
   /// no-op по уже закрытой), [TakeRefusal] — задачу держит другой или в праве
   /// отказано; прочие статусы — исключение, как у любой ручки.
-  Future<TakeRefusal?> takeTask(String id) => _takeCall('apiTakeTask', id);
+  Future<TakeRefusal?> takeTask(String id, {String? madeAt}) =>
+      _takeCall('apiTakeTask', id, madeAt);
 
   /// Вернуть задачу в пул. Те же исходы; несуществующий id и ничья задача отвечают
   /// пустым 200 — очередь ретраит снятие и не должна на них застревать.
-  Future<TakeRefusal?> releaseTask(String id) => _takeCall('apiReleaseTask', id);
+  Future<TakeRefusal?> releaseTask(String id, {String? madeAt}) =>
+      _takeCall('apiReleaseTask', id, madeAt);
 
-  Future<TakeRefusal?> _takeCall(String action, String id) async {
-    final r =
-        await postJson(action, {'id': id}, accept: const {403, 409});
+  Future<TakeRefusal?> _takeCall(
+      String action, String id, String? madeAt) async {
+    final r = await postJson(action, {'id': id},
+        accept: const {403, 409}, madeAt: madeAt);
     if (r.statusCode < 400) return null;
     return TakeRefusal.fromJson(r.statusCode, ApiClient.refusalJson(r));
   }
@@ -139,18 +143,21 @@ extension TaskApi on ApiClient {
   /// Принять результат. null — принято (в том числе повтор своего [clientId]: ретрай с
   /// потерянным ответом сервер узнаёт по ключу), [DecisionConflict] — решение успел
   /// принять другой. Прочие отказы — исключение, как у любой ручки.
-  Future<DecisionConflict?> acceptTask(String id, String clientId) =>
-      _decide('apiAcceptTask', {'id': id, 'clientId': clientId});
+  Future<DecisionConflict?> acceptTask(String id, String clientId,
+          {String? madeAt}) =>
+      _decide('apiAcceptTask', {'id': id, 'clientId': clientId}, madeAt);
 
   /// Вернуть на доработку с причиной — те же исходы. Причина обязательна: без неё
   /// сервер отказывает, и экран пустой возврат не отправляет вовсе.
   Future<DecisionConflict?> returnTask(
-          String id, String clientId, String reason) =>
-      _decide('apiReturnTask', {'id': id, 'clientId': clientId, 'reason': reason});
+          String id, String clientId, String reason, {String? madeAt}) =>
+      _decide('apiReturnTask',
+          {'id': id, 'clientId': clientId, 'reason': reason}, madeAt);
 
   Future<DecisionConflict?> _decide(
-      String action, Map<String, dynamic> body) async {
-    final r = await postJson(action, body, accept: const {409});
+      String action, Map<String, dynamic> body, String? madeAt) async {
+    final r =
+        await postJson(action, body, accept: const {409}, madeAt: madeAt);
     if (r.statusCode < 400) return null;
     return DecisionConflict.fromJson(ApiClient.refusalJson(r));
   }
@@ -162,16 +169,17 @@ extension TaskApi on ApiClient {
   /// objectId, name и опциональные created/deadline/priorityId/description/assigneeId/
   /// templateId/requirePhoto. Снимки автора едут следом, своей ручкой (#36914). Повтор
   /// уже созданного clientId — тот же 200 без тела, поэтому ретраи безопасны.
-  Future<void> createTask(Map<String, dynamic> body) =>
-      postJson('apiCreateTask', body);
+  Future<void> createTask(Map<String, dynamic> body, {String? madeAt}) =>
+      postJson('apiCreateTask', body, madeAt: madeAt);
 
   /// Создать задачу из сообщения чата (#37441): то же тело, что у [createTask],
   /// плюс messageId — по нему сервер кладёт текст и фото сообщения в задачу
   /// (sourceMessage) и отвечает в чат «Создана задача ST…». Идемпотентность та же
   /// (clientId), поэтому ретраи очереди безопасны и здесь.
-  Future<void> createTaskFromMessage(Map<String, dynamic> body) =>
+  Future<void> createTaskFromMessage(Map<String, dynamic> body,
+          {String? madeAt}) =>
       postJson('apiCreateTaskFromMessage', body,
-          timeout: ApiTimeouts.normal);
+          timeout: ApiTimeouts.normal, madeAt: madeAt);
 
   /// Приложить снимок к самой задаче — без комментария (#36914). Одна ручка на оба
   /// места: кадры, снятые при создании (уезжают следом за apiCreateTask), и дозагрузка
@@ -179,11 +187,13 @@ extension TaskApi on ApiClient {
   /// принятого снимка сервер отвечает пустым 200, поэтому ретрай очереди безопасен.
   /// Тайм-аут — загрузочный: base64 на канале дальнего магазина в общие двадцать
   /// секунд не укладывается.
-  Future<void> addTaskFile(String taskId, String clientId, String photoBase64) =>
+  Future<void> addTaskFile(String taskId, String clientId, String photoBase64,
+          {String? madeAt}) =>
       postJson(
           'apiAddTaskFile',
           {'id': taskId, 'clientId': clientId, 'photo': photoBase64},
-          timeout: ApiTimeouts.upload);
+          timeout: ApiTimeouts.upload,
+          madeAt: madeAt);
 
   /// Файл задачи по id (#36844, общая ручка с файлами задачи #36842): миниатюра для
   /// ленты или полный размер по явному тапу. Сырые байты, не base64 — см. apiTaskFile.

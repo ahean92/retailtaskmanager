@@ -693,7 +693,8 @@ class FillController extends ChangeNotifier
         await api.startExecution(taskId,
             lat: (startEntry['lat'] as num?)?.toDouble(),
             lon: (startEntry['lon'] as num?)?.toDouble(),
-            at: wireAt(startEntry['createdAt'] as String));
+            at: wireAt(startEntry['createdAt'] as String),
+            madeAt: startEntry['createdAt'] as String);
         await db.queues.dequeueStart(taskId);
       });
       if (started != SendOutcome.sent) return;
@@ -854,7 +855,8 @@ class FillController extends ChangeNotifier
         await api.finishExecution(taskId,
             lat: (finishEntry['lat'] as num?)?.toDouble(),
             lon: (finishEntry['lon'] as num?)?.toDouble(),
-            at: wireAt(finishEntry['createdAt'] as String));
+            at: wireAt(finishEntry['createdAt'] as String),
+            madeAt: finishEntry['createdAt'] as String);
         await db.queues.dequeueFinish(taskId);
         finished = true;
       });

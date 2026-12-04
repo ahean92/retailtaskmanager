@@ -152,7 +152,8 @@ class TaskCommentsController extends ConversationController {
   Map<String, dynamic> bodyHead(Map<String, Object?> row) => {'id': taskId};
 
   @override
-  Future<void> post(Map<String, dynamic> body) => api.addTaskComment(body);
+  Future<void> post(Map<String, dynamic> body, Map<String, Object?> row) =>
+      api.addTaskComment(body, madeAt: row['createdAt'] as String);
 
   /// Ушло — перечитать ленту: у сообщения теперь серверное время и id.
   @override

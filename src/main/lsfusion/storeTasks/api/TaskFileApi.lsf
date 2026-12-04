@@ -5,7 +5,8 @@ MODULE TaskFileApi;
 // задачи (requireParticipant) и отдача снимка (serveImage); Utils — decode; Authentication —
 // currentUser. Перечислено явно, транзитивному REQUIRE не доверять.
 // StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
-REQUIRE StoreTaskForms, StoreTaskCore, ApiCommon, Utils, Authentication, StoreTaskRefusal;
+// ActionTime — actionDelay, markDoneOnPhone: давность действия
+REQUIRE StoreTaskForms, StoreTaskCore, ApiCommon, Utils, Authentication, StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -73,7 +74,8 @@ apiAddTaskFile (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL aClientId = STRING[36]();
     LOCAL aPhoto = TEXT();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aPhoto = photo;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aPhoto = photo,
+        actionDelay = delay;
 
     IF NOT aClientId() THEN
         refuse('clientId required');
@@ -84,6 +86,7 @@ apiAddTaskFile (FILE body) {
     requirePhotoSize(aPhoto());
 
     NEWSESSION NESTED (aId, aClientId, aPhoto) {
+        markDoneOnPhone();
         NEW tf = TaskFile {
             task(tf) <- taskByAnyId(aId());
             clientId(tf) <- aClientId();

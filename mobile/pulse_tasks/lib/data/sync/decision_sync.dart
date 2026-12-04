@@ -52,13 +52,14 @@ class DecisionSync extends QueueSync {
       final key = entry['clientId'] as String;
       final accept = entry['action'] == 'accept';
       final reason = entry['reason'] as String?;
+      final madeAt = entry['createdAt'] as String;
       // название — до того, как принятая уйдёт из кэша: сообщение о ней ещё впереди
       final title = await _titleOf(local, id);
       final DecisionConflict? conflict;
       try {
         conflict = accept
-            ? await ctx.api.acceptTask(id, key)
-            : await ctx.api.returnTask(id, key, reason ?? '');
+            ? await ctx.api.acceptTask(id, key, madeAt: madeAt)
+            : await ctx.api.returnTask(id, key, reason ?? '', madeAt: madeAt);
       } on ApiException catch (e) {
         // Сбой сервера или его недоступность — не слово о решении: решение ждёт в
         // очереди, вердикт выносит дренаж, как у любой строки.
