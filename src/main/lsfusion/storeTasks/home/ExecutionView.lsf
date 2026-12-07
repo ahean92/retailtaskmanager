@@ -175,6 +175,7 @@ viewPrevBad = DATA LOCAL BOOLEAN (Field);
 viewNeeds = DATA LOCAL BOOLEAN (Field);
 viewAnswer = DATA LOCAL TEXT (Field);
 viewPoints = DATA LOCAL TEXT (Field);
+viewNorm = DATA LOCAL TEXT (Field);
 viewPhotos = DATA LOCAL TEXT (Field);
 viewHeadCell = DATA LOCAL TEXT (Column);
 viewCell = DATA LOCAL TEXT (FillRow, Column);
@@ -202,6 +203,7 @@ buildBody (Filling e) + {
     // из скольких, видно и до ответа (maxPoints)
     viewPoints(Field f) <- (OVERRIDE numericString(itemScore(e, f)), (IF viewAnswered(f) THEN '0' ELSE '—'))
         + ' / ' + numericString(maxPoints(e, f)) IF viewIn(f);
+    viewNorm(Field f) <- escapeXMLValue(norm(f)) IF viewIn(f) AND (minNorm(f) OR maxNorm(f));
     viewPhotos(Field f) <- (GROUP CONCAT photoHtml(e, '&field=' + f + '&index=' + STRING(INTEGER i), photo(e, f, i))
         IF photo(e, f, i), '' ORDER i) IF viewIn(f);
 
@@ -240,7 +242,8 @@ buildBody (Filling e) + {
     viewItem(Field f) <- '<div class="pulse-exec-item'
         + (OVERRIDE (CONCAT '', (' pulse-exec-item-bad' IF viewBad(f)), (' pulse-exec-item-empty' IF NOT viewAnswered(f))), '') + '">'
         + '<span class="pulse-exec-n">' + STRING(sectionIndex(f)) + '.' + STRING(index(f)) + '</span>'
-        + '<div class="pulse-exec-q">' + (OVERRIDE escapeXMLValue(name(f)), '') + '</div>'
+        + '<div class="pulse-exec-q">' + (OVERRIDE escapeXMLValue(name(f)), '')
+        + (OVERRIDE '<div class="pulse-exec-norm">Норма: ' + viewNorm(f) + '</div>', '') + '</div>'
         + '<div class="pulse-exec-a">' + (OVERRIDE viewAnswer(f), ('—' IF NOT viewAnswered(f)), '')
         + (OVERRIDE (CONCAT '',
             ('<em class="pulse-exec-flag pulse-exec-flag-bad">' + (IF critical(f) THEN 'критичное замечание' ELSE 'замечание') + '</em>'

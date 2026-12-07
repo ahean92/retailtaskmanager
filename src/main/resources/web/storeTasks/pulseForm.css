@@ -939,6 +939,11 @@
 .pulse-exec-item > .pulse-exec-n {
     padding-top: 1px;
 }
+.pulse-exec-norm {
+    margin-top: 2px;
+    color: var(--pulse-exec-muted);
+    font-size: 12px;
+}
 .pulse-exec-a {
     font-weight: 500;
 }
