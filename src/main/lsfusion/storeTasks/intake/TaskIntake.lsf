@@ -176,38 +176,53 @@ retryRequest 'Создать задачу' (TaskRequest r) {
 }
 
 // --- разбор карантина: ручное сопоставление обучает таблицу ---
-// Человек выбрал площадку — выбор записывается в таблицу исключений своей сессией: это правка
-// справочника, и барьер «Править шаблоны и справочники» судит её сам, без systemFlow разбора.
-// Прошла — заявка доигрывается до задачи тем же processRequest, уже второй сессией.
-resolveSite 'Сопоставить площадку и создать задачу' (TaskRequest r, CheckObject o) {
-    IF byPerson() AND NOT canAdminIntegrations() THEN {
-        MESSAGE 'Разбирать карантин может роль с правом «Администрировать интеграции»';
-        RETURN;
-    }
-    IF NOT quarantined(r) THEN { MESSAGE 'Заявка не в карантине.'; RETURN; }
-    IF NOT siteCode(r) THEN { MESSAGE 'В заявке нет кода площадки — сопоставлять нечего.'; RETURN; }
-    IF NOT isSite(o) THEN {
-        MESSAGE 'Задачу можно посадить только на расположение — объект с координатами.';
-        RETURN;
-    }
-    NEWSESSION {
-        IF NOT siteMapping(source(r), siteCode(r)) THEN
-            NEW m = SiteMapping {
-                source(m) <- source(r);
-                foreignCode(m) <- siteCode(r);
-                checkObject(m) <- o;
+resolveDenied (TaskRequest r, CheckObject o) = CASE
+    WHEN byPerson() AND NOT canAdminIntegrations() THEN 'Разбирать карантин может роль с правом «Администрировать интеграции»'
+    WHEN NOT quarantined(r) THEN 'Заявка не в карантине.'
+    WHEN NOT siteCode(r) THEN 'В заявке нет кода площадки — сопоставлять нечего.'
+    WHEN NOT isSite(o) THEN 'Задачу можно посадить только на расположение — объект с координатами.'
+    WHEN byPerson() AND NOT canEditCatalogs() THEN 'Сопоставлять площадку может роль с правом «Править шаблоны и справочники»: выбор записывается в таблицу исключений.';
+
+resolveOutcome 'Итог разбора карантина' = DATA LOCAL NESTED TEXT ();
+
+doResolveSite (TaskRequest r, CheckObject o) {
+    resolveOutcome() <- resolveDenied(r, o);
+    IF NOT resolveOutcome() THEN
+        NEWSESSION {
+            IF NOT quarantined(r) THEN
+                resolveOutcome() <- CONCAT ' ', 'Заявка уже разобрана, сопоставление НЕ изменено.',
+                    ('Задача ' + idTask(r));
+            ELSE {
+                IF NOT siteMapping(source(r), siteCode(r)) THEN
+                    NEW m = SiteMapping {
+                        source(m) <- source(r);
+                        foreignCode(m) <- siteCode(r);
+                        checkObject(m) <- o;
+                    }
+                ELSE
+                    checkObject(siteMapping(source(r), siteCode(r))) <- o;
+                processRequest(r);
+                IF task(r) THEN APPLY;
+                IF task(r) AND NOT canceled() THEN
+                    resolveOutcome() <- CONCAT ' ', 'Создана задача', idTask(r);
+                ELSE {
+                    resolveOutcome() <- CONCAT ' ', 'Задача не создана, сопоставление НЕ сохранено.',
+                        (OVERRIDE applyMessage() IF task(r), nameReason(r));
+                    CANCEL;
+                }
             }
-        ELSE
-            checkObject(siteMapping(source(r), siteCode(r))) <- o;
-        APPLY;
-        IF canceled() THEN RETURN;
-    }
-    NEWSESSION {
-        processRequest(r);
-        APPLY;
-    }
-    IF task(r) THEN MESSAGE 'Создана задача ' + idTask(r);
-    ELSE MESSAGE 'Площадка сопоставлена, но задача не создана. ' + nameReason(r);
+        }
+    MESSAGE resolveOutcome();
+}
+
+resolveSite 'Сопоставить площадку и создать задачу' (TaskRequest r, CheckObject o) {
+    IF resolveDenied(r, o) THEN { MESSAGE resolveDenied(r, o); RETURN; }
+    IF site(r) AND NOT site(r) = o THEN {
+        ASK (CONCAT '', 'Сейчас ', source(r), '/', siteCode(r), ' → ', name(site(r)), '. Заменить на ', name(o),
+            '? Все будущие заявки с этим кодом пойдут на новую площадку.') DO
+            doResolveSite(r, o);
+    } ELSE
+        doResolveSite(r, o);
 }
 
 EXTEND FORM taskRequests

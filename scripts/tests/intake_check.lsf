@@ -46,6 +46,17 @@
 //                       заполняется: раньше констрейнт задачи отменял всю заявку
 //   archivedReason      'templateNotPublished', archivedTask отсутствует — бланк правила в архиве
 //   resolvedMapping     код площадки — выбор человека записан в таблицу исключений
+//   resolvedOutcome     начинается с «Создана задача»
+//   keptMapping         код прежней площадки: разбор noRule на другую площадку строку не тронул;
+//                       keptTask отсутствует, keptReason 'noRule',
+//                       keptOutcome содержит «сопоставление НЕ сохранено» и «Нет правила приёма»
+//   newCodeMappings     отсутствует — строка для нового кода без правила не завелась;
+//                       newCodeTask отсутствует, newCodeReason 'siteNotMapped',
+//                       newCodeOutcome содержит «сопоставление НЕ сохранено» и «Нет правила приёма»
+//   loopOutcome         «Задача не создана, сопоставление НЕ сохранено. <текст отказа APPLY>» —
+//                       задача создана, но APPLY отверг цикл в дереве объектов (прибор заявки
+//                       и есть площадка); loopMappings, loopTasks, loopTask, loopParent
+//                       отсутствуют, loopReason 'siteNotMapped'
 //   deleteCanceled, left* отсутствуют — уборка прошла
 
 LOCAL noSite = TEXT ();
@@ -73,6 +84,21 @@ LOCAL quarantineRuleTask = TEXT ();
 LOCAL quarantineLong = TEXT ();
 LOCAL resolvedTask = TEXT ();
 LOCAL resolvedMapping = TEXT ();
+LOCAL resolvedOutcome = TEXT ();
+LOCAL keptMapping = TEXT ();
+LOCAL keptReason = TEXT ();
+LOCAL keptTask = TEXT ();
+LOCAL keptOutcome = TEXT ();
+LOCAL newCodeMappings = INTEGER ();
+LOCAL newCodeReason = TEXT ();
+LOCAL newCodeTask = TEXT ();
+LOCAL newCodeOutcome = TEXT ();
+LOCAL loopMappings = INTEGER ();
+LOCAL loopTasks = INTEGER ();
+LOCAL loopTask = TEXT ();
+LOCAL loopParent = TEXT ();
+LOCAL loopReason = TEXT ();
+LOCAL loopOutcome = TEXT ();
 LOCAL noFormAnswer = TEXT ();
 LOCAL noFormError = TEXT ();
 LOCAL noFormText = TEXT ();
@@ -89,6 +115,7 @@ LOCAL leftRules = INTEGER ();
 LOCAL leftMappings = INTEGER ();
 
 LOCAL site = StoreTask.CheckObject ();
+LOCAL site2 = StoreTask.CheckObject ();
 LOCAL who = StoreTask.TaskPerformer ();
 LOCAL req = StoreTask.TaskRequest ();
 
@@ -97,8 +124,13 @@ site() <- GROUP LAST StoreTask.CheckObject o ORDER DESC StoreTask.id(o), o
 who() <- GROUP LAST StoreTask.TaskPerformer p ORDER DESC StoreTask.id(p), p
     WHERE StoreTask.active(p) AND StoreTask.id(p);
 
+site2() <- GROUP LAST StoreTask.CheckObject o2 ORDER DESC StoreTask.id(o2), o2
+    WHERE StoreTask.isSite(o2) AND StoreTask.id(o2) AND NOT o2 = site();
+
 IF NOT site() THEN
     noSite() <- 'В каталоге нет ни одного расположения с координатами — проверять приём не на чем.';
+IF site() AND NOT site2() THEN
+    noSite() <- 'В каталоге одно расположение с координатами — разбор на другую площадку проверять не на чем.';
 
 // --- синтетика: роль на объекте, ответственный, правило приёма ---
 NEW r = StoreTask.ObjectRole {
@@ -264,6 +296,63 @@ quarantineLong() <- StoreTask.reason(StoreTask.taskRequest('zzzsrc', 'zzz-5'));
 StoreTask.resolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-3'), site());
 resolvedTask() <- StoreTask.idTask(StoreTask.taskRequest('zzzsrc', 'zzz-3'));
 resolvedMapping() <- StoreTask.id(StoreTask.checkObject(StoreTask.siteMapping('zzzsrc', 'zzzНетТакого')));
+resolvedOutcome() <- StoreTask.resolveOutcome();
+
+NEW sm = StoreTask.SiteMapping {
+    StoreTask.source(sm) <- 'zzzsrc';
+    StoreTask.foreignCode(sm) <- 'zzzb05';
+    StoreTask.checkObject(sm) <- site();
+}
+NEW q10 = StoreTask.TaskRequest {
+    StoreTask.source(q10) <- 'zzzsrc';
+    StoreTask.sourceId(q10) <- 'zzz-10';
+    StoreTask.kind(q10) <- 'zzz-неизвестный';
+    StoreTask.siteCode(q10) <- 'zzzb05';
+    StoreTask.processRequest(q10);
+}
+NEW q11 = StoreTask.TaskRequest {
+    StoreTask.source(q11) <- 'zzzsrc';
+    StoreTask.sourceId(q11) <- 'zzz-11';
+    StoreTask.kind(q11) <- 'zzz-неизвестный';
+    StoreTask.siteCode(q11) <- 'zzzНовыйКод';
+    StoreTask.processRequest(q11);
+}
+NEW lp = StoreTask.CheckAsset {
+    StoreTask.assetId(lp) <- 'zzzsrc:zzzloop';
+    StoreTask.assetName(lp) <- 'ZZZ петля';
+    StoreTask.assetLatitude(lp) <- 1.0;
+    StoreTask.assetLongitude(lp) <- 1.0;
+    StoreTask.responsibleData(lp, StoreTask.objectRole('zzzIntakeRole')) <- who();
+}
+NEW q12 = StoreTask.TaskRequest {
+    StoreTask.source(q12) <- 'zzzsrc';
+    StoreTask.sourceId(q12) <- 'zzz-12';
+    StoreTask.kind(q12) <- 'zzz-temp';
+    StoreTask.siteCode(q12) <- 'zzzПетля';
+    StoreTask.objectCode(q12) <- 'zzzloop';
+    StoreTask.processRequest(q12);
+}
+APPLY NESTED LOCAL;
+
+StoreTask.doResolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-10'), site2());
+keptMapping() <- StoreTask.id(StoreTask.checkObject(StoreTask.siteMapping('zzzsrc', 'zzzb05')));
+keptReason() <- StoreTask.reason(StoreTask.taskRequest('zzzsrc', 'zzz-10'));
+keptTask() <- StoreTask.idTask(StoreTask.taskRequest('zzzsrc', 'zzz-10'));
+keptOutcome() <- StoreTask.resolveOutcome();
+
+StoreTask.doResolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-11'), site());
+newCodeMappings() <- GROUP SUM 1 IF StoreTask.source(StoreTask.SiteMapping m11) = 'zzzsrc' AND StoreTask.foreignCode(m11) = 'zzzНовыйКод';
+newCodeReason() <- StoreTask.reason(StoreTask.taskRequest('zzzsrc', 'zzz-11'));
+newCodeTask() <- StoreTask.idTask(StoreTask.taskRequest('zzzsrc', 'zzz-11'));
+newCodeOutcome() <- StoreTask.resolveOutcome();
+
+StoreTask.doResolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-12'), StoreTask.checkAsset('zzzsrc:zzzloop'));
+loopMappings() <- GROUP SUM 1 IF StoreTask.source(StoreTask.SiteMapping m12) = 'zzzsrc' AND StoreTask.foreignCode(m12) = 'zzzПетля';
+loopTasks() <- GROUP SUM 1 IF StoreTask.checkObject(StoreTask.Task t12) = StoreTask.checkAsset('zzzsrc:zzzloop');
+loopTask() <- StoreTask.idTask(StoreTask.taskRequest('zzzsrc', 'zzz-12'));
+loopParent() <- StoreTask.id(StoreTask.parentObject(StoreTask.checkAsset('zzzsrc:zzzloop')));
+loopReason() <- StoreTask.reason(StoreTask.taskRequest('zzzsrc', 'zzz-12'));
+loopOutcome() <- StoreTask.resolveOutcome();
 
 // --- 7. ручка: правило без типа и бланка — карантин, а не задача с пустым бланком ---
 Utils.stringToFile(r'{"source":"zzzsrc","sourceId":"zzz-7","kind":"zzz-noform","site":{"code":"' + StoreTask.id(site()) + r'"},"text":"ZZZ без бланка"}', 'UTF-8', 'json');
@@ -322,7 +411,7 @@ leftMappings() <- GROUP SUM 1 IF StoreTask.source(StoreTask.SiteMapping sm) = 'z
 // --- вердикт: ожидания из шапки ---
 LOCAL fails = STRING ();
 LOCAL n = INTEGER ();
-n() <- 27;
+n() <- 31;
 IF noSite() THEN fails() <- CONCAT '\n', fails(), 'noSite: ' + noSite();
 IF NOT integrationRole() THEN fails() <- CONCAT '\n', fails(), 'integrationRole: служебная роль без права приёма заявок';
 IF NOT noRightError() LIKE '%not permitted%' THEN
@@ -360,6 +449,22 @@ IF NOT quarantineLong() = 'objectCodeTooLong' THEN
 IF NOT resolvedTask() THEN fails() <- CONCAT '\n', fails(), 'resolvedTask: ручное сопоставление не доиграло заявку';
 IF NOT resolvedMapping() = StoreTask.id(site()) THEN
     fails() <- CONCAT '\n', fails(), 'resolvedMapping: ' + (OVERRIDE resolvedMapping(), 'NULL');
+IF NOT resolvedOutcome() LIKE 'Создана задача%' THEN
+    fails() <- CONCAT '\n', fails(), 'resolvedOutcome: ' + (OVERRIDE resolvedOutcome(), 'NULL');
+IF NOT keptMapping() = StoreTask.id(site()) OR keptTask() OR NOT keptReason() = 'noRule'
+        OR NOT (keptOutcome() LIKE '%сопоставление НЕ сохранено%' AND keptOutcome() LIKE '%Нет правила приёма%') THEN
+    fails() <- CONCAT '\n', fails(), 'keptMapping: ожидалось ' + StoreTask.id(site()) + ', получено ' + (OVERRIDE keptMapping(), 'NULL') +
+        ', задача ' + (OVERRIDE keptTask(), 'нет') + ', причина ' + (OVERRIDE keptReason(), 'NULL') + ', итог ' + (OVERRIDE keptOutcome(), 'NULL');
+IF newCodeMappings() OR newCodeTask() OR NOT newCodeReason() = 'siteNotMapped'
+        OR NOT (newCodeOutcome() LIKE '%сопоставление НЕ сохранено%' AND newCodeOutcome() LIKE '%Нет правила приёма%') THEN
+    fails() <- CONCAT '\n', fails(), 'newCodeMappings: строк ' + (OVERRIDE STRING(newCodeMappings()), '0') +
+        ', задача ' + (OVERRIDE newCodeTask(), 'нет') + ', причина ' + (OVERRIDE newCodeReason(), 'NULL') + ', итог ' + (OVERRIDE newCodeOutcome(), 'NULL');
+IF loopMappings() OR loopTasks() OR loopTask() OR loopParent() OR NOT loopReason() = 'siteNotMapped'
+        OR NOT loopOutcome() LIKE 'Задача не создана, сопоставление НЕ сохранено. %' THEN
+    fails() <- CONCAT '
+', fails(), 'loopOutcome: строк ' + (OVERRIDE STRING(loopMappings()), '0') + ', задач ' + (OVERRIDE STRING(loopTasks()), '0') +
+        ', задача ' + (OVERRIDE loopTask(), 'нет') + ', родитель ' + (OVERRIDE loopParent(), 'нет') + ', причина ' + (OVERRIDE loopReason(), 'NULL') +
+        ', итог ' + (OVERRIDE loopOutcome(), 'NULL');
 IF noFormError() OR NOT (noFormAnswer() LIKE '%"accepted":true%' AND noFormAnswer() LIKE '%"reason":"taskDenied"%') OR noFormAnswer() LIKE '%"taskId"%' THEN
     fails() <- CONCAT '\n', fails(), 'noFormAnswer: ' + (OVERRIDE noFormError(), noFormAnswer(), 'NULL');
 IF NOT noFormText() LIKE '%по бланку%' THEN
@@ -386,7 +491,10 @@ EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails(),
     quarantineSite = quarantineSite(), quarantineSiteTask = quarantineSiteTask(),
     quarantineRule = quarantineRule(), quarantineRuleTask = quarantineRuleTask(),
     quarantineLong = quarantineLong(),
-    resolvedTask = resolvedTask(), resolvedMapping = resolvedMapping(),
+    resolvedTask = resolvedTask(), resolvedMapping = resolvedMapping(), resolvedOutcome = resolvedOutcome(),
+    keptMapping = keptMapping(), keptReason = keptReason(), keptTask = keptTask(), keptOutcome = keptOutcome(),
+    newCodeMappings = newCodeMappings(), newCodeReason = newCodeReason(), newCodeTask = newCodeTask(), newCodeOutcome = newCodeOutcome(),
+    loopMappings = loopMappings(), loopTasks = loopTasks(), loopTask = loopTask(), loopParent = loopParent(), loopReason = loopReason(), loopOutcome = loopOutcome(),
     noFormAnswer = noFormAnswer(), noFormError = noFormError(), noFormText = noFormText(), noFormTasks = noFormTasks(),
     mismatchReason = mismatchReason(), mismatchTasks = mismatchTasks(),
     archivedReason = archivedReason(), archivedTask = archivedTask(),

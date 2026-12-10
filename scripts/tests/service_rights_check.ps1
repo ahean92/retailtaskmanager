@@ -17,7 +17,10 @@
 
     Что проверяется:
       I  «Создать задачу» по заявке: без права — разбор не перезапущен; с правом — перезапущен.
-         «Сопоставить площадку»: без права — сопоставления нет; администратор — есть;
+         «Сопоставить площадку» на заявке с правилом приёма: без права — ни сопоставления, ни задачи;
+         с правом «Администрировать интеграции», но без «Править шаблоны и справочники» — отказ
+         по праву на справочник, ни сопоставления, ни задачи; администратор — задача создана,
+         сопоставление записано;
       C  «Создать корректирующие задачи» на заполнении: без права — задач нет; с правом
          «Массовое создание задач» — созданы;
       G  «Сгенерировать сейчас»: без права «Править шаблоны и справочники» (обе узкие роли) —
@@ -103,7 +106,10 @@ NEW p = StoreTask.SchedulePlan { StoreTask.name(p) <- 'ZZZ T21 $stamp'; StoreTas
 NEW q = StoreTask.TaskRequest { StoreTask.source[StoreTask.TaskRequest](q) <- '$Src'; StoreTask.sourceId(q) <- '$stamp-1'; StoreTask.received(q) <- currentDateTime();
     StoreTask.reason[StoreTask.TaskRequest](q) <- 'zzzStale'; }
 NEW q = StoreTask.TaskRequest { StoreTask.source[StoreTask.TaskRequest](q) <- '$Src'; StoreTask.sourceId(q) <- '$stamp-2'; StoreTask.received(q) <- currentDateTime();
-    StoreTask.siteCode(q) <- '$P-site'; StoreTask.reason[StoreTask.TaskRequest](q) <- 'siteNotMapped'; }
+    StoreTask.kind[StoreTask.TaskRequest](q) <- '$stamp-2'; StoreTask.siteCode(q) <- '$P-site'; StoreTask.reason[StoreTask.TaskRequest](q) <- 'siteNotMapped'; }
+NEW ir = StoreTask.IntakeRule { StoreTask.source[StoreTask.IntakeRule](ir) <- '$Src'; StoreTask.kind[StoreTask.IntakeRule](ir) <- '$stamp-2';
+    StoreTask.name[StoreTask.IntakeRule](ir) <- 'ZZZ T21 разбор карантина'; StoreTask.type[StoreTask.IntakeRule](ir) <- StoreTask.issueTaskType();
+    StoreTask.deadlineDays[StoreTask.IntakeRule](ir) <- 1; StoreTask.assignedTo[StoreTask.IntakeRule](ir) <- $(& $userOf $L.none); }
 NEW d = StoreTask.PushDevice { StoreTask.token(d) <- '$Code'; StoreTask.performer[StoreTask.PushDevice](d) <- $(& $userOf $L.none); }
 APPLY NESTED LOCAL;
 EXPORT JSON FROM canceled = System.canceled(), msg = System.applyMessage(),
@@ -123,6 +129,7 @@ DELETE StoreTask.Execution z WHERE own(StoreTask.task(z));
 DELETE StoreTask.ScheduleLog l WHERE StoreTask.name(StoreTask.rule(l)) = 'ZZZ T21 $stamp';
 DELETE StoreTask.TaskRequest q WHERE StoreTask.source[StoreTask.TaskRequest](q) = '$Src';
 DELETE StoreTask.SiteMapping m WHERE StoreTask.source[StoreTask.SiteMapping](m) = '$Src';
+DELETE StoreTask.IntakeRule ir WHERE StoreTask.source[StoreTask.IntakeRule](ir) = '$Src';
 DELETE StoreTask.Task x WHERE own(x);
 DELETE StoreTask.SchedulePlan p WHERE StoreTask.name(p) = 'ZZZ T21 $stamp';
 DELETE StoreTask.PushDevice d WHERE StoreTask.token(d) = '$Code';
@@ -170,13 +177,20 @@ try {
     $r = & $reasonOf 1
     Check 'I.с правом «Администрировать интеграции» разбор перезапущен' ($r -eq 'noSiteCode') "причина: $r"
     $mapping = { (Eval "EXPORT JSON FROM m = StoreTask.assetId(StoreTask.checkObject(StoreTask.siteMapping('$Src', '$P-site')));").m }
+    $resolvedTask = { (Eval "EXPORT JSON FROM t = StoreTask.idTask(StoreTask.taskRequest('$Src', '$stamp-2'));").t }
     $site = "(GROUP MAX StoreTask.CheckAsset a IF StoreTask.assetId(a) = '$P-A')"
     EvalAs $L.none "StoreTask.resolveSite(StoreTask.taskRequest('$Src', '$stamp-2'), $site);"
     $m = & $mapping
-    Check 'I.без права «Сопоставить площадку» ничего не пишет' (-not $m) "сопоставление: $m"
+    $t = & $resolvedTask
+    Check 'I.без права «Сопоставить площадку» ничего не пишет' (-not $m -and -not $t) "сопоставление: $m, задача: $t"
+    EvalAs $L.int "StoreTask.resolveSite(StoreTask.taskRequest('$Src', '$stamp-2'), $site);"
+    $m = & $mapping
+    $t = & $resolvedTask
+    Check 'I.без права на справочники сопоставление не пишется и задача не создаётся' (-not $m -and -not $t) "сопоставление: $m, задача: $t"
     $null = Eval "StoreTask.resolveSite(StoreTask.taskRequest('$Src', '$stamp-2'), $site); EXPORT JSON FROM c = System.canceled();"
     $m = & $mapping
-    Check 'I.администратор сопоставляет площадку' ($m -eq "$P-A") "сопоставление: $m"
+    $t = & $resolvedTask
+    Check 'I.администратор сопоставляет площадку' ($m -eq "$P-A" -and $t) "сопоставление: $m, задача: $t"
 
     Write-Host '-- C. корректирующие по заполнению'
     $fill = "(GROUP MAX StoreTask.Filling e IF StoreTask.id(StoreTask.task(e)) = '$P-F1')"
