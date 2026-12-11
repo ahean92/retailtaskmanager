@@ -179,7 +179,8 @@ apiSetSimplePhoto (FILE body) {
         } ELSE {
             // индекс считается один раз: после записи photo он был бы уже «максимум + 2»
             aIndex() <- (OVERRIDE lastPhotoIndex(simpleByTask(aId())), 0) + 1;
-            photo(simpleByTask(aId()), aIndex()) <- IMAGEFILE(decode(aPhoto(), 'base64'));
+            uprightPhoto(IMAGEFILE(decode(aPhoto(), 'base64')));
+            photo(simpleByTask(aId()), aIndex()) <- uprightPhotoResult();
             clientId(simpleByTask(aId()), aIndex()) <- aClientId();
         }
         APPLY SERIALIZABLE;

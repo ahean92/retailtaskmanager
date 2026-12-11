@@ -1,0 +1,12 @@
+MODULE StoreTaskPhotoOrientation;
+
+NAMESPACE StoreTask;
+
+uprightPhotoResult = DATA LOCAL IMAGEFILE ();
+uprightJpeg INTERNAL 'lsfusion.solutions.storetask.photo.UprightJpegAction' (IMAGEFILE);
+
+uprightPhoto (IMAGEFILE img) {
+    uprightPhotoResult() <- NULL;
+    uprightJpeg(img);
+    uprightPhotoResult() <- OVERRIDE uprightPhotoResult(), img;
+}

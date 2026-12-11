@@ -8,7 +8,7 @@ MODULE SimpleExecution;
 // SystemEvents — onStarted: разовый перевод копий снимков в ссылки
 // StoreTaskRights — canAssign у «Передать отчёт»; StoreTaskColor — цвет подписи «Только просмотр»
 REQUIRE Execution, StoreTaskCore, StoreTaskForms, StoreTaskAccess, TaskComment, StoreTaskStatus, SystemEvents,
-        StoreTaskRights, StoreTaskColor;
+        StoreTaskRights, StoreTaskColor, StoreTaskPhotoOrientation;
 
 NAMESPACE StoreTask;
 
@@ -136,8 +136,10 @@ onStarted () + { linkExecutionPhotoCopies(); }
 // молча пропадала. Индекс — как у ручки телефона (apiSetSimplePhoto): от ПОСЛЕДНЕГО
 // существующего, а не от счётчика.
 addPhoto 'Добавить фото' (SimpleExecution e) {
-    INPUT img = IMAGEFILE DO
-        photo(e, (OVERRIDE lastPhotoIndex(e), 0) + 1) <- img;
+    INPUT img = IMAGEFILE DO {
+        uprightPhoto(img);
+        photo(e, (OVERRIDE lastPhotoIndex(e), 0) + 1) <- uprightPhotoResult();
+    }
 }
 
 // Завершённый и чужой отчёт — только просмотр (Execution.viewOnly), как у бланка

@@ -7,7 +7,7 @@ MODULE FillingForm;
 // просмотра (viewOnly) и передача; Field, Template — разделы и пункты бланка (транзитивному
 // REQUIRE не доверять)
 REQUIRE FillingResult, FillingValue, StoreTaskForms, StoreTaskAccess, StoreTaskRights,
-        StoreTaskColor, Execution, Field, Template;
+        StoreTaskColor, Execution, Field, Template, StoreTaskPhotoOrientation;
 
 NAMESPACE StoreTask;
 
@@ -29,8 +29,10 @@ backgroundPrevNonconformity (Filling e, Field f) = rgb(TaskColor.dangerSubtle) I
 // отдельным диалогом, а не редактором ячейки, — для остальных built-in классов это
 // была бы ошибка времени выполнения.
 addPhoto 'Добавить' (Filling e, Field f) {
-    INPUT img = IMAGEFILE DO
-        photo(e, f, (OVERRIDE lastPhotoIndex(e, f), 0) + 1) <- img;
+    INPUT img = IMAGEFILE DO {
+        uprightPhoto(img);
+        photo(e, f, (OVERRIDE lastPhotoIndex(e, f), 0) + 1) <- uprightPhotoResult();
+    }
 }
 
 // поштучно и без уплотнения — зеркало apiDeleteFieldPhoto; ключ клиента стирается вместе

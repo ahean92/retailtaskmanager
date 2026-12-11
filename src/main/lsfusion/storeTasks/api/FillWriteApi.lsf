@@ -279,8 +279,8 @@ apiSetFieldPhoto (FILE body) {
         } ELSE {
             // индекс считается один раз: после записи photo он был бы уже «максимум + 2»
             aIndex() <- (OVERRIDE lastPhotoIndex(fillingByTask(aId()), answerField(aId(), aField())), 0) + 1;
-            photo(fillingByTask(aId()), answerField(aId(), aField()), aIndex()) <-
-                IMAGEFILE(decode(aPhoto(), 'base64'));
+            uprightPhoto(IMAGEFILE(decode(aPhoto(), 'base64')));
+            photo(fillingByTask(aId()), answerField(aId(), aField()), aIndex()) <- uprightPhotoResult();
             clientId(fillingByTask(aId()), answerField(aId(), aField()), aIndex()) <- aClientId();
         }
         APPLY SERIALIZABLE;
