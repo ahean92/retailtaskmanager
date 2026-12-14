@@ -115,12 +115,13 @@ quarantined 'В карантине' (TaskRequest r) = TRUE IF reason(r) AND NOT 
 denial 'Почему задача не создаётся' = DATA ISTRING[250] (TaskRequest);
 
 nameReason 'Причина' (TaskRequest r) = CASE
-    WHEN reason(r) = 'noSiteCode' THEN 'В заявке нет кода площадки'
+    WHEN reason(r) = 'noSiteCode' THEN 'В заявке нет кода площадки (у письма — в теме нет кода или их несколько)'
     WHEN reason(r) = 'siteNotMapped' THEN 'Площадка не сопоставлена'
-    WHEN reason(r) = 'noRule' THEN 'Нет правила приёма на этот вид события'
+    WHEN reason(r) = 'noRule' THEN 'Нет правила приёма на этот вид события (у письма — ни слова правила в теме, ни правила по умолчанию у ящика)'
     WHEN reason(r) = 'objectCodeTooLong' THEN 'Код объекта с префиксом источника длиннее 30 символов'
     WHEN reason(r) = 'templateNotPublished' THEN 'Бланк правила не опубликован: он в архиве или это черновик редакции'
     WHEN reason(r) = 'taskDenied' THEN 'Правило не даёт задачу: ' + denial(r)
+    WHEN reason(r) = 'unknownSender' THEN 'Адрес отправителя не совпал ровно с одним исполнителем'
     ELSE reason(r);
 
 // Статус вычисляется из фактов, а не хранится рядом с ними: хранимый статус однажды

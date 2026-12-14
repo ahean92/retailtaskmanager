@@ -76,6 +76,7 @@ $suite = @(
     @{ Name = 'task_rules_check';           Host = '62' }
     @{ Name = 'familiarize_check';          Host = '62' }
     @{ Name = 'intake_check';               Host = '62' }
+    @{ Name = 'mail_intake_check';          Host = '62' }
     @{ Name = 'rules_check';                Host = '62' }
     @{ Name = 'template_publish_check';     Host = '62' }
     @{ Name = 'hypothesis_check';           Host = '62' }

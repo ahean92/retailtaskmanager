@@ -20,7 +20,18 @@ NAMESPACE StoreTask;
 // HTTP рядом нет.
 
 // Правило, по которому принимается заявка. Архивное не применяется (см. IntakeRule).
-rule (TaskRequest r) = activeIntakeRule(source(r), kind(r));
+// Канон выбирает правило ключом (источник, вид события); адаптер, у которого правило выбирается
+// иначе, подставляет своё в matchedRule (почта — по слову из темы, EmailIntake). Подстановка —
+// вычисляемое свойство, а не записанное в заявку значение: правило, заведённое после того, как
+// заявка легла в карантин с noRule, подхватывает и повтор разбора с формы.
+matchedRule = ABSTRACT VALUE IntakeRule (TaskRequest);
+rule (TaskRequest r) = OVERRIDE matchedRule(r), activeIntakeRule(source(r), kind(r));
+
+// Отказ адаптера (почта — unknownSender) проверяется первым, раньше площадки и правила: заявка
+// от чужого — не та, у которой надо искать площадку, а причина «нет кода площадки» увела бы
+// разбирающего не туда. Вычисляемое, как и matchedRule: внесли адрес исполнителю — повтор
+// разбора с формы проходит дальше.
+adapterReason = ABSTRACT VALUE ISTRING[30] (TaskRequest);
 nameRule 'Правило приёма' (TaskRequest r) = name(rule(r));
 
 // --- ключ прибора, приехавшего в заявке ---
@@ -59,6 +70,15 @@ originText (TaskRequest r) = 'Заявка ' + source(r) + ' № ' + sourceId(r)
 descriptionText (TaskRequest r) = CONCAT '<br>',
     text(r), measureText(r), occurredText(r), originText(r);
 
+// --- оформление задачи адаптером ---
+// То, чего в каноне нет, кладёт адаптер своего источника: почта — имя из темы, описание из
+// текста письма, отправителя автором, вложения файлами задачи. Шов внутри processRequest, а не в
+// приёме адаптера: повтор разбора с формы и доигрывание из карантина обязаны давать то же
+// оформление, что и первый приём. Отказ, известный до создания задачи, адаптер отдаёт в
+// adapterReason; отказ при оформлении — причиной в reason(r), задача тогда удаляется в той же
+// сессии, как при createDenied.
+fillTask 'Оформить задачу заявки' ABSTRACT LIST (TaskRequest);
+
 // ===== Разбор =====
 // Идемпотентно по построению: заявка с уже созданной задачей выходит первым же оператором,
 // поэтому и повтор от источника, и кнопка с формы, и доигрывание из карантина безопасны.
@@ -80,6 +100,7 @@ processRequest (TaskRequest r) {
     // Карантин, а не отказ: источник не должен ретраить то, что мы приняли. Порядок
     // проверок — как человек читает заявку сверху вниз; каждая причина названа кодом,
     // по которому её потом отбирают на форме разбора.
+    IF adapterReason(r) THEN { reason(r) <- adapterReason(r); RETURN; }
     IF NOT siteCode(r) THEN { reason(r) <- 'noSiteCode'; RETURN; }
     IF NOT site(r) THEN { reason(r) <- 'siteNotMapped'; RETURN; }
     IF NOT rule(r) THEN { reason(r) <- 'noRule'; RETURN; }
@@ -151,6 +172,9 @@ processRequest (TaskRequest r) {
         denial(r) <- createDenied(task(r));
         reason(r) <- 'taskDenied';
         DELETE Task t WHERE t = task(r);
+    } ELSE {
+        fillTask(r);
+        IF reason(r) THEN DELETE Task t WHERE t = task(r);
     }
 }
 
@@ -238,6 +262,8 @@ FORM intakeQuarantine 'Разбор карантина'
     PROPERTIES(r) READONLY received, source, sourceId, kind, siteCode, objectName, nameReason, text
     FILTERS quarantined(r)
     ORDERS received(r)
+    // причину устранили в справочниках (правило, адрес, бланк) — повтор разбора прямо отсюда
+    PROPERTIES(r) retryRequest TOOLBAR
 
     OBJECTS o = CheckObject
     PROPERTIES(o) READONLY id, name, address

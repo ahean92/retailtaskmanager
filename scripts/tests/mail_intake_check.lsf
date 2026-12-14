@@ -1,0 +1,463 @@
+// ===== Приём задач почтой (EmailIntake, #38170) — проверки приёмки без живого ящика =====
+//   curl -u admin: -H "Content-Type: text/plain; charset=utf-8" \
+//        --data-binary @scripts/tests/mail_intake_check.lsf http://<стенд>/eval/action
+//
+// Письма заводятся платформенным importEML — тем же путём, каким их кладёт приём с сервера, —
+// у синтетических учётных записей без хоста: регламент receiveIntakeMail их не принимает (нет
+// receiveHost), а только разбирает. Синтетика помечена «zzzmail» (учётки, правила, пользователи)
+// и словом ZZZM38170 в темах писем; в конце удаляется. Только для новой базы своего сервера:
+// регламент разбирает ВСЕ новые письма ящиков с признаком.
+//
+// Учётки: A — с признаком и правилом по умолчанию; B — с признаком без правила по умолчанию;
+// C — без признака. Правила: «zzzmail» и «ZZZПРОТЕЧКА» — по слову, «по умолчанию» — без слова.
+//
+// Ожидание:
+//   noSite                 отсутствует — в каталоге есть расположение
+//   regulation             есть — задание «ESB:Задачи — приём почты» завелось при старте; на время
+//                          проверки оно выключается (см. ниже) и в уборке возвращается как было
+//   subjDecoded            тема m1 раскодирована платформой как написана
+//   t1Rule                 'zzzmail-2' — победило самое длинное слово (в теме оба)
+//   t1Name                 тема m1; t1Author — автор письма; t1Assignee — исполнитель правила
+//   t1Deadline             сегодня (срок правила 0); t1Files — 2 (вложение и .eml)
+//   t1Descr                текст письма и адрес отправителя; без CSS и без разметки
+//   t1Notified             1 — исполнителю ушло уведомление о назначении
+//   t2Rule                 'zzzmail-def' — «ZZZMAIL2» не слово «zzzmail», сработало правило ящика
+//   t2Deadline             сегодня + 3; t2Descr — обе строки простого письма
+//   m13Text                текст письма Gmail с телефона (строка вложена в строку блоком <div>) —
+//                          'Первая строка⏎Вторая строка⏎⏎После пустой строки', строки не склеены
+//   t2Html                 описание абзацами: строка — <p>, пустая — <p><br></p>, без <br> внутри
+//                          абзаца (веб-клиент 6.3 его выбрасывает и склеивает строки)
+//   runTwiceTasks          1 — второй прогон регламента второй задачи не дал
+//   retryTasks             1 — «Создать задачу» и «Создать задачу по письму» повторно — тоже
+//   q3Reason 'noRule', q3After — задача после правила по умолчанию у ящика B
+//   q4Reason 'noSiteCode', q4After — задача после «Указать площадку», q4SiteCode — код площадки,
+//   q4Name — тема (оформление то же, что из регламента)
+//   q5Reason 'unknownSender', q5Task отсутствует, q5After — задача после внесения адреса,
+//   q5Author — внесённый исполнитель
+//   q12Reason 'unknownSender' — чужой адрес без кода площадки: отправитель проверяется раньше кода
+//   s6 'autoReply', s7 'deliveryReport', s8 'notificationReply', s9 'ownMailbox'; serviceRequests
+//   отсутствует — у служебных писем нет заявок, а значит, их нет и в «Разборе карантина»
+//   oldRequest, noFlagRequest отсутствуют — история ящика и ящик без признака не принимаются
+//   sinceSet               есть — установка признака ящику C поставила «Принимает письма с»
+//   sinceLeft              отсутствует — снятие признака в уборке очистило «Принимает письма с»
+//   deleteCanceled, left* отсутствуют — уборка прошла
+
+LOCAL noSite = TEXT ();
+LOCAL subjDecoded = TEXT ();
+LOCAL t1Rule = TEXT ();
+LOCAL t1Name = TEXT ();
+LOCAL t1Author = TEXT ();
+LOCAL t1Assignee = TEXT ();
+LOCAL t1Deadline = DATE ();
+LOCAL t1Files = INTEGER ();
+LOCAL t1Descr = TEXT ();
+LOCAL t1Notified = INTEGER ();
+LOCAL t2Rule = TEXT ();
+LOCAL t2Deadline = DATE ();
+LOCAL t2Descr = TEXT ();
+LOCAL t2Html = TEXT ();
+LOCAL m13Text = TEXT ();
+LOCAL runTwiceTasks = INTEGER ();
+LOCAL retryTasks = INTEGER ();
+LOCAL q3Reason = TEXT ();
+LOCAL q3After = TEXT ();
+LOCAL q4Reason = TEXT ();
+LOCAL q4After = TEXT ();
+LOCAL q4SiteCode = TEXT ();
+LOCAL q4Name = TEXT ();
+LOCAL q5Reason = TEXT ();
+LOCAL q5Task = TEXT ();
+LOCAL q5After = TEXT ();
+LOCAL q5Author = TEXT ();
+LOCAL q12Reason = TEXT ();
+LOCAL s6 = TEXT ();
+LOCAL s7 = TEXT ();
+LOCAL s8 = TEXT ();
+LOCAL s9 = TEXT ();
+LOCAL serviceRequests = INTEGER ();
+LOCAL oldRequest = TEXT ();
+LOCAL noFlagRequest = TEXT ();
+LOCAL errors = TEXT ();
+LOCAL sinceSet = DATETIME ();
+LOCAL sinceLeft = DATETIME ();
+LOCAL deleteCanceled = TEXT ();
+LOCAL leftTasks = INTEGER ();
+LOCAL leftRequests = INTEGER ();
+LOCAL leftAccounts = INTEGER ();
+LOCAL leftRules = INTEGER ();
+LOCAL leftUsers = INTEGER ();
+
+LOCAL regTask = Scheduler.UserScheduledTask ();
+LOCAL regActive = BOOLEAN ();
+LOCAL site = StoreTask.CheckObject ();
+LOCAL accA = Email.Account ();
+LOCAL accB = Email.Account ();
+LOCAL accC = Email.Account ();
+LOCAL exec = CustomUser ();
+LOCAL author = CustomUser ();
+LOCAL t1 = StoreTask.Task ();
+LOCAL n1 = StoreTask.Notification ();
+LOCAL eml = TEXT ();
+LOCAL head = TEXT ();
+LOCAL subj1 = TEXT ();
+
+site() <- GROUP LAST StoreTask.CheckObject o ORDER DESC StoreTask.id(o), o
+    WHERE StoreTask.isSite(o) AND StoreTask.id(o);
+IF NOT site() THEN
+    noSite() <- 'В каталоге нет ни одного расположения с кодом и координатами — проверять приём не на чем.';
+
+// Регламент приёма на время проверки выключается: крутясь раз в минуту, он разбирал бы те же
+// письма параллельно сценарию (две сессии на одно письмо — одна упирается в уникальность заявки)
+// и между шагами уборки. Прежнее состояние возвращается в уборке.
+regTask() <- GROUP MAX Scheduler.UserScheduledTask t IF Scheduler.name(t) = 'ESB:Задачи — приём почты';
+regActive() <- Scheduler.active(regTask());
+Scheduler.active(regTask()) <- NULL;
+APPLY NESTED LOCAL;
+
+// --- синтетика: исполнитель, автор, учётки, правила ---
+NEW u = CustomUser { login(u) <- 'zzzmail.exec'; firstName(u) <- 'ZZZ'; lastName(u) <- 'Исполнитель'; Authentication.email(u) <- 'zzzmail.exec@example.test'; }
+NEW u = CustomUser { login(u) <- 'zzzmail.author'; firstName(u) <- 'ZZZ'; lastName(u) <- 'Автор'; Authentication.email(u) <- 'ZZZMail.Author@Example.test'; }
+APPLY NESTED LOCAL;
+exec() <- GROUP MAX CustomUser c IF login(c) = 'zzzmail.exec';
+author() <- GROUP MAX CustomUser c IF login(c) = 'zzzmail.author';
+
+NEW r = StoreTask.IntakeRule {
+    StoreTask.source(r) <- 'email';
+    StoreTask.kind(r) <- 'zzzmail-1';
+    StoreTask.name(r) <- 'ZZZMAIL короткое слово';
+    StoreTask.word(r) <- 'zzzmail';
+    StoreTask.type(r) <- StoreTask.issueTaskType();
+    StoreTask.deadlineDays(r) <- 5;
+    StoreTask.assignedTo(r) <- exec();
+}
+NEW r = StoreTask.IntakeRule {
+    StoreTask.source(r) <- 'email';
+    StoreTask.kind(r) <- 'zzzmail-2';
+    StoreTask.name(r) <- 'ZZZMAIL протечка';
+    StoreTask.word(r) <- 'ZZZПРОТЕЧКА';
+    StoreTask.type(r) <- StoreTask.issueTaskType();
+    StoreTask.priority(r) <- StoreTask.taskPriority('urgent');
+    StoreTask.deadlineDays(r) <- 0;
+    StoreTask.assignedTo(r) <- exec();
+}
+NEW r = StoreTask.IntakeRule {
+    StoreTask.source(r) <- 'email';
+    StoreTask.kind(r) <- 'zzzmail-def';
+    StoreTask.name(r) <- 'ZZZMAIL по умолчанию';
+    StoreTask.type(r) <- StoreTask.issueTaskType();
+    StoreTask.deadlineDays(r) <- 3;
+    StoreTask.assignedTo(r) <- exec();
+}
+APPLY NESTED LOCAL;
+
+// История ящика отсекается моментом установки признака; он ставится явно на сутки назад, чтобы
+// письма с датой «сейчас» в любом поясе сервера считались новыми.
+NEW a = Email.Account {
+    Email.name(a) <- 'zzzmail-a@example.test';
+    Email.fromAddress(a) <- 'zzzmail-a@example.test';
+    StoreTask.acceptsTasks(a) <- TRUE;
+    StoreTask.intakeSince(a) <- sumSeconds(currentDateTime(), LONG(-86400));
+    StoreTask.defaultRule(a) <- GROUP MAX StoreTask.IntakeRule x IF StoreTask.kind(x) = 'zzzmail-def';
+}
+NEW a = Email.Account {
+    Email.name(a) <- 'zzzmail-b@example.test';
+    StoreTask.acceptsTasks(a) <- TRUE;
+    StoreTask.intakeSince(a) <- sumSeconds(currentDateTime(), LONG(-86400));
+}
+NEW a = Email.Account {
+    Email.name(a) <- 'zzzmail-c@example.test';
+}
+APPLY NESTED LOCAL;
+accA() <- GROUP MAX Email.Account a IF Email.name(a) = 'zzzmail-a@example.test';
+accB() <- GROUP MAX Email.Account a IF Email.name(a) = 'zzzmail-b@example.test';
+accC() <- GROUP MAX Email.Account a IF Email.name(a) = 'zzzmail-c@example.test';
+
+// --- письма ---
+// Тема — RFC 2047 (UTF-8, base64): сырой UTF-8 в заголовке javax.mail прочитал бы как Latin-1.
+// Дата — «сейчас» с поясом +0000: сдвиг пояса меньше суток, на которые отодвинут intakeSince.
+head() <- 'Date: ' + toChar(currentDateTime(), 'DD Mon YYYY HH24:MI:SS') + ' +0000\r\nMIME-Version: 1.0\r\n';
+subj1() <- 'ZZZMAIL: ZZZПРОТЕЧКА в магазине ' + StoreTask.id(site()) + ' ZZZM38170';
+
+// m1: оба слова правил, код площадки, HTML со стилем, вложение
+eml() <- 'From: ZZZ Автор <zzzmail.author@example.test>\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING(subj1())) + '?=\r\n'
+    + 'Content-Type: multipart/mixed; boundary=zzzb1\r\n\r\n'
+    + '--zzzb1\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n'
+    + r'<html><head><style>.x{color:red}</style></head><body><p class="x">ZZZ течёт&nbsp;кровля</p>' + '\r\n'
+    + r'<!-- zzz comment --><p>Вторая строка</p></body></html>' + '\r\n'
+    + '--zzzb1\r\nContent-Type: text/plain; name=zzz-act.txt\r\nContent-Disposition: attachment; filename=zzz-act.txt\r\n\r\n'
+    + 'hello\r\n--zzzb1--\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(1), Utils.resultFile());
+
+// m2: «ZZZMAIL2» — не слово «zzzmail»; простой текст — правило по умолчанию ящика
+eml() <- 'From: zzzmail.author@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZMAIL2 просьба ' + StoreTask.id(site()) + ' ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n'
+    + 'ZZZ просьба первая строка\r\n\r\n\r\n\r\nстрока2 <zzz@example.test>\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(2), Utils.resultFile());
+
+// m3: ящик B без правила по умолчанию, слов правил нет
+eml() <- 'From: zzzmail.author@example.test\r\nTo: zzzmail-b@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZ без правила ' + StoreTask.id(site()) + ' ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m3\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accB(), LONG(3), Utils.resultFile());
+
+// m4: слово правила, но кода площадки нет
+eml() <- 'From: zzzmail.author@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZПРОТЕЧКА без площадки ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m4\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(4), Utils.resultFile());
+
+// m5: чужой адрес
+eml() <- 'From: zzzmail.stranger@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZПРОТЕЧКА чужой ' + StoreTask.id(site()) + ' ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m5\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(5), Utils.resultFile());
+
+// m12: чужой адрес и нет кода площадки — причина «чужой», а не «нет кода»
+eml() <- 'From: zzzmail.spam@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZПРОТЕЧКА спам ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m12\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(12), Utils.resultFile());
+
+// m6: автоответ (по заголовку Auto-Submitted)
+eml() <- 'From: zzzmail.author@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Auto-Submitted: auto-replied\r\n'
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('Re: ZZZПРОТЕЧКА ' + StoreTask.id(site()) + ' ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m6 я в отпуске\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(6), Utils.resultFile());
+
+// m7: отчёт о недоставке
+eml() <- 'From: mailer-daemon@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: Undelivered Mail Returned to Sender ZZZM38170\r\n'
+    + 'Content-Type: multipart/report; report-type=delivery-status; boundary=zzzb7\r\n\r\n'
+    + '--zzzb7\r\nContent-Type: text/plain\r\n\r\nZZZ m7 could not be delivered\r\n--zzzb7--\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(7), Utils.resultFile());
+
+// m9: письмо с адреса самого ящика
+eml() <- 'From: zzzmail-a@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZПРОТЕЧКА петля ' + StoreTask.id(site()) + ' ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m9\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(9), Utils.resultFile());
+
+// m10: старое письмо — история ящика
+eml() <- 'From: zzzmail.author@example.test\r\nTo: zzzmail-a@example.test\r\nDate: 01 Jan 2001 10:00:00 +0000\r\nMIME-Version: 1.0\r\n'
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZПРОТЕЧКА старое ' + StoreTask.id(site()) + ' ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m10\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(10), Utils.resultFile());
+
+// m11: ящик без признака
+eml() <- 'From: zzzmail.author@example.test\r\nTo: zzzmail-c@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('ZZZПРОТЕЧКА без признака ' + StoreTask.id(site()) + ' ZZZM38170')) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m11\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accC(), LONG(11), Utils.resultFile());
+
+// m13: разметка Gmail с телефона — следующая строка вложена в предыдущую блоком. Ящик C без
+// признака: задачей письмо не станет, проверяется только текст письма.
+eml() <- 'From: zzzmail.author@example.test\r\nTo: zzzmail-c@example.test\r\n' + head()
+    + 'Subject: ZZZ m13 ZZZM38170\r\n'
+    + 'Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n'
+    + r'<div dir="auto">Первая строка<div dir="auto">Вторая строка</div><div dir="auto"><br></div><div dir="auto">После пустой строки</div></div>' + '\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accC(), LONG(13), Utils.resultFile());
+m13Text() <- StoreTask.plainText(Email.emailAccountUID(accC(), LONG(13)));
+
+// --- регламент: два прогона подряд ---
+StoreTask.receiveIntakeMail();
+StoreTask.receiveIntakeMail();
+
+subjDecoded() <- Email.subject(Email.emailAccountUID(accA(), LONG(1)));
+t1() <- StoreTask.task(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(1))));
+t1Rule() <- StoreTask.kind(StoreTask.rule(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(1)))));
+t1Name() <- StoreTask.name(t1());
+t1Author() <- StoreTask.id(StoreTask.author(t1()));
+t1Assignee() <- StoreTask.id(StoreTask.assignedTo(t1()));
+t1Deadline() <- StoreTask.deadline(t1());
+t1Files() <- GROUP SUM 1 IF StoreTask.task(StoreTask.TaskFile f) = t1()
+    AND ((StoreTask.extension(f) = 'txt' AND StoreTask.name(f) = 'zzz-act') OR StoreTask.extension(f) = 'eml');
+t1Descr() <- StoreTask.plainDescription(t1());
+n1() <- GROUP MAX StoreTask.Notification n IF StoreTask.task(n) = t1() AND StoreTask.performer(n) = exec()
+    AND StoreTask.id(StoreTask.event(n)) = 'taskAssigned';
+t1Notified() <- GROUP SUM 1 IF StoreTask.task(StoreTask.Notification n) = t1() AND StoreTask.performer(n) = exec()
+    AND StoreTask.id(StoreTask.event(n)) = 'taskAssigned';
+
+t2Rule() <- StoreTask.kind(StoreTask.rule(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(2)))));
+t2Deadline() <- StoreTask.deadline(StoreTask.task(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(2)))));
+t2Descr() <- StoreTask.plainDescription(StoreTask.task(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(2)))));
+t2Html() <- STRING(StoreTask.description(StoreTask.task(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(2))))));
+
+runTwiceTasks() <- GROUP SUM 1 IF StoreTask.name(StoreTask.Task t) = subj1();
+
+q3Reason() <- StoreTask.reason(StoreTask.taskRequest(Email.emailAccountUID(accB(), LONG(3))));
+q4Reason() <- StoreTask.reason(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(4))));
+q5Reason() <- StoreTask.reason(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(5))));
+q5Task() <- StoreTask.idTask(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(5))));
+q12Reason() <- StoreTask.reason(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(12))));
+s6() <- StoreTask.serviceReason(Email.emailAccountUID(accA(), LONG(6)));
+s7() <- StoreTask.serviceReason(Email.emailAccountUID(accA(), LONG(7)));
+s9() <- StoreTask.serviceReason(Email.emailAccountUID(accA(), LONG(9)));
+oldRequest() <- OVERRIDE STRING(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(10)))),
+    StoreTask.serviceReason(Email.emailAccountUID(accA(), LONG(10)));
+noFlagRequest() <- OVERRIDE STRING(StoreTask.taskRequest(Email.emailAccountUID(accC(), LONG(11)))),
+    StoreTask.serviceReason(Email.emailAccountUID(accC(), LONG(11)));
+
+// --- m8: ответ на уведомление о назначении задачи m1 ---
+// Почтовый канал на событие назначения по умолчанию выключен — доставка, ушедшая исполнителю
+// письмом, заводится руками, как её записал бы диспетчер.
+IF n1() THEN {
+    NEW d = StoreTask.Delivery {
+        StoreTask.notification(d) <- n1();
+        StoreTask.channel(d) <- StoreTask.emailChannel();
+        StoreTask.revision(d) <- 38170;
+        StoreTask.sent(d) <- currentDateTime();
+    }
+    APPLY NESTED LOCAL;
+}
+eml() <- 'From: zzzmail.exec@example.test\r\nTo: zzzmail-a@example.test\r\n' + head()
+    + 'Subject: =?UTF-8?B?' + Utils.encodeBase64Unchunked(STRING('RE: Fwd: ' + StoreTask.title(n1()))) + '?=\r\n'
+    + 'Content-Type: text/plain; charset=utf-8\r\n\r\nZZZ m8 принято, ZZZM38170\r\n';
+Utils.stringToFile(eml(), 'UTF-8', 'eml');
+Email.importEML(accA(), LONG(8), Utils.resultFile());
+StoreTask.receiveIntakeMail();
+s8() <- StoreTask.serviceReason(Email.emailAccountUID(accA(), LONG(8)));
+
+serviceRequests() <- GROUP SUM 1 IF StoreTask.email(StoreTask.TaskRequest r) = Email.emailAccountUID(accA(), LONG(6))
+    OR StoreTask.email(r) = Email.emailAccountUID(accA(), LONG(7)) OR StoreTask.email(r) = Email.emailAccountUID(accA(), LONG(8))
+    OR StoreTask.email(r) = Email.emailAccountUID(accA(), LONG(9));
+
+// --- доигрывание карантина ---
+// m3: ящику B дали правило по умолчанию — «Создать задачу» его подхватывает
+StoreTask.defaultRule(accB()) <- GROUP MAX StoreTask.IntakeRule x IF StoreTask.kind(x) = 'zzzmail-def';
+APPLY NESTED LOCAL;
+StoreTask.retryRequest(StoreTask.taskRequest(Email.emailAccountUID(accB(), LONG(3))));
+q3After() <- StoreTask.idTask(StoreTask.taskRequest(Email.emailAccountUID(accB(), LONG(3))));
+
+// m4: площадку указал человек
+StoreTask.specifySite(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(4))), site());
+q4After() <- StoreTask.idTask(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(4))));
+q4SiteCode() <- StoreTask.siteCode(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(4))));
+q4Name() <- StoreTask.name(StoreTask.task(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(4)))));
+
+// m5: адрес внесли исполнителю (в другом регистре) — задача с автором
+NEW u = CustomUser { login(u) <- 'zzzmail.late'; firstName(u) <- 'ZZZ'; lastName(u) <- 'Поздний'; Authentication.email(u) <- 'ZZZMail.Stranger@example.test'; }
+APPLY NESTED LOCAL;
+StoreTask.retryRequest(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(5))));
+q5After() <- StoreTask.idTask(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(5))));
+q5Author() <- StoreTask.id(StoreTask.author(StoreTask.task(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(5))))));
+
+// повторные нажатия по уже созданной задаче
+StoreTask.retryRequest(StoreTask.taskRequest(Email.emailAccountUID(accA(), LONG(1))));
+StoreTask.retryEmail(Email.emailAccountUID(accA(), LONG(1)));
+StoreTask.receiveIntakeMail();
+retryTasks() <- GROUP SUM 1 IF StoreTask.name(StoreTask.Task t) = subj1();
+
+errors() <- GROUP CONCAT (STRING[50](LONG(Email.Email e)) + ': ' + StoreTask.intakeError(e)), '; ' ORDER e
+    WHERE StoreTask.intakeError(e) AND Email.name(Email.account(e)) LIKE 'zzzmail-%';
+
+// Момент «Принимает письма с» ставится сам при установке признака (A и B заводятся с явным
+// моментом). Письмо m11 ящика C получено раньше — заявкой не становится.
+StoreTask.acceptsTasks(accC()) <- TRUE;
+APPLY NESTED LOCAL;
+sinceSet() <- StoreTask.intakeSince(accC());
+
+// --- уборка ---
+// Двумя применениями: констрейнт «нельзя удалить исполнителя с открытыми задачами» смотрит
+// задачи на начало сессии, и удалённые в той же сессии его не снимают. Поэтому сначала
+// уведомления, задачи и заявки, потом учётки, правила и пользователи. Признак с ящиков
+// снимается в первом же применении: письмо без заявки снова стало бы «новым».
+StoreTask.acceptsTasks(Email.Account a) <- NULL WHERE Email.name(a) LIKE 'zzzmail-%';
+DELETE StoreTask.Notification n WHERE StoreTask.name(StoreTask.task(n)) LIKE '%ZZZM38170%'
+    OR (GROUP SUM 1 IF login(CustomUser c) LIKE 'zzzmail.%' AND StoreTask.performer(n) = c);
+DELETE StoreTask.Task t WHERE StoreTask.name(t) LIKE '%ZZZM38170%';
+DELETE StoreTask.TaskRequest r WHERE Email.name(Email.account(StoreTask.email(r))) LIKE 'zzzmail-%';
+APPLY NESTED LOCAL;
+deleteCanceled() <- System.applyMessage() IF System.canceled();
+sinceLeft() <- OVERRIDE StoreTask.intakeSince(accA()), StoreTask.intakeSince(accC());
+DELETE Email.Account a WHERE Email.name(a) LIKE 'zzzmail-%';
+DELETE StoreTask.IntakeRule ir WHERE StoreTask.kind(ir) LIKE 'zzzmail-%';
+DELETE CustomUser c WHERE login(c) LIKE 'zzzmail.%';
+Scheduler.active(regTask()) <- regActive();
+APPLY NESTED LOCAL;
+IF System.canceled() THEN deleteCanceled() <- CONCAT '\n', deleteCanceled(), System.applyMessage();
+
+leftTasks() <- GROUP SUM 1 IF StoreTask.name(StoreTask.Task t) LIKE '%ZZZM38170%';
+leftRequests() <- GROUP SUM 1 IF StoreTask.source(StoreTask.TaskRequest r) = 'email' AND NOT StoreTask.email(r);
+leftAccounts() <- GROUP SUM 1 IF Email.name(Email.Account a) LIKE 'zzzmail-%';
+leftRules() <- GROUP SUM 1 IF StoreTask.kind(StoreTask.IntakeRule ir) LIKE 'zzzmail-%';
+leftUsers() <- GROUP SUM 1 IF login(CustomUser c) LIKE 'zzzmail.%';
+
+// --- вердикт ---
+LOCAL fails = STRING ();
+LOCAL n = INTEGER ();
+n() <- 37;
+IF noSite() THEN fails() <- CONCAT '\n', fails(), 'noSite: ' + noSite();
+IF NOT regTask() THEN fails() <- CONCAT '\n', fails(), 'regulation: задание «ESB:Задачи — приём почты» не заведено при старте';
+IF errors() THEN fails() <- CONCAT '\n', fails(), 'errors: ' + errors();
+IF NOT subjDecoded() = subj1() THEN fails() <- CONCAT '\n', fails(), 'subjDecoded: ' + (OVERRIDE subjDecoded(), 'NULL');
+IF NOT t1Rule() = 'zzzmail-2' THEN fails() <- CONCAT '\n', fails(), 't1Rule: ' + (OVERRIDE t1Rule(), 'NULL');
+IF NOT t1Name() = subj1() THEN fails() <- CONCAT '\n', fails(), 't1Name: ' + (OVERRIDE t1Name(), 'NULL');
+IF NOT t1Author() = 'zzzmail.author' THEN fails() <- CONCAT '\n', fails(), 't1Author: ' + (OVERRIDE t1Author(), 'NULL');
+IF NOT t1Assignee() = 'zzzmail.exec' THEN fails() <- CONCAT '\n', fails(), 't1Assignee: ' + (OVERRIDE t1Assignee(), 'NULL');
+IF NOT t1Deadline() = currentDate() THEN fails() <- CONCAT '\n', fails(), 't1Deadline: ' + (OVERRIDE STRING(t1Deadline()), 'NULL');
+IF NOT t1Files() = 2 THEN fails() <- CONCAT '\n', fails(), 't1Files: ' + (OVERRIDE STRING(t1Files()), 'NULL');
+IF NOT (t1Descr() LIKE '%ZZZ течёт кровля%' AND t1Descr() LIKE '%Вторая строка%' AND t1Descr() LIKE '%zzzmail.author@example.test%')
+    OR t1Descr() LIKE '%color%' OR t1Descr() LIKE '%<%' OR t1Descr() LIKE '%zzz comment%' THEN
+    fails() <- CONCAT '\n', fails(), 't1Descr: ' + (OVERRIDE t1Descr(), 'NULL');
+IF NOT t1Notified() = 1 THEN fails() <- CONCAT '\n', fails(), 't1Notified: ' + (OVERRIDE STRING(t1Notified()), 'NULL');
+IF NOT t2Rule() = 'zzzmail-def' THEN fails() <- CONCAT '\n', fails(), 't2Rule: ' + (OVERRIDE t2Rule(), 'NULL');
+IF NOT t2Deadline() = sum(currentDate(), 3) THEN fails() <- CONCAT '\n', fails(), 't2Deadline: ' + (OVERRIDE STRING(t2Deadline()), 'NULL');
+IF NOT (t2Descr() LIKE '%первая строка%' AND t2Descr() LIKE '%строка2 <zzz@example.test>%') OR t2Descr() LIKE '%первая строка\n\n\n%' THEN
+    fails() <- CONCAT '\n', fails(), 't2Descr: ' + (OVERRIDE t2Descr(), 'NULL');
+IF NOT m13Text() = 'Первая строка\nВторая строка\n\nПосле пустой строки' THEN
+    fails() <- CONCAT '\n', fails(), 'm13Text: ' + (OVERRIDE m13Text(), 'NULL');
+IF NOT (t2Html() LIKE '<p>%</p><p><br></p><p>От: %</p>') OR replace(t2Html(), '<p><br></p>', '') LIKE '%<br>%' THEN
+    fails() <- CONCAT '\n', fails(), 't2Html: ' + (OVERRIDE t2Html(), 'NULL');
+IF NOT runTwiceTasks() = 1 THEN fails() <- CONCAT '\n', fails(), 'runTwiceTasks: ' + (OVERRIDE STRING(runTwiceTasks()), 'NULL');
+IF NOT retryTasks() = 1 THEN fails() <- CONCAT '\n', fails(), 'retryTasks: ' + (OVERRIDE STRING(retryTasks()), 'NULL');
+IF NOT q3Reason() = 'noRule' THEN fails() <- CONCAT '\n', fails(), 'q3Reason: ' + (OVERRIDE q3Reason(), 'NULL');
+IF NOT q3After() THEN fails() <- CONCAT '\n', fails(), 'q3After: правило по умолчанию не доиграло заявку';
+IF NOT q4Reason() = 'noSiteCode' THEN fails() <- CONCAT '\n', fails(), 'q4Reason: ' + (OVERRIDE q4Reason(), 'NULL');
+IF NOT q4After() THEN fails() <- CONCAT '\n', fails(), 'q4After: указанная площадка не доиграла заявку';
+IF NOT q4SiteCode() = StoreTask.id(site()) THEN fails() <- CONCAT '\n', fails(), 'q4SiteCode: ' + (OVERRIDE q4SiteCode(), 'NULL');
+IF NOT q4Name() = 'ZZZПРОТЕЧКА без площадки ZZZM38170' THEN fails() <- CONCAT '\n', fails(), 'q4Name: ' + (OVERRIDE q4Name(), 'NULL');
+IF NOT q5Reason() = 'unknownSender' OR q5Task() THEN fails() <- CONCAT '\n', fails(), 'q5Reason: ' + (OVERRIDE q5Reason(), 'NULL') + (', задача ' + q5Task());
+IF NOT q5After() THEN fails() <- CONCAT '\n', fails(), 'q5After: адрес внесён, задача не создана';
+IF NOT q5Author() = 'zzzmail.late' THEN fails() <- CONCAT '\n', fails(), 'q5Author: ' + (OVERRIDE q5Author(), 'NULL');
+IF NOT q12Reason() = 'unknownSender' THEN fails() <- CONCAT '\n', fails(), 'q12Reason: ' + (OVERRIDE q12Reason(), 'NULL');
+IF NOT s6() = 'autoReply' THEN fails() <- CONCAT '\n', fails(), 's6: ' + (OVERRIDE s6(), 'NULL');
+IF NOT s7() = 'deliveryReport' THEN fails() <- CONCAT '\n', fails(), 's7: ' + (OVERRIDE s7(), 'NULL');
+IF NOT s8() = 'notificationReply' THEN fails() <- CONCAT '\n', fails(), 's8: ' + (OVERRIDE s8(), 'NULL');
+IF NOT s9() = 'ownMailbox' THEN fails() <- CONCAT '\n', fails(), 's9: ' + (OVERRIDE s9(), 'NULL');
+IF serviceRequests() THEN fails() <- CONCAT '\n', fails(), 'serviceRequests: у служебных писем есть заявки';
+IF oldRequest() OR noFlagRequest() THEN
+    fails() <- CONCAT '\n', fails(), 'oldRequest/noFlagRequest: ' + (OVERRIDE oldRequest(), noFlagRequest());
+IF NOT sinceSet() THEN fails() <- CONCAT '\n', fails(), 'sinceSet: признак поставлен, «Принимает письма с» пусто';
+IF sinceLeft() THEN fails() <- CONCAT '\n', fails(), 'sinceLeft: признак снят, «Принимает письма с» осталось ' + STRING(sinceLeft());
+IF deleteCanceled() OR leftTasks() OR leftRequests() OR leftAccounts() OR leftRules() OR leftUsers() THEN
+    fails() <- CONCAT '\n', fails(), 'уборка: ' + (OVERRIDE deleteCanceled(), 'синтетика осталась');
+
+EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails(),
+    noSite = noSite(), regulation = (TRUE IF regTask()), errors = errors(), subjDecoded = subjDecoded(),
+    t1Rule = t1Rule(), t1Name = t1Name(), t1Author = t1Author(), t1Assignee = t1Assignee(),
+    t1Deadline = t1Deadline(), t1Files = t1Files(), t1Descr = t1Descr(), t1Notified = t1Notified(),
+    t2Rule = t2Rule(), t2Deadline = t2Deadline(), t2Descr = t2Descr(), t2Html = t2Html(), m13Text = m13Text(),
+    runTwiceTasks = runTwiceTasks(), retryTasks = retryTasks(),
+    q3Reason = q3Reason(), q3After = q3After(),
+    q4Reason = q4Reason(), q4After = q4After(), q4SiteCode = q4SiteCode(), q4Name = q4Name(),
+    q5Reason = q5Reason(), q5Task = q5Task(), q5After = q5After(), q5Author = q5Author(), q12Reason = q12Reason(),
+    s6 = s6(), s7 = s7(), s8 = s8(), s9 = s9(), serviceRequests = serviceRequests(),
+    oldRequest = oldRequest(), noFlagRequest = noFlagRequest(),
+    sinceSet = sinceSet(), sinceLeft = sinceLeft(), deleteCanceled = deleteCanceled(),
+    leftTasks = leftTasks(), leftRequests = leftRequests(), leftAccounts = leftAccounts(),
+    leftRules = leftRules(), leftUsers = leftUsers();

@@ -22,8 +22,11 @@ MODULE StoreTaskStandalone;
 // сообщение чата не даёт пуша.
 // StoreTaskHypothesisLib — гипотезы, тоже опция хоста: код проверки исполняется на рабочей
 // базе, и хост без гипотез этой возможности не несёт. Демо показывает всё — берёт.
+// EmailIntake — приём задач почтой, модуль вне пакетов: хост подключает его сам, когда приём
+// почты нужен. Здесь он подключён ещё и затем, чтобы его проверял каждый старт.
 REQUIRE StoreTaskLib, StoreTaskChatLib, NotificationChat, StoreTaskHypothesisLib, Authentication, ObjectDimensionValue, ScorecardDemo, IntakeDemo, SubjectStock,
-        TaskPerformer, CheckObject, CheckAsset, ObjectRole, RefValue, PrintDemo, StoreTaskRights, ServiceAccount, Eval;
+        TaskPerformer, CheckObject, CheckAsset, ObjectRole, RefValue, PrintDemo, StoreTaskRights, ServiceAccount, Eval,
+        EmailIntake;
 
 NAMESPACE StoreTask;
 
