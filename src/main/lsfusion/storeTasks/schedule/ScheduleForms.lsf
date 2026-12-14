@@ -130,9 +130,11 @@ cellText 'Задача' (CheckObject o, DATE d) =
 // Row filter over a date interval: a store belongs on the calendar iff it has any
 // task or planned period landing within the interval. Same filters as the coloured
 // cells, so what appears matches what's shown.
-hasActivityInInterval (CheckObject o, INTERVAL[DATE] i) =
-    GROUP SUM 1 IF iterate(DATE d, from(i), to(i))
-                AND (taskAt(o, d) OR plannedAt(o, d));
+hasTaskInInterval (CheckObject o, INTERVAL[DATE] i) =
+    GROUP MAX 1 IF iterate(DATE d, from(i), to(i)) AND taskAt(o, d);
+
+hasPlanInInterval (CheckObject o, INTERVAL[DATE] i) =
+    GROUP MAX 1 IF iterate(DATE d, from(i), to(i)) AND plannedAt(o, d);
 
 // --- category picker helper ---
 // categoryId is a plain ISTRING because storing the id keeps the rule stable across a
@@ -310,7 +312,7 @@ FORM scheduleOverview 'График проверок'
                   BACKGROUND backgroundAt(o, d)
                   ON CHANGE openTaskAt(o, d)
 
-    FILTERS   hasActivityInInterval(o, dates) AND name(o)
+    FILTERS   (hasTaskInInterval(o, dates) OR hasPlanInInterval(o, dates)) AND name(o)
               AND (NOT categoryFilter() OR category(o) = categoryFilter())
     ORDERS    name(o)
 
