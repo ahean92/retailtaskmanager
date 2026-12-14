@@ -496,7 +496,14 @@ In the order you meet them:
    widening "who sees this task" is a `participant` implementation (step 3). The right
    «Видеть все задачи» works on the desktop only: the phone's task list (`apiTasks`,
    `api/TaskListApi.lsf`) selects by `participant` alone, so on the phone a supervisor
-   with that right sees only the tasks they take part in.
+   with that right sees only the tasks they take part in. The phone's «Прошлая проверка»
+   line on the home screen and the reads of a check by object (`apiExecutionInfo`,
+   `apiExecutionBundle`, `apiFieldPhoto` with `objectId`) are gated by the role right
+   «Видеть прошлые проверки» (`seePastChecks`; default data grants it to the `executor`,
+   `supervisor` and system administrator roles; `apiHome` tells the phone with a `pastCheck`
+   key, 0 or 1). Without it the server answers 403, with it the check is still refused when
+   its task is not visible to the caller; the past check opened from a task's own form and
+   the result of a task awaiting the caller's decision are not affected.
 
 ### Where hosts differ, and why it bites
 

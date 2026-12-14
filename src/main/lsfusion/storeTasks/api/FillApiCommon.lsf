@@ -7,11 +7,12 @@ MODULE FillApiCommon;
 // Resolution — Resolution/code; StoreTaskCore — Task, taskByAnyId; CheckObject —
 // checkObject(id); TaskPerformer — currentPerformer (canRead), id/name(TaskPerformer) в
 // отказе «кто заполняет» (#37349);
-// StoreTaskAccess — taskVisible (объектный вход чтения); StoreTaskTextUtils — dateTimeText
+// StoreTaskAccess — taskVisible (объектный вход чтения); StoreTaskRights — canSeePastChecks
+// (объектный режим только с правом роли); StoreTaskTextUtils — dateTimeText
 // в отказе «кто заполняет» (#37349) (транзитивному REQUIRE не доверять)
 // StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
 REQUIRE ApiCommon, Filling, Execution, FillRow, Field, Column, Resolution, StoreTaskCore, CheckObject,
-        TaskPerformer, StoreTaskAccess, StoreTaskTextUtils, StoreTaskRefusal;
+        TaskPerformer, StoreTaskAccess, StoreTaskRights, StoreTaskTextUtils, StoreTaskRefusal;
 
 NAMESPACE StoreTask;
 
@@ -127,11 +128,13 @@ requireFillWrite (STRING[50] id) {
 }
 
 // Гвард и отказ читающих ручек в трёх режимах адресации (#36778): задачные режимы —
-// canView (исполнитель, а с #37157 и принимающий — ApiCommon), объектный — видимость задачи
-// найденной проверки (taskVisible), а без проверки на объекте — любой исполнитель (см. requestedFilling).
+// canView (исполнитель, а с #37157 и принимающий — ApiCommon), объектный — право роли
+// «Видеть прошлые проверки» (canSeePastChecks), затем видимость задачи найденной проверки
+// (taskVisible), а без проверки на объекте — любой исполнитель с правом (см. requestedFilling).
 canRead (STRING[50] id, ISTRING[30] objectId) =
-    IF objectId THEN (TRUE IF currentPerformer() AND (NOT requestedFilling(id, NULL, objectId)
-                                                       OR taskVisible(task(requestedFilling(id, NULL, objectId)))))
+    IF objectId THEN (TRUE IF currentPerformer() AND canSeePastChecks()
+                       AND (NOT requestedFilling(id, NULL, objectId)
+                            OR taskVisible(task(requestedFilling(id, NULL, objectId)))))
     ELSE canView(id);
 
 denyRead (STRING[50] id, ISTRING[30] objectId) {
@@ -141,6 +144,7 @@ denyRead (STRING[50] id, ISTRING[30] objectId) {
         // currentPerformer пуст, поэтому проверка блокировки идёт раньше
         WHEN callerLocked() THEN denyLocked();
         WHEN NOT currentPerformer() THEN denyNotPerformer();
+        WHEN NOT canSeePastChecks() THEN denyRight('Видеть прошлые проверки');
         ELSE {
             statusHttpTo() <- 403;
             EXPORT JSON FROM error = 'forbidden',

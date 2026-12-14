@@ -104,6 +104,7 @@ $suite = @(
     @{ Name = 'service_rights_check';       Host = '62'; Kind = 'ps1' }
     @{ Name = 'notification_daily_check';   Host = '62'; Kind = 'ps1' }
     @{ Name = 'chat_group_check';           Host = '62'; Kind = 'ps1' }
+    @{ Name = 'past_checks_api_check';      Host = '62'; Kind = 'ps1' }
 )
 
 # из командной строки (-File) список приходит одной строкой «a,b»

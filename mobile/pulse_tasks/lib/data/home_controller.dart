@@ -134,17 +134,23 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
       // («сегодня сделано N из M» над списком задач) сервер считает и без блоков —
       // их берём, остальное остаётся прежним.
       if (layout.isEmpty) {
-        if (layout.todayDone == null && layout.todayTotal == null) return;
+        if (layout.todayDone == null &&
+            layout.todayTotal == null &&
+            layout.pastCheck == null) {
+          return;
+        }
         layout = HomeLayout(
             blocks: this.layout.blocks,
             objects: this.layout.objects,
             todayDone: layout.todayDone,
-            todayTotal: layout.todayTotal);
+            todayTotal: layout.todayTotal,
+            pastCheck: layout.pastCheck);
       }
       this.layout = layout;
       await db.cache.saveHome(
           jsonEncode(layout.toJson()), DateTime.now().toIso8601String());
       notifyListeners();
+      await refreshObjectPastLine();
     } catch (_) {
       // offline or refused — the cached layout stands
     }
@@ -543,7 +549,7 @@ class HomeController extends ChangeNotifier with QuietAfterDispose {
   Future<void> refreshObjectPastLine() async {
     final db = base.db;
     final obj = objectId;
-    if (db == null || obj == null) {
+    if (db == null || obj == null || !layout.canSeePastChecks) {
       objectPastCheck = null;
       notifyListeners();
       return;

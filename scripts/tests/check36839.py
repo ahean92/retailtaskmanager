@@ -69,6 +69,10 @@ IF NOT (GROUP SUM 1 IF CustomUser u AND login(u) = r'{u2}') THEN
 APPLY;
 setSHA256Password((GROUP MAX CustomUser u IF login(u) = r'{u1}'), r'{u1}');
 setSHA256Password((GROUP MAX CustomUser u IF login(u) = r'{u2}'), r'{u2}');
+IF NOT userRoleSID(r'zzz36839-past') THEN
+    NEW r = UserRole {{ sid(r) <- r'zzz36839-past'; name(r) <- r'ZZZ36839'; StoreTask.seePastChecks(r) <- TRUE; }}
+APPLY;
+mainRole[User]((GROUP MAX CustomUser c IF login(c) = r'{u1}')) <- userRoleSID(r'zzz36839-past');
 APPLY;
 EXPORT FROM canceled = System.canceled(), msg = System.applyMessage();
 """.format(u1=U1, u2=U2)
@@ -201,11 +205,12 @@ def main():
           'HTTP %s %s' % (st, short(body)))
 
     st, body = get_api('apiExecutionInfo', t2, '?objectId=' + obj_id)
-    check('7', U2 + ' читает бланк по objectId = 403', st == 403,
-          'HTTP %s %s' % (st, short(body) if st != 403 else ''))
+    check('7', U2 + ' без права читает по objectId = 403 с текстом права',
+          st == 403 and 'Видеть прошлые проверки' in body,
+          'HTTP %s %s' % (st, short(body)))
 
     st, body = get_api('apiExecutionInfo', t1, '?objectId=' + obj_id)
-    check('8', U1 + ' читает бланк по objectId = 200', st == 200,
+    check('8', U1 + ' с правом и видимой задачей проверки читает по objectId = 200', st == 200,
           'HTTP %s %s' % (st, short(body) if st != 200 else ''))
 
     st = json.loads(eval_lsf(STATE))

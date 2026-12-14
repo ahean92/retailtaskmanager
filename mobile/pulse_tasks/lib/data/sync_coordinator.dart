@@ -388,7 +388,7 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
         }
       }
       final obj = home.objectId;
-      if (obj != null) {
+      if (obj != null && home.layout.canSeePastChecks) {
         await PastFillController.prefetch(db, api, objectId: obj);
       }
       await home.refreshObjectPastLine(); // notifies

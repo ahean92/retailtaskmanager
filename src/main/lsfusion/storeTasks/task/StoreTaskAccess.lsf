@@ -82,6 +82,7 @@ grantSupervisorRights (UserRole r) {
     closeForeignTask(r) <- TRUE;
     seeCoordinates(r) <- TRUE;
     createTaskBatch(r) <- TRUE;
+    seePastChecks(r) <- TRUE;
 }
 
 grantAdminRights (UserRole r) {
@@ -93,11 +94,16 @@ grantAdminRights (UserRole r) {
     editTemplates(r) <- TRUE;
     editSettings(r) <- TRUE;
     seeCoordinates(r) <- TRUE;
+    seePastChecks(r) <- TRUE;
+}
+
+grantExecutorRights (UserRole r) {
+    seePastChecks(r) <- TRUE;
 }
 
 seedRequiredData () + {
     IF NOT userRoleSID('executor') THEN
-        NEW r = UserRole { sid(r) <- 'executor'; name(r) <- 'Исполнитель'; }
+        NEW r = UserRole { sid(r) <- 'executor'; name(r) <- 'Исполнитель'; grantExecutorRights(r); }
     IF NOT userRoleSID('supervisor') THEN
         NEW r = UserRole {
             sid(r) <- 'supervisor';
@@ -107,6 +113,8 @@ seedRequiredData () + {
 }
 
 grantDefaultRights () {
+    FOR UserRole r = userRoleSID('executor') DO
+        grantExecutorRights(r);
     FOR UserRole r = userRoleSID('supervisor') DO
         grantSupervisorRights(r);
     FOR UserRole r = systemAdminRole() DO

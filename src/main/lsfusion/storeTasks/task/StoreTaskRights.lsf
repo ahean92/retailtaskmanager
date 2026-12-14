@@ -17,6 +17,7 @@ isSystemAdmin (User u) = has(u, systemAdminRole());
 @addRoleApplicationSetting(seeCoordinates, 'Видеть журнал координат', BOOLEAN);
 @addRoleApplicationSetting(createTaskBatch, 'Массовое создание задач', BOOLEAN);
 @addRoleApplicationSetting(allowMetricImport, 'Разрешить импорт показателей извне (apiSetMetric)', BOOLEAN);
+@addRoleApplicationSetting(seePastChecks, 'Видеть прошлые проверки', BOOLEAN);
 // Служебное у интеграций: заявки внешних систем с их телами, карантин, устройства для пуша
 // с токенами, ручки подбора для AI, отдающие весь справочник. Это работа того, кто
 // настраивает обмен, а не любого, кому виден пункт меню; по умолчанию — администратор.
@@ -32,6 +33,7 @@ canSeeCoordinates () = isSystemAdmin() OR (GROUP SUM 1 IF seeCoordinates(UserRol
 canCreateBatch () = isSystemAdmin() OR (GROUP SUM 1 IF createTaskBatch(UserRole r) AND has(currentUser(), r));
 allowMetricImport () = GROUP SUM 1 IF allowMetricImport(UserRole r) AND has(currentUser(), r);
 canAdminIntegrations () = isSystemAdmin() OR (GROUP SUM 1 IF adminIntegrations(UserRole r) AND has(currentUser(), r));
+canSeePastChecks () = isSystemAdmin() OR (GROUP SUM 1 IF seePastChecks(UserRole r) AND has(currentUser(), r));
 
 // Открытие служебной формы интеграций. Пункт меню скрыт тем же условием, а проверка на
 // открытии закрывает остальные пути — открытие формы по имени и выбор из списка.

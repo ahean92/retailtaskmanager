@@ -27,14 +27,18 @@ class HomeLayout {
   /// при нуле задач на сегодня строка не рисуется.
   final int? todayDone;
   final int? todayTotal;
+  final int? pastCheck;
 
   const HomeLayout(
       {this.blocks = const [],
       this.objects = const [],
       this.todayDone,
-      this.todayTotal});
+      this.todayTotal,
+      this.pastCheck});
 
   bool get isEmpty => blocks.isEmpty;
+
+  bool get canSeePastChecks => pastCheck != 0;
 
   /// True when at least one visible block is broken down by object — that is what makes
   /// the store selector worth showing.
@@ -51,6 +55,7 @@ class HomeLayout {
         objects: jsonList(j['objects'], HomeObject.fromJson),
         todayDone: jsonNum(j['todayDone'])?.toInt(),
         todayTotal: jsonNum(j['todayTotal'])?.toInt(),
+        pastCheck: jsonNum(j['pastCheck'])?.toInt(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -59,6 +64,7 @@ class HomeLayout {
           'objects': objects.map((o) => o.toJson()).toList(),
         if (todayDone != null) 'todayDone': todayDone,
         if (todayTotal != null) 'todayTotal': todayTotal,
+        if (pastCheck != null) 'pastCheck': pastCheck,
       };
 }
 

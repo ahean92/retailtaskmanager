@@ -5,7 +5,7 @@ MODULE HomeApi;
 // placeOf); StoreTaskCore —
 // opened/participant/checkObject в отборе объектов главной (#37047); TaskPerformer —
 // currentPerformer в гварде apiObjects; StoreTaskRights — allowMetricImport, право импорта
-// показателей; Authentication — currentUser()/currentUserLogin();
+// показателей, и canSeePastChecks (ключ pastCheck); Authentication — currentUser()/currentUserLogin();
 // Time — отметка времени показателя; ApiCommon — конвенции ручек и denyNotPerformer;
 // StoreTaskTakeover — holds (мои задачи на сегодня); CheckObjectAccess — available, какие
 // объекты исполнителю можно выбирать.
@@ -182,7 +182,8 @@ apiHome (DOUBLE lat, DOUBLE lon, ISTRING[30] objectId, STRING[10] scope) {
         todayDone = (OVERRIDE (GROUP SUM 1 IF holds(Task t, currentPerformer()) AND deadline(t) = currentDate()
                                              AND NOT canceledTask(t) AND (closed(t) OR onAcceptance(t))), 0),
         todayTotal = (OVERRIDE (GROUP SUM 1 IF holds(Task t, currentPerformer()) AND deadline(t) = currentDate()
-                                              AND NOT canceledTask(t)), 0);
+                                              AND NOT canceledTask(t)), 0),
+        pastCheck = (OVERRIDE (1 IF canSeePastChecks()), 0);
 } @@api;
 
 // --- полный каталог объектов для фоновой докачки на телефон (#37047) ---
