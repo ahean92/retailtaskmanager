@@ -2,7 +2,7 @@ MODULE FillingDesktopWorkspace;
 
 // Общий экран заполнения для desktop: компактный список пунктов слева и редактор
 // выбранного пункта справа. Базовые формы и правила записи остаются в fillable/.
-REQUIRE Execution, Filling, FillingHeader, Field, FieldType, FillOption,
+REQUIRE Execution, Filling, FillingForm, FillingHeader, Field, FieldType, FillOption,
         FillRowGrid, FillingDesktopEdit,
         StoreTaskColor, StoreTaskAccess, Corrective, SystemEvents, TemplateFormLayout;
 
@@ -26,6 +26,7 @@ desktopBooleanChoice (Filling e, Field f) = OVERRIDE
     (DesktopBooleanChoice.no IF boolValue(e, f) = TFALSE);
 
 setDesktopBooleanChoice (Filling e, Field f) {
+    IF NOT fillingDesktopEditable(e) THEN RETURN;
     INPUT c = desktopBooleanChoice(e, f) CHANGE LIST nameDesktopBooleanChoice(c)
         WHERE c IS DesktopBooleanChoice
         DO boolValue(e, f) <- IF c = DesktopBooleanChoice.yes THEN TTRUE ELSE TFALSE;
@@ -56,6 +57,7 @@ addDesktopPhotos (Filling e, Field f, JSON files) {
 }
 
 detachDesktopPhoto 'Открепить фото' (Filling e, Field f, INTEGER i) {
+    IF NOT fillingDesktopEditable(e) THEN RETURN;
     ASK 'Открепить это фото от ответа?' HEADER 'Открепить фото' DO {
         deletePhoto(e, f, i);
     }
@@ -129,40 +131,40 @@ EXTEND FORM filling
     PROPERTIES READONLY photoSrc = photo(e, df, photoIndex)
     PROPERTIES READONLY canDetachPhoto = desktopPhotoCanDetach(e, df, photoIndex)
     PROPERTIES GRID detachDesktopPhoto(e, df, photoIndex)
-        READONLYIF fillingDesktopReadOnly(e) SHOWIF NOT finished(e)
+        SHOWIF fillingDesktopEditable(e)
     FILTERS photo(e, df, photoIndex)
     PROPERTIES desktopNorm(e, df) READONLY
         SHOWIF norm(df) != '' AND norm(df) != '—' AND norm(df) != '-'
     PROPERTIES desktopFieldState(e, df) READONLY
         BACKGROUND desktopFieldStateBackground(e, df)
-    PROPERTIES answer(e, df) READONLY SHOWIF finished(e)
+    PROPERTIES answer(e, df) READONLY SHOWIF desktopFillingViewOnly(e)
         BACKGROUND desktopFieldStateBackground(e, df)
     PROPERTIES nameOptionValue(e, df)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF NOT finished(e) AND (type(df) = FieldType.scale OR type(df) = FieldType.choice)
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND (type(df) = FieldType.scale OR type(df) = FieldType.choice)
         SELECT 'dropdown'
     PROPERTIES numberValue(e, df)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF NOT finished(e) AND (type(df) = FieldType.number OR type(df) = FieldType.score)
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND (type(df) = FieldType.number OR type(df) = FieldType.score)
     PROPERTIES boolValue(e, df)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF NOT finished(e) AND type(df) = FieldType.boolean
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND type(df) = FieldType.boolean
     PROPERTIES textValue(e, df)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF NOT finished(e) AND (type(df) = FieldType.text
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND (type(df) = FieldType.text
             OR type(df) = FieldType.longtext OR type(df) = FieldType.scan)
     PROPERTIES dateValue(e, df)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF NOT finished(e) AND type(df) = FieldType.date
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND type(df) = FieldType.date
     PROPERTIES desktopBooleanChoice(e, df) ON CHANGE setDesktopBooleanChoice(e, df)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF NOT finished(e) AND type(df) = FieldType.boolean
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND type(df) = FieldType.boolean
         SELECT 'dropdown'
     PROPERTIES nameRefValue(e, df) READONLY
-        SHOWIF NOT finished(e) AND type(df) = FieldType.objectref AND NOT allowFreeSubject(df)
+        SHOWIF NOT desktopFillingViewOnly(e) AND type(df) = FieldType.objectref AND NOT allowFreeSubject(df)
     PROPERTIES refName(e, df) ON CHANGE clearFillingFieldRefLink(e, df)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF NOT finished(e) AND type(df) = FieldType.objectref AND allowFreeSubject(df)
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND type(df) = FieldType.objectref AND allowFreeSubject(df)
     PROPERTIES chooseFillingFieldRef(e, df)
         SHOWIF type(df) = FieldType.objectref AND fillingDesktopEditable(e)
     PROPERTIES clearFillingFieldRef(e, df)
@@ -171,7 +173,7 @@ EXTEND FORM filling
     PROPERTIES openFillingTable(e, df)
         SHOWIF type(df) = FieldType.table AND fillingDesktopEditable(e)
     PROPERTIES comment(e, df) NOIMAGE
-        READONLYIF finished(e) OR fillingDesktopReadOnly(e)
+        READONLYIF desktopFillingViewOnly(e)
     PROPERTIES prevAnswer(e, df) READONLY SHOWIF prevFilling(e)
         BACKGROUND backgroundPrevNonconformity(e, df)
     PROPERTIES prevNonconformity(e, df) READONLY SHOWIF prevFilling(e)
@@ -179,7 +181,7 @@ EXTEND FORM filling
     PROPERTIES desktopAddPhotos = '' CUSTOM 'fillingDesktopPhotoUpload' ON CHANGE {
         INPUT files = JSON DO addDesktopPhotos(e, df, files);
     } READONLYIF NOT fillingDesktopEditable(e)
-        SHOWIF NOT finished(e)
+        SHOWIF NOT desktopFillingViewOnly(e)
     PROPERTIES needsEvidence(e, df) READONLY SHOWIF needsEvidence(e, df)
         BACKGROUND backgroundEvidence(e, df)
     PROPERTIES itemScore(e, df) READONLY SHOWIF scored(df),
@@ -234,7 +236,7 @@ DESIGN filling {
                 horizontal = TRUE;
                 class = 'filling-desktop-actions';
                 MOVE PROPERTY(finish(e));
-                MOVE PROPERTY(transferFilling(e));
+                MOVE PROPERTY(transferExecution(e));
             }
         }
         roles {

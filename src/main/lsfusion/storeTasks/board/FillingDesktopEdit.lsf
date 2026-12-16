@@ -2,15 +2,17 @@ MODULE FillingDesktopEdit;
 
 // Filling and its desktop form; Field and FieldType — reference fields; FillRow, Column,
 // ColumnCalc and FillOption — editable table rows and cells; StoreTaskAccess — task visibility.
-REQUIRE Execution, Filling, Field, FieldType, FillRow, Column, ColumnCalc, FillOption,
+REQUIRE Execution, Filling, FillingForm, Field, FieldType, FillRow, Column, ColumnCalc, FillOption,
         RefValue, StoreTaskAccess, FillRowGrid;
 
 NAMESPACE StoreTask;
 
 fillingDesktopReadOnly = ABSTRACT CASE BOOLEAN (Filling);
 
-fillingDesktopEditable (Filling e) = taskVisible(task(e)) AND NOT finished(e)
-    AND IF fillingDesktopReadOnly(e) THEN NULL ELSE TRUE;
+// Учитываем владельца выполнения в ЕСБ и дополнительные ограничения доски.
+desktopFillingViewOnly (Filling e) = viewOnly(e) OR fillingDesktopReadOnly(e);
+
+fillingDesktopEditable (Filling e) = taskVisible(task(e)) AND NOT desktopFillingViewOnly(e);
 
 clearFillingFieldRefLink (Filling e, Field f) {
     refValue(e, f) <- NULL;
@@ -25,7 +27,7 @@ chooseFillingFieldRef (Filling e, Field f) {
         MESSAGE 'Завершённое заполнение доступно только для просмотра';
         RETURN;
     }
-    IF fillingDesktopReadOnly(e) THEN {
+    IF desktopFillingViewOnly(e) THEN {
         MESSAGE 'Бланк может заполнять только назначенный исполнитель';
         RETURN;
     }
@@ -50,7 +52,7 @@ clearFillingFieldRef (Filling e, Field f) {
         MESSAGE 'Завершённое заполнение доступно только для просмотра';
         RETURN;
     }
-    IF fillingDesktopReadOnly(e) THEN {
+    IF desktopFillingViewOnly(e) THEN {
         MESSAGE 'Бланк может заполнять только назначенный исполнитель';
         RETURN;
     }
@@ -75,7 +77,7 @@ addFillingTableRow 'Добавить строку' (Filling e, Field f) {
         MESSAGE 'Завершённое заполнение доступно только для просмотра';
         RETURN;
     }
-    IF fillingDesktopReadOnly(e) THEN {
+    IF desktopFillingViewOnly(e) THEN {
         MESSAGE 'Бланк может заполнять только назначенный исполнитель';
         RETURN;
     }
@@ -103,7 +105,7 @@ chooseFillingRowSubject 'Выбрать предмет' (FillRow r) {
         MESSAGE 'Завершённое заполнение доступно только для просмотра';
         RETURN;
     }
-    IF fillingDesktopReadOnly(filling(r)) THEN {
+    IF desktopFillingViewOnly(filling(r)) THEN {
         MESSAGE 'Бланк может заполнять только назначенный исполнитель';
         RETURN;
     }
@@ -124,7 +126,7 @@ deleteFillingTableRow 'Удалить строку' (FillRow r) {
         MESSAGE 'Завершённое заполнение доступно только для просмотра';
         RETURN;
     }
-    IF fillingDesktopReadOnly(filling(r)) THEN {
+    IF desktopFillingViewOnly(filling(r)) THEN {
         MESSAGE 'Бланк может заполнять только назначенный исполнитель';
         RETURN;
     }
@@ -133,7 +135,7 @@ deleteFillingTableRow 'Удалить строку' (FillRow r) {
 
 DESIGN filling {
     PROPERTY(nameRefValue(e, fld)) {
-        showIf = NOT finished(e) AND NOT allowFreeSubject(fld);
+        showIf = NOT desktopFillingViewOnly(e) AND NOT allowFreeSubject(fld);
     }
 }
 
@@ -151,9 +153,9 @@ FORM fillingDesktopTable 'Табличное поле'
 
     OBJECTS r = FillRow
     PROPERTIES(r) READONLY index, name,
-        subjectCode READONLYIF fillingDesktopReadOnly(e) OR finished(e),
+        subjectCode READONLYIF desktopFillingViewOnly(e),
         subjectName ON CHANGE clearFillingRowSubjectLink(r)
-            READONLYIF fillingDesktopReadOnly(e) OR finished(e) OR NOT allowFreeSubject(fld)
+            READONLYIF desktopFillingViewOnly(e) OR NOT allowFreeSubject(fld)
             SHOWIF allowFreeSubject(fld),
         chooseFillingRowSubject SHOWIF subjectKind(fld) AND fillingDesktopEditable(e),
         deleteFillingTableRow TOOLBAR SHOWIF fillingDesktopEditable(e)
@@ -162,16 +164,16 @@ FORM fillingDesktopTable 'Табличное поле'
             OR NOT (type(c) = FieldType.number OR type(c) = FieldType.text OR type(c) = FieldType.scan
                 OR type(c) = FieldType.scale OR type(c) = FieldType.choice OR type(c) = FieldType.date)
     PROPERTIES cellNumber(r, c) COLUMNS (c) HEADER name(c)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        READONLYIF desktopFillingViewOnly(e)
         SHOWIF type(c) = FieldType.number AND NOT readonly(c) AND NOT calcKind(c)
     PROPERTIES cellText(r, c) COLUMNS (c) HEADER name(c)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        READONLYIF desktopFillingViewOnly(e)
         SHOWIF (type(c) = FieldType.text OR type(c) = FieldType.scan) AND NOT readonly(c) AND NOT calcKind(c)
     PROPERTIES nameCellOption(r, c) COLUMNS (c) HEADER name(c)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        READONLYIF desktopFillingViewOnly(e)
         SHOWIF (type(c) = FieldType.scale OR type(c) = FieldType.choice) AND NOT readonly(c) AND NOT calcKind(c)
     PROPERTIES cellDate(r, c) COLUMNS (c) HEADER name(c)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        READONLYIF desktopFillingViewOnly(e)
         SHOWIF type(c) = FieldType.date AND NOT readonly(c) AND NOT calcKind(c)
     FILTERS filling(r) = e AND tableField(r) = fld
     ORDERS index(r)
@@ -188,7 +190,7 @@ openFillingTable (Filling e, Field f) {
         MESSAGE 'Завершённое заполнение доступно только для просмотра';
         RETURN;
     }
-    IF fillingDesktopReadOnly(e) THEN {
+    IF desktopFillingViewOnly(e) THEN {
         MESSAGE 'Бланк может заполнять только назначенный исполнитель';
         RETURN;
     }
@@ -201,8 +203,8 @@ openFillingTable (Filling e, Field f) {
 
 EXTEND FORM filling
     PROPERTIES refName(e, fld) ON CHANGE clearFillingFieldRefLink(e, fld)
-        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
-        SHOWIF type(fld) = FieldType.objectref AND allowFreeSubject(fld)
+        READONLYIF desktopFillingViewOnly(e)
+        SHOWIF NOT desktopFillingViewOnly(e) AND type(fld) = FieldType.objectref AND allowFreeSubject(fld)
     PROPERTIES chooseFillingFieldRef(e, fld)
         SHOWIF type(fld) = FieldType.objectref AND fillingDesktopEditable(e)
     PROPERTIES clearFillingFieldRef(e, fld)
