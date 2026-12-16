@@ -53,8 +53,16 @@ changeBoardTaskServiceTemplate (Task t) {
     INPUT f = boardTaskServiceTemplate(t) CHANGE LIST name(f)
         WHERE boardTaskServiceTemplateSelectable(t, f)
         DO {
-            IF board(t) AND NOT boardProjectServiceAvailable(project(board(t)), f, checkObject(t)) THEN
+            // В форме создания доска заблокирована, а скрытый объект ограничивает выбор следующей услуги.
+            IF boardTaskCreationActive(t) AND NOT f THEN {
+                boardTaskServiceTemplate(t) <- NULL;
+                checkObject(t) <- NULL;
+                RETURN;
+            }
+            IF board(t) AND NOT boardProjectServiceAvailable(project(board(t)), f, checkObject(t)) THEN {
+                IF boardTaskCreationActive(t) THEN RETURN;
                 board(t) <- NULL;
+            }
             type(t) <- boardTemplateTaskType(family(f));
             boardTaskServiceTemplate(t) <- f;
         }

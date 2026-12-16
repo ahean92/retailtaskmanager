@@ -20,8 +20,8 @@ TABLE boardAssignmentRule (BoardAssignmentRule);
 
 boardRuleName '{Name}' = DATA ISTRING[100] (BoardAssignmentRule) NONULL IN id CHARWIDTH 25 TABLE boardAssignmentRule;
 boardRuleProject 'Проект' = DATA TaskProject (BoardAssignmentRule) NONULL DELETE INDEXED TABLE boardAssignmentRule;
-boardRuleType 'Тип задачи' = DATA TaskType (BoardAssignmentRule) TABLE boardAssignmentRule;
-boardRuleTemplate 'Шаблон' = DATA Template (BoardAssignmentRule) TABLE boardAssignmentRule;
+boardRuleType 'Категория' = DATA TaskType (BoardAssignmentRule) TABLE boardAssignmentRule;
+boardRuleTemplate 'Услуга' = DATA Template (BoardAssignmentRule) TABLE boardAssignmentRule;
 boardRulePerformer 'Команда' = DATA TaskPerformer (BoardAssignmentRule) TABLE boardAssignmentRule;
 // Сохранено для совместимости с уже записанными правилами; роль больше не участвует в автоназначении.
 boardRuleRole 'Роль на объекте' = DATA ObjectRole (BoardAssignmentRule) TABLE boardAssignmentRule;
@@ -34,8 +34,8 @@ rebindTemplate (Template f, Template t) + {
 }
 
 nameBoardRuleProject 'Проект' (BoardAssignmentRule r) = name(boardRuleProject(r));
-nameBoardRuleType 'Тип задачи' (BoardAssignmentRule r) = name(boardRuleType(r));
-nameBoardRuleTemplate 'Шаблон' (BoardAssignmentRule r) = name(boardRuleTemplate(r));
+nameBoardRuleType 'Категория' (BoardAssignmentRule r) = name(boardRuleType(r));
+nameBoardRuleTemplate 'Услуга' (BoardAssignmentRule r) = name(boardRuleTemplate(r));
 nameBoardRuleTeam 'Команда' (BoardAssignmentRule r) = name(boardRulePerformer(r));
 
 boardRuleServiceType (BoardAssignmentRule r) = OVERRIDE

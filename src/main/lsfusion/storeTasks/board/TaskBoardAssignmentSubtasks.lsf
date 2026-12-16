@@ -82,8 +82,8 @@ boardSubtaskSelectedTemplate (BoardAssignmentSubtask s) =
 boardSubtaskHasDeadline (BoardAssignmentSubtask s) =
     boardSubtaskDeadlineDays(s) = 0 OR boardSubtaskDeadlineDays(s);
 
-nameBoardSubtaskType 'Тип задачи' (BoardAssignmentSubtask s) = name(boardSubtaskEffectiveType(s));
-nameBoardSubtaskTemplate 'Шаблон' (BoardAssignmentSubtask s) = name(boardSubtaskSelectedTemplate(s));
+nameBoardSubtaskType 'Категория' (BoardAssignmentSubtask s) = name(boardSubtaskEffectiveType(s));
+nameBoardSubtaskTemplate 'Услуга' (BoardAssignmentSubtask s) = name(boardSubtaskSelectedTemplate(s));
 nameBoardSubtaskPriority 'Приоритет' (BoardAssignmentSubtask s) = name(boardSubtaskPriority(s));
 nameBoardSubtaskPerformer 'Команда' (BoardAssignmentSubtask s) = name(boardSubtaskPerformer(s));
 nameBoardSubtaskDependsOn 'Начать после' (BoardAssignmentSubtask s) = boardSubtaskName(boardSubtaskDependsOn(s));
