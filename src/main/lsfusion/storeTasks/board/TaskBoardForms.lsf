@@ -151,7 +151,7 @@ FORM taskBoards 'Доски'
 // «Управления персоналом»: Service Desk живёт отдельно от полевых задач магазинов, и человек
 // поддержки видит свой раздел целиком. Доску (TaskBoardView) кладут сюда же — первой.
 NAVIGATOR {
-    NEW FOLDER serviceDesk 'Служба поддержки' WINDOW toolbar IMAGE 'storeTask.png;fa-solid fa-headset' {
+    NEW FOLDER serviceDesk 'Служба поддержки' FIRST WINDOW toolbar IMAGE 'storeTask.png;fa-solid fa-headset' {
         NEW taskProjects IMAGE 'fa-solid fa-diagram-project' SHOWIF NOT hasServiceDeskUserRole();
         // Команды — тот же справочник подразделений (TaskUnit), что и в «Справочниках»: команда
         // входит в проект участником. Свой пункт здесь, чтобы раздел был целиком; в
