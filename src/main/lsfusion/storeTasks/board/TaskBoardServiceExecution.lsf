@@ -1,7 +1,5 @@
 MODULE TaskBoardServiceExecution;
 
-// TaskBoardServices — тип услуги, доступные шаблоны проекта и допустимые объекты;
-// TaskBoardCard — создание задачи с доски и карточка; Execution/Filling — общий движок бланков.
 REQUIRE TaskBoardServices, TaskBoardModel, TaskBoardCard, TaskBoardCardLayout,
         StoreTaskAccess, StoreTaskCore, StoreTaskType, StoreTaskStatus, FormTask,
         TaskBoardAccess, Execution, Filling, CheckObject;
@@ -12,7 +10,6 @@ boardServiceFillingType (TaskType tt) = boardServiceTaskType(tt);
 
 executionKind(TaskType tt) += ISTRING[10]('fill' IF boardServiceFillingType(tt));
 
-// Отдельное свойство: общий template(Task) разрешён только фиксированным типам usesTemplate.
 boardTaskServiceTemplate = DATA Template (Task);
 nameBoardTaskServiceTemplate 'Услуга' (Task t) = name(boardTaskServiceTemplate(t));
 boardServiceObjectName 'Объект' (Task t) = nameObject(t);
@@ -53,7 +50,6 @@ changeBoardTaskServiceTemplate (Task t) {
     INPUT f = boardTaskServiceTemplate(t) CHANGE LIST name(f)
         WHERE boardTaskServiceTemplateSelectable(t, f)
         DO {
-            // В форме создания доска заблокирована, а скрытый объект ограничивает выбор следующей услуги.
             IF boardTaskCreationActive(t) AND NOT f THEN {
                 boardTaskServiceTemplate(t) <- NULL;
                 checkObject(t) <- NULL;
@@ -168,7 +164,6 @@ DESIGN task {
         MOVE PROPERTY(boardDeadline(t)) AFTER PROPERTY(boardTaskTypeName(t));
         MOVE PROPERTY(nameTemplate(t)) AFTER PROPERTY(boardDeadline(t));
         MOVE PROPERTY(nameBoardTaskServiceTemplate(t)) AFTER PROPERTY(nameTemplate(t));
-        // Справа команда и назначение остаются одной вертикальной группой независимо от объекта.
         NEW boardServiceAssignmentStack AFTER PROPERTY(nameBoardTaskServiceTemplate(t)) {
             horizontal = FALSE;
             alignment = STRETCH;
@@ -177,7 +172,6 @@ DESIGN task {
             MOVE PROPERTY(nameAssigneeTeam(t));
             MOVE PROPERTY(nameBoardAssignee(t));
         }
-        // Следующий элемент сетки — под шаблоном слева; объект не влияет на положение назначения.
         NEW boardServiceObjectStack AFTER boardServiceAssignmentStack {
             horizontal = FALSE;
             alignment = STRETCH;
@@ -194,7 +188,6 @@ DESIGN task {
     }
     header {
         more {
-            // Служебная задача с доски не выбирает тип до указания проекта.
             PROPERTY(nameType(t)) { showIf = NOT board(t) AND NOT createdOnBoard(t); }
             PROPERTY(sdObject) {
                 showIf = NOT (boardServiceFillingType(type(t))

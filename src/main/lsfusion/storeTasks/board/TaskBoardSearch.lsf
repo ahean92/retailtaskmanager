@@ -1,18 +1,10 @@
 MODULE TaskBoardSearch;
 
-// TaskBoardTask — board/nameBoard/nameColumn задачи; TaskBoardView — доска boardKanban (поле поиска
-// над доской); TaskBoardArchive — archivedTask; TaskBoardCard — openBoardTask; TaskBoardForms —
-// раздел serviceDesk навигатора; StoreTaskCore — Task, idName, description, tags, nameAssignedTo,
-// deadline, start; StoreTaskForms — TaskComment и его text (класс объявляет метакод там);
-// TaskBoardAccess — boardTaskVisible; Utils — isISubstring, trim (транзитивному REQUIRE не доверять)
 REQUIRE TaskBoardTask, TaskBoardView, TaskBoardArchive, TaskBoardCard, TaskBoardForms, TaskBoardAccess,
         StoreTaskCore, StoreTaskForms, Utils;
 
 NAMESPACE StoreTask;
 
-// Поиск задач Service Desk, как в YouGile: одна строка — и задачи всех досок, которые человек видит,
-// включая закрытые и архивные. Ищется по номеру и названию, меткам, описанию и переписке, без учёта
-// регистра (ILIKE). Тот же поиск — полем над доской, по выбранной доске.
 
 searchText 'Поиск' = DATA LOCAL STRING[100] ();
 searchQuery () = trim(searchText());
@@ -25,16 +17,11 @@ foundInComments (Task t, TEXT q) = GROUP SUM 1 IF task(TaskComment c) = t AND is
 foundAnywhere (Task t, TEXT w) = foundInName(t, w) OR foundInTags(t, w) OR foundInDescription(t, w)
     OR foundInComments(t, w);
 
-// Строка ищется по словам, как в YouGile: «принтер зал» находит «Настроить принтер ценников в
-// торговом зале» — каждое слово где угодно и в любом порядке. Слов — до пяти (дальше не
-// уточняют), перебор явный, а не рекурсией: запрос остаётся плоским. Лишние пробелы дают пустое
-// слово, оно совпадает со всем и ничего не портит.
 word (TEXT q, INTEGER i) = getWord(q, ' ', i);
 foundWord (Task t, TEXT q, INTEGER i) = NOT word(q, i) OR foundAnywhere(t, word(q, i));
 found (Task t, TEXT q) = word(q, 1) AND foundAnywhere(t, word(q, 1)) AND foundWord(t, q, 2)
     AND foundWord(t, q, 3) AND foundWord(t, q, 4) AND foundWord(t, q, 5);
 
-// где совпало хоть одно слово строки
 hitName (Task t, TEXT q) = foundInName(t, word(q, 1)) OR foundInName(t, word(q, 2)) OR foundInName(t, word(q, 3))
     OR foundInName(t, word(q, 4)) OR foundInName(t, word(q, 5));
 hitTags (Task t, TEXT q) = foundInTags(t, word(q, 1)) OR foundInTags(t, word(q, 2)) OR foundInTags(t, word(q, 3))
@@ -46,11 +33,9 @@ hitComments (Task t, TEXT q) = foundInComments(t, word(q, 1)) OR foundInComments
 foundWhere 'Где найдено' (Task t, TEXT q) = CONCAT ', ', 'номер / название' IF hitName(t, q),
     'метки' IF hitTags(t, q), 'описание' IF hitDescription(t, q), 'переписка' IF hitComments(t, q);
 
-// по строке, введённой на форме: свойства формы ждут параметры-объекты, а не выражения
 foundNow (Task t) = found(t, searchQuery());
 foundWhereNow 'Где найдено' (Task t) = foundWhere(t, searchQuery());
 
-// --- «Поиск задач» ---
 FORM boardSearch 'Поиск задач'
     PROPERTIES() searchText
 
@@ -79,7 +64,6 @@ DESIGN boardSearch {
     }
 }
 
-// --- поле поиска над доской: только выбранная доска, её карточки и «Список» ---
 EXTEND FORM boardKanban
     PROPERTIES() searchText
     FILTERS NOT searchQuery() OR foundNow(tk), NOT searchQuery() OR foundNow(tl)

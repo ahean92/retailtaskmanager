@@ -1,6 +1,5 @@
 MODULE TaskBoardTeam;
 
-// Командное назначение Service Desk отдельно от ядра задачи.
 REQUIRE StoreTaskCore, TaskUnit, TaskPerformer, StoreTaskRights, Authentication, SystemEvents;
 
 NAMESPACE StoreTask;

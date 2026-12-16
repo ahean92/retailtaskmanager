@@ -1,13 +1,4 @@
-// Панель нагрузки слева от доски Service Desk (board/TaskBoardWorkload.lsf): два ряда.
-//   sdWorkloadTeams — команды (CUSTOM 'sdWorkloadTeams'): teamWho, teamOpen, teamOverdue,
-//     teamPeople (сотрудников), teamCap (порог команды), teamPicked; щелчок — действие teamPick
-//     (доска и ряд сотрудников — только эта команда / снова все).
-//   sdWorkload — сотрудники (CUSTOM 'sdWorkload'): who, open, overdue, picked; щелчок — pick
-//     (фильтр доски по человеку / снять); teamName — выбранная команда (подпись ряда); inPicked —
-//     сотрудник выбранной команды (при выбранной команде ряд оставляет только их). Полем строки, а не опцией: смена опции по щелчку валила веб-клиент 6.2.
-// Опция limit — порог нагрузки человека. Аватар — sdKanbanAvatar из sdkanban.js.
 
-// заполненность до порога: до 70% — спокойно, до порога — внимание, сверх — перегрузка
 function sdWorkloadLevel(open, limit) {
     if (!limit) return "sd-wl-ok";
     if (open > limit) return "sd-wl-over";
@@ -15,8 +6,6 @@ function sdWorkloadLevel(open, limit) {
     return "sd-wl-ok";
 }
 
-// f — имена полей строки и действия: who, open, overdue, picked, pick, team (ряд команд),
-// people, cap
 function sdWorkloadStrip(f) {
     function chipOf(item, limit, controller) {
         const who = item[f.who] || "";
@@ -77,10 +66,7 @@ function sdWorkloadStrip(f) {
             const strip = document.createElement("div");
             strip.className = "sd-wl" + (f.team ? " sd-wl-teams" : "");
             element.appendChild(strip);
-            // прокручивается сам strip (сверху вниз); у обёрток платформы прокрутку гасим,
-            // чтобы не было второй полосы рядом с блоком
             element.style.overflowY = "hidden";
-            // обёртка сжимается по высоте блока, иначе strip растягивается по содержимому и не прокручивается
             element.style.flex = "1 1 0px";
             element.style.minHeight = "0";
             if (element.parentElement) {
@@ -107,7 +93,6 @@ function sdWorkloadStrip(f) {
             const items = (list || []).filter(function (item) {
                 return !f.inPicked || !teamName || item[f.inPicked];
             });
-            // загруженные — первыми, при равенстве — по просрочкам, затем по имени
             items.sort(function (a, b) {
                 return (b[f.open] || 0) - (a[f.open] || 0) || (b[f.overdue] || 0) - (a[f.overdue] || 0)
                     || String(a[f.who] || "").localeCompare(String(b[f.who] || ""));
@@ -137,7 +122,6 @@ function sdWorkload() {
         teamName: "teamName", inPicked: "inPicked" });
 }
 
-// У групп со сводками свои идентификаторы свойств формы. Отрисовка и клики общие.
 function sdWorkloadSummaryTeams() {
     return sdWorkloadStrip({ team: true, who: "summaryTeamWho", open: "summaryTeamOpen",
         overdue: "summaryTeamOverdue", picked: "summaryTeamPicked", pick: "summaryTeamPick",

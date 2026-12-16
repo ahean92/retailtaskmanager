@@ -1,22 +1,16 @@
 MODULE TaskBoardNotify;
 
-// Командные адресаты Service Desk дополняют стандартные уведомления, не меняя их ядро.
-// StoreTaskTextUtils — dateText для срока, NotificationComment — commentDigest для ленты.
 REQUIRE StoreTaskNotification, NotificationAcceptance, NotificationComment, StoreTaskAcceptance,
         StoreTaskCore, StoreTaskForms, TaskComment, TaskPerformer, Authentication, TaskBoardTeam,
         TaskBoardTask, StoreTaskTextUtils, Time, StoreTaskRegulation, SystemEvents;
 
 NAMESPACE StoreTask;
 
-// NotificationComment уже вызывает notify для автора задачи и личного исполнителя.
-// Сохраняем раскладку notify по inAll, группируя по конечному адресату до записи.
 boardTeamCommentRecipient (Task t, TaskPerformer p) =
     GROUP SUM 1 IF assignedTeam(t, User u) AND NOT u = currentUser()
         AND NOT assignedTo(t, u) AND NOT inAll(author(t), u)
         AND inAll(performer(u), User member) AND performer(member) = p;
 
-// Только taskAssigned и taskComment. Общий body(e, t) разворачивает шаблоны
-// всех событий. Здесь готовим текст и вложение один раз на всю команду.
 notifyBoardTeam (Task t, NotificationEvent e) {
     LOCAL recipient = BOOLEAN (TaskPerformer);
     LOCAL headline = ISTRING[100] ();
@@ -32,7 +26,6 @@ notifyBoardTeam (Task t, NotificationEvent e) {
         detail() <- ISTRING[500](CONCAT ': ', nameAuthor(latest()), commentDigest(latest()));
         picture() <- firstImage(latest());
     } ELSE IF id(e) = 'taskAssigned' THEN {
-        // Как в notifyDaily, включая назначившего, если он входит в команду.
         recipient(TaskPerformer p) <- TRUE WHERE assignedTeamAssignee(t, p)
             AND NOT notification(p, e, t, currentDate());
         IF NOT (GROUP SUM 1 IF recipient(TaskPerformer p)) THEN RETURN;
@@ -41,8 +34,6 @@ notifyBoardTeam (Task t, NotificationEvent e) {
     } ELSE RETURN;
     headline() <- title(e, t);
 
-    // Как в notifyThread, одну цепочку меняем лишь раз за сессию, даже если
-    // адресат ещё и наблюдатель. Смена revision запускает штатную доставку.
     IF threaded(e) THEN {
         FOR recipient(TaskPerformer p) AND Notification n = openNotification(p, e, t)
                 AND NOT CHANGED(revision(n)) DO {

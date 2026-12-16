@@ -1,31 +1,16 @@
 MODULE TaskBoardAccess;
 
-// TaskBoardModel — проект, доска, projectRank и состав проектных команд; TaskBoardTask — board(Task);
-// TaskBoardDetails — coAssignee, parentTask, TaskCheckItem; TaskBoardForms — списки taskProjects и
-// taskBoards; StoreTaskCore — Task, participant, assignedTo, author; StoreTaskAccess — общая
-// видимость и швы правки; TaskBoardRights — canSeeTeamAuthored, canSeeAllWorkloads;
-// StoreTaskRights — canSeeAllTasks, canAssign, canEditOptions, isSystemAdmin;
-// TaskPerformer — inAll, level, performer; TaskUnit — команда;
-// TaskWatcher — watched; StoreTaskAcceptance — reviewer; Authentication — User, currentUser;
-// StoreTaskTag — TaskTag; TaskBoardCardLayout — boardTaskCreationActive (создание с доски)
-// (транзитивному REQUIRE не доверять)
 REQUIRE TaskBoardModel, TaskBoardTask, TaskBoardTeam, TaskBoardRights, TaskBoardCardLayout,
         TaskBoardDetails, TaskBoardForms, StoreTaskCore, StoreTaskAccess, StoreTaskRights,
         TaskPerformer, TaskUnit, TaskWatcher, StoreTaskAcceptance, Authentication, StoreTaskTag;
 
 NAMESPACE StoreTask;
 
-// Роль строки участника действует только на задачи своей команды. Глобальные права ядра и API
-// остаются отдельным слоем; экраны Service Desk используют проектную видимость ниже.
 
-// ===== видимость на экранах Service Desk =====
 taskAssignedWithinTeam (Task t, TaskUnit tm) =
     (assignedTeam(t) AND level(assignedTeam(t), tm))
     OR (NOT assignedTeam(t) AND assignedTo(t) AND teamMember(tm, assignedTo(t)));
 
-// MATERIALIZED (как у предикатов ниже): роль на задаче стоит почти в каждом флаге доступа доски,
-// карточки и нагрузки; без хранения платформа при каждом обращении заново собирает и упаковывает
-// вложенный GROUP MAX, а PostgreSQL — разбирает и планирует его в SQL.
 taskTeamRoleRank (Task t, User u) = GROUP MAX projectTeamRoleRank(ProjectTeam pt, u)
     IF project(pt) = project(board(t)) AND taskAssignedWithinTeam(t, team(pt)) MATERIALIZED;
 taskTeamRoleRankOrZero (Task t, User u) = OVERRIDE taskTeamRoleRank(t, u), 0;
@@ -45,7 +30,6 @@ watchersTabHidden (Task t) += WHEN board(t) THEN TRUE;
 
 visibleTask (Task t) += WHEN taskTeamRoleRank(t, currentUser()) THEN TRUE;
 
-// myProject ограничивает членство и перенос существующей задачи между проектами.
 myProject (TaskProject p) = boardSessionIsSystemAdmin() OR projectRank(p, currentUser()) > 0;
 boardProjectVisible (TaskProject p) = myProject(p) OR boardSessionCanSeeAllProjects();
 canAccess (TaskProject p) = boardProjectVisible(p) OR canManage(p);
@@ -55,16 +39,11 @@ canCreateBoardTask (TaskProject p) = projectMemberCanCreateBoardTask(p, currentU
 managerProjectRole (TaskProject p, User u) = projectRank(p, u) = 3;
 managerProjectRole (User u) = GROUP SUM 1 IF projectRank(TaskProject p, u) = 3;
 
-// Управляющий команды — участник её строки проекта с ролью «Управляющий».
 managesTeam (ProjectTeam pt, User u) = GROUP SUM 1 IF projectTeam(ProjectMember pm) = pt
     AND inAll(employee(pm), u) AND role(pm) = ProjectRole.manager;
 
-// Проектный фильтр может включать все проекты, но строки задач отдельно ограничивает boardTaskVisible.
 boardProjectTaskVisible (Task t) = boardProjectVisible(project(board(t)));
 
-// Нагрузка доступна самому сотруднику и сотрудникам команд, где у пользователя роль не ниже
-// сотрудника; управляющему также доступны строки его команды и вложенных подразделений.
-// Версия с проектом не переносит доступ из одноимённой команды другого проекта.
 canSeeWorkload (TaskPerformer p) = OVERRIDE canSeeAllWorkloads(), boardSessionIsSystemAdmin(),
     (inAll(p, currentUser()) IF NOT p IS TaskUnit),
     (GROUP SUM 1 IF projectTeamRoleRank(ProjectTeam pt, currentUser()) >= 2
@@ -72,9 +51,6 @@ canSeeWorkload (TaskPerformer p) = OVERRIDE canSeeAllWorkloads(), boardSessionIs
     (p IS TaskUnit AND ((GROUP SUM 1 IF managesTeam(ProjectTeam pt, currentUser())
         AND level(p, team(pt))) > 0));
 
-// Доступ к строке нагрузки зависит от проекта, пользователя и строки, но не от конкретной задачи.
-// Пользователи с глобальным правом исключены: их доступ обрабатывается обёрткой и не размножает
-// материализованные строки на все проекты и исполнителей.
 workloadProjectRowAccess (TaskProject p, User u, TaskPerformer x) =
     p IS TaskProject AND u IS User AND x IS TaskPerformer
     AND NOT canSeeAllWorkloads(u)
@@ -99,10 +75,6 @@ canSeeWorkload (TaskUnit x) = OVERRIDE canSeeAllWorkloads(), boardSessionIsSyste
 canSeeWorkload (TaskProject p, TaskUnit x) = canSeeAllWorkloads()
     OR workloadProjectRowAccess(p, currentUser(), x);
 
-// Кого предлагать в карточке задачи (исполнитель, соисполнители, наблюдатели): людей с личной
-// ролью в проекте и команды, в которых такие люди есть. Команда роли не несёт: её состав даёт
-// участников, а сама она — только кандидата.
-// Задача без доски — все.
 projectUserPerformer = GROUP SUM 1 IF projectRank(TaskProject p, User u) BY p, performer(u);
 projectTeam (TaskProject p, TaskPerformer x) = GROUP SUM 1 IF projectRank(p, User u) > 0 AND inAll(x, u) AND x IS TaskUnit;
 inProject (TaskProject p, TaskPerformer x) = (memberRank(p, x) AND NOT x IS TaskUnit)
@@ -112,10 +84,8 @@ projectCandidate (Task t, TaskPerformer x) = active(x)
 boardAssigneeCandidate (Task t, TaskPerformer p) = projectCandidate(t, p)
     AND (NOT assignedTeam(t) OR (NOT p IS TaskUnit AND assignedTeamAssignee(t, p)));
 
-// Наблюдать на доске может только человек проекта: подразделение и посторонний в список не попадают
 watcherCandidate (Task t, TaskPerformer x) = active(x) AND NOT x IS TaskUnit AND inProject(project(board(t)), x);
 
-// Наблюдателями управляют только назначенный исполнитель и управляющий назначенной команды.
 boardAssignedTeamManager (Task t) = GROUP SUM 1 IF project(ProjectTeam pt) = project(board(t))
     AND team(pt) = assignedTeam(t) AND managesTeam(pt, currentUser());
 boardCanManageWatchers (Task t) = board(t)
@@ -125,8 +95,6 @@ boardWatchersReadonly (Task t) = NOT boardCanManageWatchers(t);
 
 boardWatcherTabVisible (Task t) = boardCanManageWatchers(t);
 
-// Исполнителя меняет только пользователь с базовым правом ядра; доступный список ограничен
-// сотрудниками проекта и, если команда выбрана, её участниками.
 teamEmployee (ProjectTeam pt, TaskPerformer x) = GROUP SUM 1 IF projectTeam(ProjectMember pm) = pt AND employee(pm) = x;
 
 watcherProjectTeamName 'Команда' (Task t, TaskPerformer p) = GROUP MAX nameTeam(ProjectTeam pt)
@@ -138,8 +106,6 @@ boardWatcherTeamCandidate (Task t, ProjectTeam pt) =
         AND (GROUP SUM 1 IF watcherCandidate(t, TaskPerformer p)
             AND teamMember(team(pt), p) AND NOT watcher(t, p)) > 0;
 
-// Форме нужна строка-объект для NEW и выбора сотрудника в ячейке; watcher остаётся
-// совместимым признаком для API и уведомлений. Старые подписки материализуются при открытии задачи.
 CLASS BoardWatcherRow 'Наблюдатель задачи';
 TABLE boardWatcherRow (BoardWatcherRow);
 
@@ -267,14 +233,11 @@ DESIGN task {
     }
 }
 
-// MATERIALIZED у трёх предикатов доступа ниже: иначе каждое вхождение в фильтр и READONLYIF Ганта
-// раскрывается вложенными GROUP-подзапросами, и SQL выходит за лимит длины запроса.
 taskInMemberTeam (Task t, User u) =
     GROUP SUM 1 IF project(ProjectTeam pt) = project(board(t))
         AND projectTeam(ProjectMember pm) = pt AND inAll(employee(pm), u)
         AND taskAssignedWithinTeam(t, team(pt)) MATERIALIZED;
 
-// Та же группа, что стояла внутри taskPersonallyInvolves и worksOn, но хранится — см. taskTeamRoleRank.
 coAssigneeInvolves (Task t, User u) =
     GROUP SUM 1 IF coAssignee(t, TaskPerformer p) AND inAll(p, u) MATERIALIZED;
 taskPersonallyInvolves (Task t, User u) =
@@ -286,19 +249,15 @@ taskAuthoredBy (Task t, User u) = inAll(author(t), u) AND NOT author(t) IS TaskU
 taskInManagedTeam (Task t, User u) =
     GROUP SUM 1 IF project(ProjectTeam pt) = project(board(t)) AND managesTeam(pt, u)
         AND taskAssignedWithinTeam(t, team(pt)) MATERIALIZED;
-// (и не управляемой им) и не себе: бейдж и приглушение карточки
 authoredOutsideTeam 'Создана мной вне команды' (Task t) =
     projectRank(project(board(t)), currentUser()) > 0 AND taskAuthoredBy(t, currentUser())
     AND (assignedTo(t) OR assignedTeam(t)) AND NOT taskInMemberTeam(t, currentUser())
     AND NOT taskInManagedTeam(t, currentUser())
     AND NOT assignedTo(t) = performer(currentUser());
-// Флаг «Видеть задачи, созданные сотрудниками своей команды»: автор — сотрудник команды, которой
-// управляет пользователь. Такая задача только видна; править её можно по общим правилам ниже.
 authorInManagedTeam (Task t, User u) = GROUP SUM 1 IF project(ProjectTeam pt) = project(board(t))
     AND managesTeam(pt, u) AND teamEmployee(pt, author(t)) MATERIALIZED;
 teamAuthoredVisible (Task t, User u) = canSeeTeamAuthored(u) AND authorInManagedTeam(t, u);
 
-// Автор видит свою задачу проекта независимо от команды назначения.
 boardTaskScopeVisible (Task t, User u) =
     taskAuthoredBy(t, u)
     OR teamAuthoredVisible(t, u)
@@ -322,12 +281,10 @@ boardTaskVisibleCalculated (Task t, User u) = board(t)
         OR (projectRank(project(board(t)), u) > 0
             AND (boardTaskScopeVisible(t, u) OR watched(t, u))));
 
-// Глобальные права проверяются обёрткой ниже; не создаём строки для каждой задачи таких пользователей.
 boardTaskVisible (Task t, User u) = t IS Task AND u IS User
     AND projectRank(project(board(t)), u) > 0
     AND (boardTaskScopeVisible(t, u) OR watched(t, u)) MATERIALIZED;
 
-// Для текущего пользователя используем кэш общего права; новые задачи ещё не имеют materialized-строки.
 boardTaskVisible 'Видна мне на доске' (Task t) =
     IF boardSessionCanSeeAllTasks() THEN board(t) IS TaskBoard
     ELSE IF newTask(t) THEN boardTaskVisibleCalculated(t, currentUser())
@@ -341,7 +298,6 @@ boardSubtaskCount (Task t) =
     GROUP SUM 1 IF parentTask(Task c) = t AND boardTaskVisible(c);
 boardClosedSubtaskCount (Task t) =
     GROUP SUM 1 IF parentTask(Task c) = t AND closed(c) AND boardTaskVisible(c);
-// Поле формы скрывается по boardSubtaskCount в SHOWIF.
 boardSubtaskProgress 'Подзадачи' (Task t) =
     (CONCAT ' / ', STRING(OVERRIDE boardClosedSubtaskCount(t), 0), STRING(boardSubtaskCount(t))) CHARWIDTH 7;
 
@@ -357,11 +313,9 @@ boardCanChooseTeam (Task t) = NOT (byPerson() AND projectObserverForTask(t, curr
         OR (newTask(t) AND projectTaskTeamCount(project(board(t)), currentUser()) > 0)
     );
 
-// Кого можно назначить: активных участников проекта; при назначенной команде — только её сотрудников.
 boardAssigneeAllowed (Task t, TaskPerformer x) =
     boardCanAssign(t) AND boardAssigneeCandidate(t, x);
 
-// Текст отказа — один для окна карточки на доске (TaskBoardView), таблицы подзадач и констрейнта
 boardAssignRefusal (Task t) =
     'Назначать исполнителя может роль с правом «Назначать исполнителя» или управляющий назначенной команды';
 
@@ -375,33 +329,24 @@ EXTEND FORM taskBoards
     FILTERS canAccess(project(b))
 ;
 
-// Наблюдатель с личной работой сохраняет прежние права на изменение через общие ESB/API.
 worksOnCalculated (Task t, User u) = assignedTo(t, u)
     OR inAll(author(t), u)
     OR coAssigneeInvolves(t, u);
 worksOn (Task t, User u) = t IS Task AND u IS User AND worksOnCalculated(t, u) MATERIALIZED;
 worksOnCurrent (Task t, User u) = IF newTask(t) THEN worksOnCalculated(t, u) ELSE worksOn(t, u);
 
-// Задача, которую управляющий видит только по флагу «Видеть задачи, созданные сотрудниками своей
-// команды», — только для чтения; любая личная связь с задачей (назначение, участие, команда) снимает это.
 teamAuthoredOnly (Task t) = IF teamAuthoredVisible(t, currentUser()) THEN
     NOT taskInMemberTeam(t, currentUser())
     AND NOT taskPersonallyInvolves(t, currentUser()) AND NOT worksOnCurrent(t, currentUser());
 
-// Подписанный на задачу, которую не ведёт, не создавал и не управляет её командой, — только для чтения.
-// Любая личная связь (назначение, автор, соисполнитель, проверка, команда, управление) снимает это.
 watcherOnly (Task t) = IF board(t) AND watched(t, currentUser()) THEN
     NOT worksOnCurrent(t, currentUser()) AND NOT reviewer(t, currentUser())
     AND NOT taskInMemberTeam(t, currentUser()) AND NOT taskInManagedTeam(t, currentUser());
 
-// Автор с ролью наблюдателя проекта тоже работает с задачей только как наблюдатель:
-// читать и писать в переписке; принять или вернуть её можно только через приёмку.
 boardObserverAuthor (Task t) = IF board(t) AND byPerson()
         AND NOT boardSessionCanSeeAllTasks() AND NOT newTask(t) THEN
     projectObserverForTask(t, currentUser()) AND taskAuthoredBy(t, currentUser());
 
-// Наблюдатель родительской задачи получает read-only после создания подзадачи;
-// при инициализации пропускаем автоматическое заполнение полей правилами назначения.
 boardSubtaskObserverOnly (Task t) = IF parentTask(t) AND NOT newTask(t) THEN
     IF projectObserverForTask(t, currentUser()) THEN TRUE
     ELSE projectObserverForTask(parentTask(t), currentUser());
@@ -438,16 +383,12 @@ CONSTRAINT (SET(TaskCheckItem i IS TaskCheckItem) OR CHANGED(name(i)) OR CHANGED
 CONSTRAINT DROPPED(TaskCheckItem i IS TaskCheckItem) AND observerOnly(PREV(task(i)))
     MESSAGE 'Наблюдатель проекта может только читать задачу и писать в переписке';
 
-// PREV(status) пуст, когда статус назначается при создании — это не перевод, и черновик проходит.
 CONSTRAINT CHANGED(status(Task t)) AND PREV(status(t)) AND t IS Task AND boardObserverOnly(t)
     AND NOT (boardObserverAuthor(t) AND PREV(onAcceptance(t)) AND mayDecide(t, currentUser())
         AND (status(t) = taskStatus('done')
             OR (autoStatus(t) AND status(t) = taskStatus('in progress'))))
     MESSAGE 'Наблюдатель может создавать задачи, но не может менять их статус';
 
-// ===== мои и командные задачи =====
-// «Мои» — назначены на меня лично или я соисполнитель; «моей команды» — назначены на
-// подразделение, в которое я вхожу (с учётом иерархии), или подразделение — соисполнитель.
 myTask (Task t, User u) = assignedTo(t) = performer(u) OR coAssignee(t, performer(u));
 teamTask (Task t, User u) = assignedTeam(t, u)
     OR (GROUP SUM 1 IF coAssignee(t, TaskUnit un) AND inAll(un, u));

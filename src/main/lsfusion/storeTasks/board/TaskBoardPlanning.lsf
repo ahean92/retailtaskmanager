@@ -1,29 +1,12 @@
 MODULE TaskBoardPlanning;
 
-// TaskBoardModel — TaskBoard для сравнения выбранных досок;
-// TaskBoardTask — board/column задачи; TaskBoardView — выбранная доска (shownBoard, changeShownBoard,
-// lastBoard), фильтр исполнителя; TaskBoardForms — раздел serviceDesk навигатора; TaskBoardCard —
-// openBoardTask; TaskBoardAccess — boardObserverOnly, teamTask, boardTaskVisible;
-// TaskBoardDetails — parentTask, parentTask2, parentTask3;
-// StoreTaskCore — Task, start, deadline, assignedTo, closed, overdueTask, progress, participant;
-// StoreTaskForms — actual; StoreTaskPriority — namePriority;
-// TaskPerformer — name исполнителя; StoreTaskRights — isSystemAdmin;
-// Authentication — currentUser; Time — currentDate;
-// FrappeGantt — библиотека Frappe Gantt платформы (js/css); TaskBoardLinks — ganttPredecessors:
-// стрелки Ганта по связям задач (транзитивному REQUIRE не доверять)
 REQUIRE TaskBoardModel, TaskBoardTask, TaskBoardView, TaskBoardForms, TaskBoardCard, TaskBoardAccess, TaskBoardDetails,
         StoreTaskCore, StoreTaskForms, StoreTaskPriority, StoreTaskRights, TaskPerformer,
         Authentication, Time, FrappeGantt, TaskBoardLinks, TaskUnit;
 
 NAMESPACE StoreTask;
 
-// Календарь и Гант Service Desk (docs/mvp/sd-boards-design.md, этап 6). Обе формы — те же задачи,
-// что на доске (выбранная доска, исполнитель, видимость), в других видах: календарь — по сроку,
-// Гант — полосой от начала до срока. Перетаскивание полосы Ганта и события календаря меняет даты
-// задачи сразу, своей сессией с сохранением, как перенос на доске.
 
-// Даты пишутся сохранением сразу: форма — просмотр, кнопки «Сохранить» у неё нет. Констрейнты
-// (наблюдатель, права ядра) судят запись при APPLY и отказывают сообщением.
 setStart (Task t, DATE d) {
     NEWSESSION {
         start(t) <- d;
@@ -37,18 +20,11 @@ setDeadline (Task t, DATE d) {
     }
 }
 
-// Пустая доска — все доступные доски (onShownBoard, TaskBoardView)
 
-// даты на Ганте и в календаре: наблюдатель — никогда; сотрудник — только у своих и назначенных ему задач
 datesLocked (Task t) = boardObserverOnly(t) OR (NOT boardSessionIsSystemAdmin()
     AND taskTeamRoleRankOrZero(t, currentUser()) < 3
     AND NOT assignedTo(t, currentUser()) AND NOT (author(t) = currentPerformer()));
 
-// --- Календарь --------------------------------------------------------------------------------
-// Встроенный вид CALENDAR платформы: дату события он берёт из свойства формы с именем date
-// (FormEntity.isCalendarDate, 6.2), подпись — из name. Событие — срок задачи, как в календаре
-// YouGile; задачи без срока в календаре не видны. Перетаскивание события меняет срок через setDeadline,
-// как полоса Ганта; права — общие (datesLocked), отказ наблюдателю — констрейнтом при APPLY.
 
 FORM boardCalendar 'Календарь'
     PROPERTIES() nameShownBoard ON CHANGE changeShownBoard() SELECT 'dropdown', namePerformerFilter
@@ -87,36 +63,17 @@ DESIGN boardCalendar {
     }
 }
 
-// --- Гант -------------------------------------------------------------------------------------
-// Frappe Gantt из поставки платформы (FrappeGantt), обёртка — своя (sdgantt.js): срок задачи —
-// DATE, а платформенная обёртка пишет конец полосы как момент (DATETIME) и сдвинула бы срок на
-// день; ещё она не открывает карточку. Полоса — от начала до срока (без срока или со сроком
-// раньше начала — один день). Стрелки — связи задач (TaskBoardLinks): от предшественника к
-// последователю; подзадача — часть задачи, а не зависимость, стрелки у неё нет.
 
-// Веха (задача с подзадачами): даты — по листьям её поддерева (подзадачи любой глубины до трёх уровней),
-// вручную не меняются.
-// Дерево — только по связям «родитель – подзадача», без проверки видимости родителя и подзадач:
-// видимость в Ганте — фильтр строк (boardTaskVisible в FILTERS). Формула видимости — матрица ролей
-// с вложенными GROUP. Повторённая на каждом уровне дерева, она в сессии с несохранёнными
-// изменениями разворачивалась сотни раз, запрос списка задач выходил за лимит длины платформы
-// (2 млн символов), и Гант не открывался.
-// Дата начала входит и в фильтр, и в сортировку по корню. Храним число детей
-// и минимум по листьям, чтобы при открытии не строить дерево для каждого ключа.
-// Пользовательские фильтры остаются на форме. Срок нужен только для отрисовки.
 ganttSubtaskCount (Task t) = GROUP SUM 1 IF parentTask(Task c) = t MATERIALIZED;
 subtasksStart (Task t) = GROUP MIN start(Task c) IF NOT ganttSubtaskCount(c)
     AND (parentTask(c) = t OR parentTask2(c) = t OR parentTask3(c) = t) MATERIALIZED;
 subtasksDeadline (Task t) = GROUP MAX deadline(Task c) IF NOT ganttSubtaskCount(c)
     AND (parentTask(c) = t OR parentTask2(c) = t OR parentTask3(c) = t);
-// Фильтр и сортировка используют одну и ту же сохранённую дату задачи.
 ganttStartDate (Task t) = OVERRIDE subtasksStart(t), start(t) MATERIALIZED;
 ganttDeadline (Task t) = OVERRIDE subtasksDeadline(t), deadline(t);
 ganttEnd (Task t) = CASE
     WHEN ganttDeadline(t) >= ganttStartDate(t) THEN ganttDeadline(t)
     ELSE ganttStartDate(t);
-// Храним корень и числовые ключи пути. Дату корня читаем по ссылке:
-// при переносе начала вехи не нужно записывать дату заново всем потомкам.
 ganttTop (Task t) = OVERRIDE parentTask3(t), parentTask2(t), parentTask(t), (t IF t IS Task) MATERIALIZED;
 ganttRootStart (Task t) = ganttStartDate(ganttTop(t));
 ganttLevel (Task t) = CASE
@@ -124,8 +81,6 @@ ganttLevel (Task t) = CASE
     WHEN parentTask2(t) THEN 2
     WHEN parentTask(t) THEN 1
     ELSE 0;
-// Первый ключ уже хранится в ganttTop. Остальные зависят только от иерархии,
-// ноль на отсутствующем уровне оставляет родителя выше его потомков.
 ganttPath0 (Task t) = LONG(ganttTop(t));
 ganttPath1 (Task t) = (CASE
     WHEN parentTask3(t) THEN LONG(parentTask2(t))
@@ -137,17 +92,14 @@ ganttPath2 (Task t) = (CASE
     WHEN parentTask2(t) THEN LONG(t)
     ELSE LONG(0)) IF t IS Task MATERIALIZED;
 ganttPath3 (Task t) = (IF parentTask3(t) THEN LONG(t) ELSE LONG(0)) IF t IS Task MATERIALIZED;
-// отступ подзадачи по уровню — ведущие пробелы, JS (sdgantt.js) делает их неразрывными
 ganttIndent (Task t) = CASE
     WHEN ganttLevel(t) = 3 THEN '            ↳ '
     WHEN ganttLevel(t) = 2 THEN '        ↳ '
     WHEN ganttLevel(t) = 1 THEN '    ↳ '
     ELSE '';
-// веха — задача с подзадачами (◆)
 ganttName 'Задача' (Task t) = CONCAT '', ganttIndent(t), IF ganttSubtaskCount(t) THEN '◆ ' ELSE '', idName(t);
 ganttId (Task t) = STRING(LONG(t));
 ganttProgress (Task t) = OVERRIDE progress(t), 0;
-// оформление полосы: просроченная, закрытая, обычная; суффикс -milestone — веха (sdgantt.js разбирает)
 ganttState (Task t) = CONCAT '', (CASE WHEN closed(t) THEN 'closed' WHEN overdueTask(t) THEN 'overdue' ELSE 'open'), IF ganttSubtaskCount(t) THEN '-milestone' ELSE '';
 
 FORM boardGantt 'Гант'
@@ -163,7 +115,6 @@ FORM boardGantt 'Гант'
             INPUT d = DATE DO setDeadline(tg, d);
         }
     PROPERTIES(tg) GRID edit = openBoardTask
-    // сортировка дерева: 6.2 берёт в ORDERS только свойства, выведенные формой (как currentOrder на доске)
     PROPERTIES(tg) READONLY ganttRootStart, ganttPath0, ganttPath1, ganttPath2, ganttPath3
     ORDERS ganttRootStart(tg), ganttPath0(tg), ganttPath1(tg), ganttPath2(tg), ganttPath3(tg)
     FILTERS onShownBoard(tg), ganttStartDate(tg), actual(tg), boardTaskVisible(tg),
@@ -175,8 +126,6 @@ FORM boardGantt 'Гант'
         FILTER 'Просроченные' overdueTask(tg) AND opened(tg)
 ;
 
-// При смене проекта прежняя строка может отсутствовать. Поиск вокруг неё
-// заставляет платформу дочитывать ключи и строить запросы в обе стороны.
 changeGanttBoard () {
     LOCAL previousBoard = TaskBoard ();
     previousBoard() <- shownBoard();
@@ -212,7 +161,6 @@ DESIGN boardGantt {
     PROPERTY(ganttPath3(tg)) { hide = TRUE; }
 }
 
-// после библиотеки Frappe Gantt (FrappeGantt, 1)
 onWebClientInit() + {
     onWebClientInit('storeTasks/sdgantt.css') <- 3;
     onWebClientInit('storeTasks/sdgantt.js') <- 3;

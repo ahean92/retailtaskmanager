@@ -1,7 +1,5 @@
 MODULE FillingDesktopEdit;
 
-// Filling and its desktop form; Field and FieldType — reference fields; FillRow, Column,
-// ColumnCalc and FillOption — editable table rows and cells; StoreTaskAccess — task visibility.
 REQUIRE Execution, Filling, FillingForm, Field, FieldType, FillRow, Column, ColumnCalc, FillOption,
         RefValue, StoreTaskAccess, FillRowGrid;
 
@@ -9,7 +7,6 @@ NAMESPACE StoreTask;
 
 fillingDesktopReadOnly = ABSTRACT CASE BOOLEAN (Filling);
 
-// Учитываем владельца выполнения в ЕСБ и дополнительные ограничения доски.
 desktopFillingViewOnly (Filling e) = viewOnly(e) OR fillingDesktopReadOnly(e);
 
 fillingDesktopEditable (Filling e) = taskVisible(task(e)) AND NOT desktopFillingViewOnly(e);

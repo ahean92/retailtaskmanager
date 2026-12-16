@@ -1,14 +1,4 @@
-// Service Desk comment feature - two CUSTOM web components, a copy of the product's
-// web/storeTasks/taskComments.js under own names (the product file stays as is):
-//   sdTaskComments()      - the comment list (CUSTOM 'sdTaskComments'): reply, edit and delete
-//                           only own messages, attachments as tiles
-//   sdTaskCommentEditor() - the Quill + @mention editor with attachments, in the composer and
-//                           in comment editing (CUSTOM 'sdTaskCommentEditor')
-// The list calls form actions by their property names (TaskBoardCard, TaskBoardChat):
-// editBoardComment and removeBoardComment; the kanban chat maps the latter to removeChatComment
-// (sdchatcomments.js). The server part is board/TaskBoardComments.lsf, styles - sdcomments.css.
 
-// чистый текст из html: превью в панели ответа
 function sdPlainText(html) {
     let d = document.createElement("div");
     d.innerHTML = html || "";
@@ -17,7 +7,6 @@ function sdPlainText(html) {
 
 function sdTaskComments() {
 
-    // deterministic hue from a string, matching the calendar avatars
     function hueOf(str) {
         let h = 0;
         str = str || "?";
@@ -25,7 +14,6 @@ function sdTaskComments() {
         return h;
     }
 
-    // up to two initials from the author name
     function initialsOf(str) {
         let parts = (str || "").trim().split(/\s+/).filter(Boolean);
         if (!parts.length) return "?";
@@ -33,7 +21,6 @@ function sdTaskComments() {
         return s.toUpperCase();
     }
 
-    // Единственная подпись сообщения — «26.11.2026 15:07»; не распарсилось — вернуть как есть
     function formatCommentDateTime(raw) {
         raw = raw || "";
         let d = new Date(raw);
@@ -71,8 +58,6 @@ function sdTaskComments() {
         return true;
     }
 
-    // Фото-вложение — компактной плиткой с мини-превью и именем файла.
-    // Ссылка сохраняется: по щелчку фото открывается.
     function imageAttachmentToPreview(link) {
         var img = link.querySelector('img');
         var name = (img && (img.title || img.alt)) || '';
@@ -177,7 +162,6 @@ function sdTaskComments() {
             element.pinnedBar = pinnedBar;
             element.pinnedMessages = pinnedMessages;
             element.comments = comments;
-            // клик по цитате «в ответ на» — скролл к исходному сообщению и подсветка
             comments.addEventListener("click", function (e) {
                 let quote = e.target.closest(".cmt-quote");
                 if (!quote) return;
@@ -206,10 +190,8 @@ function sdTaskComments() {
                 let item = document.createElement("div");
                 item.className = "cmt";
                 if (comment.isOwnComment) item.classList.add("cmt-own");
-                // id сообщения: по нему цитата-ссылка находит, куда прокрутить
                 if (comment.sdCommentId !== undefined && comment.sdCommentId !== null) item.dataset.id = comment.sdCommentId;
 
-                // аватар: у своих — справа (row-reverse), у собеседников — слева; имён в шапке нет
                 let avatar = document.createElement("div");
                 avatar.className = "cmt-avatar";
                 avatar.style.setProperty("--ahue", hueOf(comment.nameUser));
@@ -221,15 +203,9 @@ function sdTaskComments() {
                 main.className = "cmt-main";
                 item.appendChild(main);
 
-                // кнопки — абсолютом в правом верхнем углу пузыря; «Ответить» у всех,
-                // править/удалять можно только свои
                 let actions = document.createElement("div");
                 actions.className = "cmt-actions";
                 actions.appendChild(iconButton("cmt-reply", "bi bi-reply", "Ответить", function () {
-                    // превью для панели ответа берём из этого сообщения; событие ловит
-                    // композер ТОЙ ЖЕ формы (scoped по .form — открыто может быть несколько
-                    // карточек). bubbles: true — слушатель висит на document. Цель ответа
-                    // поедет в payload отправки (replyId) — серверного состояния нет
                     let formRoot = item.closest(".form");
                     (formRoot || document).dispatchEvent(new CustomEvent("sd-reply-select", {
                         bubbles: true,
@@ -265,7 +241,6 @@ function sdTaskComments() {
                 let message = document.createElement("div");
                 message.className = "cmt-message ql-editor ql-bubble";
                 message.innerHTML = comment.sdText;
-                // Keep attached files and images after the message body.
                 let attachments = message.querySelectorAll(".cmt-files");
                 for (const attachment of attachments) message.appendChild(attachment);
                 for (const table of Array.from(message.querySelectorAll(".ql-table-better"))) {
@@ -274,14 +249,11 @@ function sdTaskComments() {
                     table.parentNode.insertBefore(scroll, table);
                     scroll.appendChild(table);
                 }
-                // Сообщения задач досков Service Desk помечены сервером (TaskBoardCard.lsf):
-                // фото в них показываются плиткой с мини-превью и именем файла.
                 if (message.querySelector(".sd-board-comment"))
                     for (const image of Array.from(message.querySelectorAll(".cmt-attachment-image")))
                         imageAttachmentToPreview(image);
                 main.appendChild(message);
 
-                // дата и время — единственная подпись, справа внизу (css .cmt-time)
                 let time = document.createElement("span");
                 time.className = "cmt-time";
                 time.textContent = formatCommentDateTime(comment.dateTime);
@@ -291,8 +263,6 @@ function sdTaskComments() {
                 root.appendChild(item);
             }
 
-            // превью в цитатах «в ответ на»: начало исходного сообщения берём из самой
-            // строки списка (по data-ref); вложенные цитаты и файлы в превью не идут
             const byId = {};
             root.querySelectorAll(".cmt[data-id]").forEach(el => { byId[el.dataset.id] = el; });
             root.querySelectorAll(".cmt-quote").forEach(q => {
@@ -314,22 +284,7 @@ function sdTaskComments() {
     }
 }
 
-// ----------------------------------------------------------------------------
-// Quill-based comment editor with @-mentions, shared by the composer and comment editing.
-//
-// Renders the comment RICHTEXT as a Quill editor (so the old rich-text
-// functionality keeps working) and adds the quill-mention module so typing '@'
-// suggests users. The inline composer also puts its file controls in the Quill toolbar.
-//
-// lsFusion already bundles and exposes Quill as window.Quill (2.0.3). We REUSE
-// that instance (so we don't override lsFusion's own rich-text fields) and load
-// Quill-2-compatible mention and table modules from a CDN.
-// ----------------------------------------------------------------------------
 function sdTaskCommentEditor() {
-    // lsFusion already bundles quill.snow.css globally, so we do NOT load Quill CSS
-    // from a CDN — doing so appends a <link> at the end of <head> that would override
-    // lsFusion's quillRichText.css for EVERY .ql-editor on the page. Only quill-mention
-    // (which lsFusion does not bundle) is loaded.
     var CDN = {
         mentionCss: 'https://cdn.jsdelivr.net/npm/quill-mention@6.1.1/dist/quill.mention.min.css',
         mentionJs:  'https://cdn.jsdelivr.net/npm/quill-mention@6.1.1/dist/quill.mention.min.js',
@@ -337,8 +292,6 @@ function sdTaskCommentEditor() {
         tableJs:    'https://cdn.jsdelivr.net/npm/quill-table-better@1.2.3/dist/quill-table-better.js'
     };
 
-    // Вложений в одном сообщении — не больше: сервер читает файлы полями name1/ext1/data1 …
-    // name10 одного объекта (TaskBoardCard.lsf).
     var MAX_FILES = 10;
 
     function addCss(href) {
@@ -386,7 +339,6 @@ function sdTaskCommentEditor() {
         if (!libsPromise) {
             addCss(CDN.mentionCss);
             addCss(CDN.tableCss);
-            // Reuse lsFusion's Quill; load compatible mention and table modules.
             libsPromise = waitForQuill().then(function () {
                 return Promise.all([addScript(CDN.mentionJs), addScript(CDN.tableJs)]);
             });
@@ -397,7 +349,7 @@ function sdTaskCommentEditor() {
     function registerMention() {
         var Quill = window.Quill;
         try {
-            if (Quill.imports && Quill.imports['modules/mention']) return true; // already (auto-)registered
+            if (Quill.imports && Quill.imports['modules/mention']) return true;
             var cand = window.QuillMention || window.quillMention || window.Mention;
             var mod = cand && (cand.default || cand.Mention || cand);
             if (mod) { Quill.register('modules/mention', mod); return true; }
@@ -421,7 +373,6 @@ function sdTaskCommentEditor() {
         if (!quill.getText().trim().length) return '';
         var root = quill.root;
         if (!root.querySelector('.ql-table-temporary')) return root.innerHTML;
-        // TableBetter uses hidden import markers; strip them from saved HTML without mutating the editor.
         var copy = root.cloneNode(true);
         copy.querySelectorAll('.ql-table-temporary').forEach(function (temporary) {
             temporary.remove();
@@ -528,12 +479,7 @@ function sdTaskCommentEditor() {
             return;
         }
         if (!html && !composerFiles(element).length && !removedAttachments.length) return;
-        // Одним объектом: текст, идентификаторы снимаемых файлов и новые файлы
-        // (до MAX_FILES). Сервер читает только объект с полями (TaskBoardCard.lsf): массив из
-        // JSON он превращает в одну пустую строку, а JSON в локальном свойстве действия формы
-        // не разбирает вовсе.
         var payload = { kind: element.mode === 'edit' ? 'edit' : 'send', text: html };
-        // ID ответа передаём строкой: Number может округлить 64-битный ID комментария.
         if (element.mode !== 'edit' && element.replyTarget != null) {
             var replyId = String(element.replyTarget);
             if (/^\d+$/.test(replyId)) payload.replyId = replyId;
@@ -624,7 +570,6 @@ function sdTaskCommentEditor() {
             }
         } else {
             var remaining = (element.attachmentData || []).filter(function (file, fileIndex) { return fileIndex !== index; });
-            // Вложения до отправки держит браузер, сервер о них не знает (TaskBoardCard.lsf)
             element.attachmentData = remaining;
             element.files = remaining.map(function (file) {
                 return { name: file.name, extension: file.extension };
@@ -643,11 +588,9 @@ function sdTaskCommentEditor() {
         if (element.cancelButton) element.cancelButton.disabled = true;
         setComposerStatus(element, 'Чтение файлов…');
         Promise.all(selected.map(readAttachmentFile)).then(function (uploadedFiles) {
-            // Вложения до отправки держит браузер, сервер о них не знает (TaskBoardCard.lsf)
             var existingCount = element.mode === 'edit' ? (element.existingAttachments || []).length : 0;
             var attachments = (element.attachmentData || []).concat(uploadedFiles);
             var overflow = false;
-            // сервер читает файлы полями name1…name10 одного объекта — больше не взять
             if (existingCount + attachments.length > MAX_FILES) {
                 attachments = attachments.slice(0, Math.max(0, MAX_FILES - existingCount));
                 overflow = true;
@@ -859,7 +802,7 @@ function sdTaskCommentEditor() {
     function flush(element) {
         if (element.flushTimer) { clearTimeout(element.flushTimer); element.flushTimer = null; }
         if (!element.quill) return;
-        var ctrl = element.updController;            // the write-capable controller (from update())
+        var ctrl = element.updController;
         if (!ctrl) return;
         var isComposer = isCommentComposer(element);
         if (isComposer && typeof ctrl.change !== 'function') {
@@ -873,14 +816,11 @@ function sdTaskCommentEditor() {
         if (isComposer && typeof ctrl.change === 'function')
             ctrl.change({ kind: 'text', text: html });
         else if (typeof ctrl.changeValue === 'function')
-            ctrl.changeValue(html);           // plain TEXT — server reads it via INPUT newText = TEXT
+            ctrl.changeValue(html);
     }
 
     function applyValue(element, value) {
         if (!value) return;
-        // A single-field `JSON FROM value = name(...)` flattens to a plain array of
-        // names (strings). quill-mention needs { id, value } per item, so use the name
-        // as both — id becomes the chip's data-id, which the `mentioned` property matches.
         element.users = (Array.isArray(value.users) ? value.users : [])
             .map(function (name) { return { id: name, value: name }; });
         var previousMode = element.mode || 'dialog';
@@ -912,8 +852,6 @@ function sdTaskCommentEditor() {
         }
         element.mode = nextMode;
         element.sendOnEnter = value.sendOnEnter === true;
-        // Вложения черновика живут в браузере; при редактировании список имеющихся файлов
-        // берётся с сервера только при входе в режим редактирования.
         if (Array.isArray(value.files) && nextMode !== 'edit' && !leavingEdit &&
             !(element.attachmentData || []).length) element.files = value.files;
         else if (!Array.isArray(element.files)) element.files = [];
@@ -923,10 +861,6 @@ function sdTaskCommentEditor() {
             updateComposerToolbar(element);
             return;
         }
-        // Apply the initial content ONCE. Never re-apply server echoes afterwards:
-        // re-pasting the value on each round-trip resets the caret to the start
-        // (the "Enter glitch"). The composer uses resetVersion for an intentional
-        // server-side clear after a message is posted.
         if (!element.contentInit) {
             element.contentInit = true;
             element.resetVersion = value.resetVersion;
@@ -961,7 +895,6 @@ function sdTaskCommentEditor() {
                 } else if (nextMode === 'composer') {
                     q.setText('');
                     element.lastSent = '';
-                    // сервер подтвердил публикацию сообщения — панель ответа больше не нужна
                     hideReplyBar(element);
                     element.attachmentData = [];
                     element.files = [];
@@ -977,7 +910,6 @@ function sdTaskCommentEditor() {
 
     function clearAttachment(element) {
         if (!isCommentComposer(element) || !composerFiles(element).length) return;
-        // Вложения до отправки держит браузер, сервер о них не знает (TaskBoardCard.lsf)
         element.files = [];
         element.attachmentData = [];
         element.existingAttachments = [];
@@ -996,11 +928,6 @@ function sdTaskCommentEditor() {
         var quill = new Quill(editorDiv, {
             theme: 'snow',
             placeholder: 'Напишите комментарий… (введите @ для упоминания)',
-            // Confine the link tooltip to the editor. Without this, Quill's bounds
-            // default to document.body, so a tooltip centered on a selection near the
-            // left edge gets a negative left and drifts outside the editor (it's only
-            // clamped to the page, not the editor). bounds clamps its left/right and
-            // flips it vertically to stay within the editor box.
             bounds: editorDiv,
             modules: {
                 table: false,
@@ -1015,7 +942,6 @@ function sdTaskCommentEditor() {
                 toolbar: {
                     container: [
                         ['bold', 'italic', 'underline', 'strike'],
-                        // пунктов/нумерации в переписке не нужно — кнопки списков убраны
                         ['link'],
                         ['attachment', 'clearfile', 'clean']
                     ],
@@ -1109,23 +1035,13 @@ function sdTaskCommentEditor() {
             }
         });
 
-        // Persist the draft: debounced while typing (safe now — applyValue ignores
-        // the echo, so no caret reset) and immediately on blur, so the text is saved
-        // before the OK button's post action runs.
         quill.on('text-change', function (delta, oldDelta, source) {
             if (source !== 'user') return;
             if (element.flushTimer) clearTimeout(element.flushTimer);
             element.flushTimer = setTimeout(function () { flush(element); }, 400);
         });
-        // NOTE: lsFusion's devmode property-info tooltip (Tippy) is hidden while this
-        // editor is open purely in CSS — `body:has(.comment-editor) .tippy-box {display:none}`.
-        // It's tied to this editor's presence in the DOM, so it auto-restores when the
-        // dialog closes (no JS class to clean up — lsFusion removes the editor's DOM but
-        // doesn't reliably call clear()). Flush the draft on blur so the typed text is
-        // saved before the dialog's OK action runs.
         quill.root.addEventListener('blur', function () { flush(element); });
 
-        // The SD composer sends on Enter; Shift+Enter and mention selection stay native.
         quill.root.addEventListener('keydown', function (e) {
             if (e.key !== 'Enter' || !isCommentComposer(element) || !element.sendOnEnter ||
                 e.shiftKey || e.isComposing || e.keyCode === 229) return;
@@ -1133,7 +1049,6 @@ function sdTaskCommentEditor() {
             var tableModule = element.quill.getModule('table-better');
             if (tableModule && tableModule.getTable()[0]) return;
 
-            // Fixed positioning moves the menu to body; Enter must still select a mention.
             var mentionMenu = element.host.querySelector('.ql-mention-list-container') ||
                 document.querySelector('body > .ql-mention-list-container');
             if (mentionMenu) {
@@ -1150,14 +1065,10 @@ function sdTaskCommentEditor() {
             sendComposerMessage(element);
         }, true);
 
-        // Block lsFusion's form navigation from hijacking Enter when Quill handles it.
         quill.root.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') e.stopPropagation();
         });
 
-        // Let native double-click word-selection work: stop lsFusion's mouse
-        // handling from intercepting the click inside the editor. (Quill's own
-        // cursor handling runs at the target before this bubbles up.)
         quill.root.addEventListener('mousedown', function (e) { e.stopPropagation(); });
         quill.root.addEventListener('dblclick', function (e) { e.stopPropagation(); });
 
@@ -1169,10 +1080,6 @@ function sdTaskCommentEditor() {
             }, 60);
     }
 
-    // --- ответ на сообщение ---
-    // Цель ответа живёт в композере (replyTarget), в отправку едет полем replyId;
-    // панель — индикатор: показывает, кого отвечаете, и позволяет отказаться.
-    // Панель прячется, когда сервер подтвердил публикацию (сменился resetVersion).
     function hideReplyBar(element) {
         if (element.replyBar) { element.replyBar.remove(); element.replyBar = null; }
         element.replyTarget = null;
@@ -1180,7 +1087,6 @@ function sdTaskCommentEditor() {
 
     function showReplyBar(element, detail) {
         if (!element.ready || !element.host || element.mode !== 'composer') return;
-        // событие ловим только своей формы: карточек может быть открыто несколько
         if (detail.formRoot && detail.formRoot !== element.closest('.form')) return;
         element.replyTarget = detail && detail.id != null ? detail.id : null;
         if (!element.replyBar) {
@@ -1244,7 +1150,7 @@ function sdTaskCommentEditor() {
                 });
         },
         update: function (element, controller, value) {
-            element.updController = controller; // the write-capable controller
+            element.updController = controller;
             element.pending = value;
             if (element.ready) applyValue(element, value);
         },

@@ -1,20 +1,10 @@
 MODULE TaskIntakeSubtask;
 
-// Строки шаблона подзадач правила приёма (docs/mvp/external-intake-design.md, §3.2): что
-// создавать после задачи по заявке — тип, шаблон, приоритет, срок, исполнитель или роль,
-// предшественник. Само создание подзадач делает опциональный мост Service Desk
-// (board/TaskIntakeBoard), поэтому данные шаблона живут в пакете Service Desk, а не в Intake.
-// IntakeRule — класс и форма intakeRule; StoreTaskType — TaskType; StoreTaskPriority — TaskPriority;
-// Template — Template; TaskPerformer — TaskPerformer, archived; ObjectRole — ObjectRole;
-// FormTask — formTaskType, usesTemplate; StoreTaskRights — catalogsLocked
-// (транзитивному REQUIRE не доверять)
 REQUIRE IntakeRule, StoreTaskType, StoreTaskPriority, Template, TaskPerformer, ObjectRole,
         FormTask, StoreTaskRights;
 
 NAMESPACE StoreTask;
 
-// Строки шаблона создают непосредственные подзадачи после создания задачи по заявке.
-// Само создание Service Desk реализует отдельным опциональный мост.
 CLASS IntakeSubtask 'Шаблон подзадачи';
 TABLE intakeSubtask (IntakeSubtask);
 
@@ -92,7 +82,6 @@ addIntakeSubtask 'Добавить подзадачу' (IntakeRule r) {
     }
 }
 
-// Строки шаблона — в карточке правила приёма, под его полями.
 EXTEND FORM intakeRule
     OBJECTS s = IntakeSubtask
     PROPERTIES(s) index, name, nameType, nameTemplate, namePriority, deadlineDays,

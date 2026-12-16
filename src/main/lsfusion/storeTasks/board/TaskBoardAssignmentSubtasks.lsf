@@ -1,15 +1,5 @@
 MODULE TaskBoardAssignmentSubtasks;
 
-// TaskBoardAutoAssignment — правило, его выбор и назначенный исполнитель;
-// TaskBoardModel — проект, от которого отключают услугу;
-// TaskBoardCard — создание задачи на доске; TaskBoardDetails — родительская задача;
-// TaskBoardLinks — связи-предшественники; TaskBoardTeam — назначение исполнителя или команды;
-// TaskBoardServices/TaskBoardServiceExecution — типы Service Desk и шаблоны услуг;
-// StoreTaskCore — Task и его поля; StoreTaskAccess — newTask для черновиков;
-// StoreTaskPriority — приоритеты; StoreTaskType/FormTask —
-// тип задачи и тип по умолчанию; TaskPerformer/ObjectRole — исполнители и роли;
-// TemplateVersion — редакции шаблона; CheckObject — наследование объекта родителя;
-// Time — расчёт срока; SystemEvents — загрузка оформления формы.
 REQUIRE TaskBoardAutoAssignment, TaskBoardModel, TaskBoardTask, TaskBoardCard, TaskBoardDetails, TaskBoardLinks,
         TaskBoardNewTask, TaskBoardTeam, TaskBoardServices, TaskBoardServiceExecution,
         StoreTaskCore, StoreTaskAccess, StoreTaskRights, AssignRule, StoreTaskPriority, StoreTaskType,
@@ -32,11 +22,9 @@ boardSubtaskTemplate = DATA Template (BoardAssignmentSubtask) TABLE boardAssignm
 boardSubtaskPriority = DATA TaskPriority (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
 boardSubtaskDeadlineDays 'Срок, дней' = DATA INTEGER (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
 boardSubtaskPerformer = DATA TaskPerformer (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
-// Сохранено для совместимости с ранее записанными строками; роль больше не используется.
 boardSubtaskRole = DATA ObjectRole (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
 boardSubtaskDependsOn = DATA BoardAssignmentSubtask (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
 
-// Пустая ссылка остаётся пустой: такая строка наследует редакцию из правила.
 rebindTemplate (Template f, Template t) + {
     boardSubtaskTemplate(BoardAssignmentSubtask s) <- t WHERE boardSubtaskTemplate(s) = f;
 }
@@ -65,8 +53,6 @@ boardSubtaskEffectiveServiceTemplate (BoardAssignmentSubtask s) =
     IF boardSubtaskUsesServiceTemplate(s)
     THEN OVERRIDE boardSubtaskTemplate(s), boardSubtaskRuleServiceTemplate(s);
 
-// Ограничения на шаблоны действуют и для архивных правил. Каждое правило показываем
-// один раз, даже если его шаблон наследуют несколько подзадач.
 boardRuleHasSubtaskService (BoardAssignmentRule r, Template f) =
     GROUP MAX TRUE IF boardSubtaskRule(BoardAssignmentSubtask s) = r
         AND family(boardSubtaskEffectiveServiceTemplate(s)) = f;
@@ -324,7 +310,6 @@ DESIGN boardAssignmentRule {
 boardRuleSubtaskTask = DATA LOCAL Task (Task, BoardAssignmentSubtask);
 boardRuleSubtasksApplied = DATA LOCAL BoardAssignmentRule (Task);
 
-// Только для черновика. Объект, выбранный вручную, не подменяем объектом родителя.
 boardSubtaskInheritedObject = DATA LOCAL CheckObject (Task);
 boardSubtaskObjectFromParent (Task c, CheckObject o) = o
     IF NOT boardTaskServiceTemplate(c)
@@ -346,7 +331,6 @@ clearBoardSubtaskAutoAssignee (Task c) {
     assignedTo(c) <- NULL;
 }
 
-// Автоправило может подставить пользователя после назначения команды.
 WHEN LOCAL CHANGED(assignedTo[Task](Task c))
         AND boardRuleGeneratedSubtask(c) > 0
         AND assignedTeam(c) AND assignedTo(c)
@@ -368,13 +352,11 @@ createBoardAssignmentSubtasks (Task t, BoardAssignmentRule r) {
     IF boardRuleSubtaskCount(r) THEN
         boardSubtaskOrderData(t) <- boardRuleSubtaskOrder(r);
 
-    // Сначала пакетно создаём задачи; зависимости связываем после заполнения всей карты строк.
     FOR BoardAssignmentSubtask s AND boardSubtaskRule(s) = r
         ORDER boardSubtaskIndex(s), s NEW c = Task DO {
         parentTask(c) <- t;
         name(c) <- boardSubtaskName(s);
         IF board(t) THEN {
-            // Назначение выбирается ниже, чтобы не назначать задачу сначала на автора.
             manualBoardSubtaskCreation(c) <- TRUE;
             onBoardCreate(c, board(t));
             manualBoardSubtaskCreation(c) <- NULL;
@@ -436,7 +418,6 @@ syncBoardAssignmentSubtasks (Task t) {
     r() <- boardRuleAssignmentRuleCache(t);
 
     IF r() AND boardRuleSubtasksApplied(t) = r() THEN {
-        // Смена объекта не меняет правило. Сохраняем сами подзадачи, сроки и связи.
         FOR BoardAssignmentSubtask s AND Task c = boardRuleSubtaskTask(t, s)
                 AND newTask(c) AND parentTask(c) = t DO
             syncBoardSubtaskObject(t, c);
@@ -446,8 +427,6 @@ syncBoardAssignmentSubtasks (Task t) {
         setBoardAssignmentSubtasks(t, NULL);
 }
 
-// В карточке родителя поля объекта подзадачи нет. Показываем, какая именно
-// подзадача требует другого объекта, до общего ограничения на сохранение.
 validateBoardSubtaskObjects (Task t) {
     IF NOT newTask(t) OR NOT boardRuleSubtasksApplied(t) OR boardTaskServiceObjectMissing(t) THEN RETURN;
     FOR BoardAssignmentSubtask s AND Task c = boardRuleSubtaskTask(t, s)

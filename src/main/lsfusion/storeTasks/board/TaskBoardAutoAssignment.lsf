@@ -1,14 +1,5 @@
 MODULE TaskBoardAutoAssignment;
 
-// TaskBoardModel — проекты, команды проекта и права управления; TaskBoardRights — canEditBoardSettings;
-// TaskBoardTask — доска задачи;
-// TaskBoardTeam — назначение сотрудника или команды; TaskBoardNewTask — маркер автоназначенной команды;
-// TaskBoardDetails — parentTask, чтобы не применять
-// правила автоназначения к подзадачам; AssignRule — маркер автоназначенного исполнителя;
-// StoreTaskAccess — newTask на форме; StoreTaskCore — Task и его поля;
-// TaskPerformer — activePerformer и состав исполнителей; ObjectRole — для сохранности
-// ранее созданных значений; TemplateVersion — перевод правил на новую редакцию; TaskBoardServices и
-// TaskBoardServiceExecution — Service Desk-типы и шаблон услуги.
 REQUIRE TaskBoardModel, TaskBoardTask, TaskBoardTeam, TaskBoardNewTask, TaskBoardDetails, TaskBoardForms,
         StoreTaskCore, StoreTaskAccess, StoreTaskRights, TaskBoardRights, AssignRule, TaskPerformer, TaskUnit, ObjectRole,
         StoreTaskType, FormTask, Template, TemplateVersion, TaskBoardServices, TaskBoardServiceExecution;
@@ -23,12 +14,10 @@ boardRuleProject 'Проект' = DATA TaskProject (BoardAssignmentRule) NONULL 
 boardRuleType 'Категория' = DATA TaskType (BoardAssignmentRule) TABLE boardAssignmentRule;
 boardRuleTemplate 'Услуга' = DATA Template (BoardAssignmentRule) TABLE boardAssignmentRule;
 boardRulePerformer 'Команда' = DATA TaskPerformer (BoardAssignmentRule) TABLE boardAssignmentRule;
-// Сохранено для совместимости с уже записанными правилами; роль больше не участвует в автоназначении.
 boardRuleRole 'Роль на объекте' = DATA ObjectRole (BoardAssignmentRule) TABLE boardAssignmentRule;
 boardRuleRank 'Приоритет' = DATA INTEGER (BoardAssignmentRule) CHARWIDTH 5 TABLE boardAssignmentRule;
 boardRuleArchived 'В архиве' = DATA BOOLEAN (BoardAssignmentRule) TABLE boardAssignmentRule;
 
-// При публикации меняем только настройки будущих задач, включая архивные правила.
 rebindTemplate (Template f, Template t) + {
     boardRuleTemplate(BoardAssignmentRule r) <- t WHERE boardRuleTemplate(r) = f;
 }
@@ -44,7 +33,6 @@ boardRuleUsesServiceTemplate (BoardAssignmentRule r) = boardRuleTemplate(r)
     AND boardServiceFillingType(boardRuleServiceType(r));
 boardRuleServiceTemplate (BoardAssignmentRule r) =
     boardRuleTemplate(r) IF boardRuleUsesServiceTemplate(r);
-// Шаблон услуги фильтрует автоназначение, но не становится шаблоном заполнения подзадачи.
 boardRuleFillingTemplate (BoardAssignmentRule r) =
     boardRuleTemplate(r) IF NOT boardRuleUsesServiceTemplate(r);
 
@@ -205,8 +193,6 @@ boardRuleAssignmentUnchanged (Task t) =
     (assignedTo(t) = autoAssignee(t) OR NOT (assignedTo(t) OR autoAssignee(t)))
         AND (assignedTeam(t) = autoAssignedTeam(t) OR NOT (assignedTeam(t) OR autoAssignedTeam(t)));
 
-// autoAssignedTeam заполняет и сама карточка. Сбрасывать можно только результат
-// нашего правила, пока пользователь не менял назначение вручную.
 boardRuleAssignmentApplied = DATA LOCAL BOOLEAN (Task);
 
 assignBoardRule (Task t) {
@@ -219,7 +205,6 @@ assignBoardRule (Task t) {
         assignTaskPerformer(t, boardRuleAssigneeCache(t));
         boardRuleAssignmentApplied(t) <- TRUE;
     } ELSE IF boardRuleAssignmentApplied(t) THEN {
-        // Пересчитываем по текущему проекту, не возвращаем команду прежней доски.
         assignTaskPerformer(t, (OVERRIDE ruleAssignee(t), assignmentDefaultTeam(t)));
         boardRuleAssignmentApplied(t) <- NULL;
     } ELSE RETURN;
@@ -227,14 +212,12 @@ assignBoardRule (Task t) {
     autoAssignedTeam(t) <- assignedTeam(t);
 }
 
-// Неформенные каналы назначают по значениям, переданным при создании задачи.
 WHEN (CHANGED(board(Task t)) OR CHANGED(type(t)) OR CHANGED(template(t))
         OR CHANGED(boardTaskServiceTemplate(t)))
         AND freshTask(t) AND NOT parentTask(t) DO {
     assignBoardRule(t);
 }
 
-// Новая задача меняет проект, тип и шаблон уже внутри формы; назначаем по итоговым значениям.
 WHEN LOCAL FORMS task (CHANGED(board(Task t)) OR CHANGED(type(t)) OR CHANGED(template(t))
         OR CHANGED(boardTaskServiceTemplate(t)))
     AND newTask(t) AND NOT parentTask(t) DO {

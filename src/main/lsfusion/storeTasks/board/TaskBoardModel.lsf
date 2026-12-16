@@ -1,28 +1,10 @@
 MODULE TaskBoardModel;
 
-// StoreTaskStatus — TaskStatus, его index и name: колонка привязана к статусу; StoreTaskColor —
-// TaskColor для цвета колонки; StoreTaskRights — canEditOptions, byPerson;
-// TaskBoardRights — canEditBoardSettings;
-// TaskPerformer — TaskPerformer и inAll: состав команды и уровень сотрудника в проекте
-// считаются с учётом иерархии; Authentication — User, currentUser
-// (транзитивному REQUIRE не доверять)
 REQUIRE StoreTaskStatus, StoreTaskColor, StoreTaskRights, TaskBoardRights, TaskPerformer, TaskUnit, Authentication;
 
 NAMESPACE StoreTask;
 
-// Проекты и доски для Service Desk — веб «как YouGile» (проект docs/mvp/sd-boards-design.md).
-// Проект → доски → колонки. Колонка — НЕ замена статусу: на статусе держатся приёмка,
-// закрытие и onProceed, матрица переходов, уведомления и телефон. Колонка уточняет статус —
-// привязана ровно к одному (status(BoardColumn)), колонок одного статуса может быть
-// несколько, а статус без колонки на доске не виден. Как задача попадает в колонку —
-// TaskBoardTask.
-//
-// Участник проекта — сотрудник (TaskPerformer), а не учётная запись, и добавляют его только в
-// составе команды проекта: в карточке это две таблицы — строки команд (ProjectTeam) и строки
-// участников (ProjectMember: сотрудник команды и его роль). У самой команды роли нет. Роль
-// действует только в своей команде; её управляющий может менять состав участников этой команды.
 
-// ===== проект =====
 
 CLASS TaskProject 'Проект';
 TABLE taskProject (TaskProject);
@@ -31,32 +13,22 @@ name '{Name}' = DATA ISTRING[100] (TaskProject) NONULL IN id CHARWIDTH 25 TABLE 
 sortingOrder 'Порядок' = DATA INTEGER (TaskProject) CHARWIDTH 5 TABLE taskProject;
 archived 'В архиве' = DATA BOOLEAN (TaskProject) TABLE taskProject;
 
-// Роли действуют в рамках команды; структуру проекта и список его команд меняет только глобальное право.
 CLASS ProjectRole 'Роль в проекте' {
     manager 'Управляющий',
     member 'Сотрудник',
     observer 'Наблюдатель'
 }
 
-// IN id — выпадающий список и ячейки выводят роль по наименованию, а не по коду статического объекта.
 name (ProjectRole r) = staticCaption(r) IN id;
 
-// Старшинство: при нескольких совпадениях действует старшая роль.
 roleRank (ProjectRole r) = CASE
     WHEN r = ProjectRole.manager THEN 3
     WHEN r = ProjectRole.member THEN 2
     WHEN r = ProjectRole.observer THEN 1;
 
-// Состав команды: сотрудник x — член команды tm (и её подотделов, inAll). Общий для формы
-// участников, прав доступа и нагрузки; материализован, чтобы не разворачивать состав пользователей
-// и подчинённых команд заново в каждом запросе.
 teamMember = GROUP SUM 1 IF inAll(TaskUnit tm, User u) BY tm, performer(u) MATERIALIZED;
 
-// ===== участники =====
 
-// Строка таблицы команд карточки проекта: какая команда добавлена в проект. Роли не несёт —
-// участниками проекта становятся её сотрудники (ProjectMember). Строку удаляют — команда уходит
-// из проекта вместе со своими участниками (DELETE у projectTeam участника).
 CLASS ProjectTeam 'Команда проекта';
 TABLE projectTeam (ProjectTeam);
 
@@ -64,10 +36,8 @@ project 'Проект' = DATA TaskProject (ProjectTeam) NONULL DELETE INDEXED TA
 team 'Команда' (ProjectTeam pt) = DATA TaskUnit (ProjectTeam) NONULL INDEXED TABLE projectTeam;
 nameTeam 'Команда' (ProjectTeam pt) = name(team(pt));
 
-// Команда уже добавлена в проект — в выборе её не предлагаем.
 teamAdded (TaskProject p, TaskUnit t) = GROUP SUM 1 IF project(ProjectTeam pt) = p AND team(pt) = t;
 
-// Строка таблицы участников: сотрудник команды проекта и его роль в проекте.
 CLASS ProjectMember 'Участник проекта';
 TABLE projectMember (ProjectMember);
 
@@ -78,24 +48,17 @@ employee 'Сотрудник' = DATA TaskPerformer (ProjectMember) NONULL INDEXE
 role 'Роль' = DATA ProjectRole (ProjectMember) NONULL TABLE projectMember;
 name (ProjectMember m) = name(employee(m));
 
-// Сколько участников добавлено в строке команды проекта.
 countTeamMember 'На проекте' (ProjectTeam pt) = GROUP SUM 1 IF projectTeam(ProjectMember m) = pt;
 
-// Старшая роль в проекте нужна для обзора членства; права принадлежат только явно добавленному
-// сотруднику, без наследования по иерархии исполнителей.
 memberRank (TaskProject p, TaskPerformer m) = GROUP MAX roleRank(role(ProjectMember pm)) BY project(pm), employee(pm);
 projectTeamRoleRank (ProjectTeam pt, User u) =
     GROUP MAX roleRank(role(ProjectMember pm)) IF projectTeam(pm) = pt AND employee(pm) = performer(u);
 
-// Хранится: стоит в видимости каждой задачи проекта (TaskBoardAccess), а состав проекта
-// правится редко. Своя таблица — ключ User из чужого модуля (NODEFAULT). Доступ получает только
-// сотрудник с собственной строкой ProjectMember; членство в общей команде не наследует роль проекта.
 TABLE taskProjectUser (TaskProject, User) NODEFAULT;
 projectRank (TaskProject p, User u) = GROUP MAX memberRank(p, TaskPerformer m)
     IF m = performer(u) AND NOT m IS TaskUnit
     MATERIALIZED TABLE taskProjectUser;
 
-// Структуру проекта меняет только глобальное право «Править настройки».
 canManage (TaskProject p) = canEditBoardSettings();
 
 projectTeamManagerCount (ProjectTeam pt, User u) = OVERRIDE
@@ -111,7 +74,6 @@ canChooseProjectMemberRole (ProjectMember m, ProjectRole r, User u) =
 
 countMembers 'Участников' (TaskProject p) = GROUP SUM 1 IF memberRank(p, TaskPerformer m) AND NOT m IS TaskUnit;
 
-// ===== доска =====
 
 CLASS TaskBoard 'Доска';
 TABLE taskBoard (TaskBoard);
@@ -122,15 +84,12 @@ name '{Name}' = DATA ISTRING[100] (TaskBoard) NONULL IN id CHARWIDTH 20 TABLE ta
 sortingOrder 'Порядок' = DATA INTEGER (TaskBoard) CHARWIDTH 5 TABLE taskBoard;
 archived 'В архиве' = DATA BOOLEAN (TaskBoard) TABLE taskBoard;
 
-// «Проект / Доска» — так доска читается в карточке задачи и в диалоге выбора: имена досок у
-// разных проектов совпадают («Основная», «Входящие»).
 fullName 'Доска' (TaskBoard b) = CONCAT ' / ', name(project(b)), name(b) CHARWIDTH 30;
 
 active '{Active}' (TaskBoard b) = b IS TaskBoard AND NOT archived(b) AND NOT archived(project(b));
 
 countBoards 'Досок' (TaskProject p) = GROUP SUM 1 IF project(TaskBoard b) = p;
 
-// ===== колонка =====
 
 CLASS BoardColumn 'Колонка доски';
 TABLE boardColumn (BoardColumn);
@@ -143,24 +102,15 @@ color 'Цвет' = DATA TaskColor (BoardColumn) TABLE boardColumn;
 nameColor 'Цвет' (BoardColumn c) = name(color(c));
 idColor 'Цвет' (BoardColumn c) = id(color(c));
 sortingOrder 'Порядок' = DATA INTEGER (BoardColumn) CHARWIDTH 5 TABLE boardColumn;
-// WIP-лимит, как в YouGile: сколько задач колонка держит без тревоги. Не запрет — доска
-// красит счётчик сверх лимита (sdkanban.js), задачи переносить можно.
 taskLimit 'Лимит задач' = DATA INTEGER (BoardColumn) CHARWIDTH 5 TABLE boardColumn;
 
-// Номер колонки на доске слева направо. Порядок без пропусков нужен доске (этап 2) и выбору
-// «первой колонки статуса» ниже; sortingOrder — лишь то, что ввёл человек, с дырами и
-// совпадениями, их разводит сама колонка.
 index '№' (BoardColumn c) = PARTITION SUM 1 IF c IS BoardColumn ORDER sortingOrder(c), c BY board(c);
 
-// Колонка, в которую встаёт задача этого статуса, если человек не выбрал другую (TaskBoardTask).
 firstColumn = GROUP LAST BoardColumn c ORDER DESC index(c), c BY board(c), status(c);
 
-// Колонка, добавленная руками, встаёт в конец доски.
 WHEN SET(BoardColumn c IS BoardColumn) AND NOT sortingOrder(c) DO
     sortingOrder(c) <- (GROUP MAX sortingOrder(BoardColumn o) IF board(o) = board(c)) (+) 1;
 
-// Новая доска сразу рабочая: по колонке на каждый статус в его порядке. Дальше колонки
-// переименовывают, делят («В работе» + «Ждём ответа»), удаляют («Отменено»).
 createColumns 'Колонки по статусам' (TaskBoard b) {
     FOR index(TaskStatus s) ORDER index(s), s NEW c = BoardColumn DO {
         board(c) <- b;
@@ -173,7 +123,6 @@ createColumns 'Колонки по статусам' (TaskBoard b) {
 WHEN SET(TaskBoard b IS TaskBoard) AND NOT (GROUP SUM 1 IF board(BoardColumn c) = b) DO
     createColumns(b);
 
-// ===== кто правит структуру =====
 
 CONSTRAINT (SET(TaskProject p IS TaskProject) OR DROPPED(p IS TaskProject))
         AND byPerson() AND NOT canEditBoardSettings()
@@ -183,7 +132,6 @@ CONSTRAINT (CHANGED(name(TaskProject p)) OR CHANGED(sortingOrder(p)) OR CHANGED(
         AND p IS TaskProject AND byPerson() AND NOT canManage(p)
     MESSAGE 'Править проект может роль с правом «Править настройки»';
 
-// Создавать, удалять и перемещать команды проекта может только роль с правом «Править настройки».
 CONSTRAINT (SET(ProjectTeam pt IS ProjectTeam) OR CHANGED(project(pt)) OR CHANGED(team(pt)))
         AND pt IS ProjectTeam AND byPerson() AND NOT canManage(project(pt))
     MESSAGE 'Менять команды проекта может роль с правом «Править настройки»';
@@ -191,14 +139,12 @@ CONSTRAINT (SET(ProjectTeam pt IS ProjectTeam) OR CHANGED(project(pt)) OR CHANGE
 CONSTRAINT DROPPED(ProjectTeam pt IS ProjectTeam) AND byPerson() AND NOT canManage(PREV(project(pt)))
     MESSAGE 'Менять команды проекта может роль с правом «Править настройки»';
 
-// Управляющий может добавлять участников только в свою команду, не добавляя себя и не назначая управляющих.
 CONSTRAINT SET(ProjectMember m IS ProjectMember) AND m IS ProjectMember AND byPerson()
         AND NOT canManage(project(m))
         AND (projectTeamManagerCount(projectTeam(m), currentUser()) = 0
             OR inAll(employee(m), currentUser()) OR role(m) = ProjectRole.manager)
     MESSAGE 'В своей команде управляющий может добавлять участников, но не себя и не других управляющих';
 
-// Существующего участника управляющий может перевести только в другую неуправляющую роль своей команды.
 CONSTRAINT NOT SET(ProjectMember m IS ProjectMember)
         AND (CHANGED(projectTeam(m)) OR CHANGED(employee(m)) OR CHANGED(role(m)))
         AND m IS ProjectMember AND byPerson() AND NOT canManage(project(m))
@@ -213,7 +159,6 @@ CONSTRAINT DROPPED(ProjectMember m IS ProjectMember) AND byPerson()
             OR inAll(PREV(employee(m)), currentUser()))
     MESSAGE 'Удалять участников может управляющий своей команды, но не себя';
 
-// Команда в проекте — одна строка, и действующая.
 CONSTRAINT (SET(ProjectTeam pt IS ProjectTeam) OR CHANGED(project(pt)) OR CHANGED(team(pt))) AND pt IS ProjectTeam
         AND (GROUP SUM 1 IF project(ProjectTeam o) = project(pt) AND team(o) = team(pt)) > 1
     MESSAGE 'Команда уже добавлена в проект';
@@ -221,7 +166,6 @@ CONSTRAINT (SET(ProjectTeam pt IS ProjectTeam) OR CHANGED(project(pt)) OR CHANGE
 CONSTRAINT (SET(ProjectTeam pt IS ProjectTeam) OR CHANGED(team(pt))) AND pt IS ProjectTeam AND archived(team(pt))
     MESSAGE 'В проект добавляют действующую команду';
 
-// Участник — сотрудник из состава своей команды (с подотделами); в строке команды — один раз.
 CONSTRAINT (SET(ProjectMember m IS ProjectMember) OR CHANGED(projectTeam(m)) OR CHANGED(employee(m)))
         AND m IS ProjectMember AND NOT teamMember(team(m), employee(m))
     MESSAGE 'Участником проекта становится сотрудник из состава команды';
@@ -231,7 +175,6 @@ CONSTRAINT (SET(ProjectMember m IS ProjectMember) OR CHANGED(projectTeam(m)) OR 
         AND (GROUP SUM 1 IF projectTeam(ProjectMember o) = projectTeam(m) AND employee(o) = employee(m)) > 1
     MESSAGE 'Сотрудник уже добавлен в эту команду проекта';
 
-// У строки команды сменили команду — её участники должны входить в новую.
 CONSTRAINT CHANGED(team(ProjectTeam pt)) AND pt IS ProjectTeam
         AND (GROUP SUM 1 IF projectTeam(ProjectMember m) = pt AND NOT teamMember(team(pt), employee(m)))
     MESSAGE 'Участники строки должны входить в состав её команды';

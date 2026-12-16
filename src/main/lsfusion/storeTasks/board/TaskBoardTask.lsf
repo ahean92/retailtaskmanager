@@ -1,40 +1,22 @@
 MODULE TaskBoardTask;
 
-// TaskBoardModel — доска, колонка, firstColumn, fullName; TaskBoardForms — taskBoards, форма
-// выбора доски (LIST TaskBoard) для полей «Доска»; StoreTaskCore — Task и status(Task);
-// StoreTaskStatus — TaskStatus; StoreTaskForms — карточка task и список tasks, которые модуль
-// расширяет; StoreTaskSettings — форма options; TaskBoardRights — canEditBoardSettings; SystemEvents —
-// onStarted. changeBoard — ABSTRACT LIST: действие поля «Проект / доска» карточки; реализует
-// TaskBoardCard, потому что список досок зависит от прав (myProject — TaskBoardAccess), а тот
-// требует этот модуль; TaskBoardCardLayout — taskCardReadOnly, employeeBoardTaskCreationActive:
-// поля доски закрываются для наблюдателя и в форме создания с доски (транзитивному REQUIRE не доверять)
 REQUIRE TaskBoardModel, TaskBoardForms, TaskBoardCardLayout, StoreTaskCore, StoreTaskStatus, StoreTaskForms, StoreTaskSettings,
         StoreTaskRights, TaskBoardRights, SystemEvents;
 
 NAMESPACE StoreTask;
 
-// Задача на доске (docs/mvp/sd-boards-design.md). Хранятся доска и колонка, которую выбрал
-// человек; колонка, в которой задача видна, вычисляется. Так статус остаётся единственным
-// источником правды о состоянии: сменил его телефон, выполнение или приёмка — задача сама
-// встала в первую колонку нового статуса, синхронизировать нечего.
 
 board 'Доска' = DATA TaskBoard (Task) INDEXED;
 nameBoard 'Доска' (Task t) = fullName(board(t));
 
-// Куда задача попадает, если доску не выбрали: телефон, график, внешние заявки и AI о досках
-// не знают. Настройка, а не «первая попавшаяся доска», чтобы поток шёл туда, где его разбирают.
 defaultBoard = DATA TaskBoard ();
 nameDefaultBoard 'Доска по умолчанию' () = fullName(defaultBoard());
 
 CONSTRAINT CHANGED(defaultBoard()) AND byPerson() AND NOT canEditBoardSettings()
     MESSAGE 'Менять настройки может роль с правом «Править настройки»';
 
-// Вычисляемое событие, а не WHEN: явный выбор доски при создании важнее умолчания.
 board (Task t) <- defaultBoard() WHEN SET(t IS Task);
 
-// Колонку выбирают только переносом (moveToColumn ниже). Выбор помнится, пока он про эту
-// доску и про текущий статус задачи; иначе он молча не действует, а не сбрасывается — вернул
-// задачу в прежний статус, и она снова в той колонке, куда её поставили.
 pinnedColumn = DATA BoardColumn (Task);
 
 column 'Колонка' (Task t) =
@@ -43,10 +25,6 @@ column 'Колонка' (Task t) =
 nameColumn 'Колонка' (Task t) = name(column(t));
 boardDeadline 'Срок выполнения' (Task t) = deadline(t);
 
-// Перенос в колонку — это выбор статуса человеком: статус пишется здесь, не autoStatus, и
-// матрица переходов (StoreTaskWorkflow) с приёмкой судят его при APPLY, как выбор статуса в
-// карточке. События WHEN «колонка → статус» нет намеренно: статус меняют и глобальные
-// реакции (приёмка, проведение), и порядок двух событий над одной задачей был бы непрозрачен.
 moveToColumn (Task t, BoardColumn c) {
     board(t) <- board(c);
     pinnedColumn(t) <- c;
@@ -64,14 +42,10 @@ FORM boardColumns 'Колонки доски'
 ;
 
 changeColumn (Task t) {
-    // NULL у c: колонки может не быть (на доске нет колонки статуса задачи), а непереданное
-    // значение без NULL молча отменяет открытие диалога
     DIALOG boardColumns OBJECTS b = board(t), c = column(t) NULL INPUT DO
         moveToColumn(t, c);
 }
 
-// Поле «Проект / доска» карточки меняет доску задачи — той же правкой board(t), что и
-// moveToColumn; какие доски предлагать, знает TaskBoardCard (права myProject).
 changeBoard ABSTRACT LIST (Task);
 
 EXTEND FORM task
@@ -83,9 +57,6 @@ EXTEND FORM task
             SHOWIF NOT employeeBoardTaskCreationActive(t) AND board(t)
 ;
 
-// В object, а не в params: params оформление карточки (PulseForm) делает горизонтальным из двух
-// колонок полей, и лишнее поле там становится третьей колонкой и выдавливает обе за край.
-// object — сетка, куда свои поля кладут и другие модули (шаблон, график).
 DESIGN task {
     object {
         MOVE PROPERTY(nameBoard(t)) FIRST;
@@ -107,12 +78,6 @@ DESIGN options {
     }
 }
 
-// Пустая база получает проект «Общий» с доской «Основная» (колонки по статусам заведёт
-// TaskBoardModel при сохранении). Если доски есть, а умолчание пусто — удалили доску по
-// умолчанию, — умолчанием становится первая действующая доска, а не новый «Общий».
-// Задачи без доски — все задачи базы до подключения пакета и созданные, пока умолчания не
-// было, — встают на доску по умолчанию. Каждый старт, а не один раз: условие само
-// гасится, и пакет, подключённый к хосту позже, переносит его задачи так же.
 onStarted () + {
     IF NOT (GROUP SUM 1 IF TaskBoard ob IS TaskBoard) THEN
         NEW p = TaskProject {

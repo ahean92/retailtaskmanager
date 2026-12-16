@@ -1,6 +1,5 @@
 MODULE TemplateFormLayout;
 
-// Одностраничная компоновка редактора шаблона без изменения его логики.
 REQUIRE Template, Field, FieldType, Column, TemplateRow, Corrective, TaskEffort,
         VerdictScale, TemplateImpact, TaskBoardServices;
 

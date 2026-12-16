@@ -1,8 +1,3 @@
-// Загрузка файлов на вкладке «Файлы» карточки задачи (board/TaskBoardFiles.lsf, CUSTOM 'sdInputFiles').
-// Как платформенный inputFile (web/property/change/input/input-file.js), но с видимой зоной:
-// кнопка «+ Файлы» (в панели кнопок списка, рядом с «Просмотр») — множественный выбор; перетаскивание и вставка (Ctrl+V) — на всю
-// вкладку (контейнер .sd-files). Каждый файл уходит на сервер отдельным
-// controller.change({name, extension, data: base64}) — сервер разбирает его IMPORT JSON.
 function sdInputFiles() {
     function sendFiles(files, controller) {
         var list = Array.prototype.slice.call(files || []);
@@ -70,7 +65,6 @@ function sdInputFiles() {
                 element.sdInput.value = '';
             };
 
-            // перетаскивать можно на всю вкладку, не только на полоску с кнопкой
             var area = (element.closest && element.closest('.sd-files')) || element.sdZone;
             area.ondragover = function (event) {
                 if (element.sdReadonly) return;

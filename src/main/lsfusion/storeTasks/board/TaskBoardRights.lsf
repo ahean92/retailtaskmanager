@@ -1,7 +1,5 @@
 MODULE TaskBoardRights;
 
-// Права, которые Service Desk может реализовать без изменения ограничений ядра.
-// StoreTaskSettings — seedRequiredData; DefaultData — loadDefaultData.
 REQUIRE StoreTaskRights, Security, Authentication, StoreTaskSettings, DefaultData;
 
 NAMESPACE StoreTask;
@@ -22,7 +20,6 @@ canEditBoardSettings () = canEditOptions() OR canEditBoardSettings(currentUser()
 hasServiceDeskUserRole (User u) = has(u, userRoleSID('user'));
 hasServiceDeskUserRole () = hasServiceDeskUserRole(currentUser());
 
-// Видимость пункта определяется ролями политики безопасности независимо от участия в проекте.
 canSeeBoardCheckObjects () = isSystemAdmin()
     OR has(currentUser(), userRoleSID('employee'))
     OR has(currentUser(), userRoleSID('manager'));
@@ -31,7 +28,6 @@ canSeeAllWorkloads (User u) = isSystemAdmin(u)
     OR (GROUP SUM 1 IF seeAllWorkloads(UserRole r) AND has(u, r));
 canSeeAllWorkloadsLive () = canSeeAllWorkloads(currentUser());
 
-// Локальный снимок обновляется при открытии форм и перед API-запросами.
 boardSessionRightsCached = DATA LOCAL BOOLEAN ();
 boardSessionCanSeeAllTasksValue = DATA LOCAL BOOLEAN ();
 boardSessionIsSystemAdminValue = DATA LOCAL BOOLEAN ();

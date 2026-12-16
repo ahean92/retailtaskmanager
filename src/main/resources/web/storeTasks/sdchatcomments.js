@@ -1,5 +1,3 @@
-// TaskBoardChat reuses the Service Desk comment renderer (sdcomments.js) but has different
-// action aliases: boardKanban already uses "delete" for deleting a task.
 function sdInsertChatUnreadDivider(element, list) {
     if (!element.comments || !list || !list.length) return null;
 
@@ -51,7 +49,6 @@ function sdScrollChatOnOpen(element, list, scrollOnNewMessage) {
                 return;
             }
 
-            // После открытия старый разделитель не должен уводить от нового сообщения.
             const unread = opening && list.find(function (comment) { return comment.chatScrollTo; });
             const target = unread && element.comments.querySelector(
                 '.cmt[data-id="' + unread.sdCommentId + '"]'
@@ -78,8 +75,6 @@ function sdScrollChatOnOpen(element, list, scrollOnNewMessage) {
     scrollWhenVisible();
 }
 
-// При обновлении список строится заново. Наблюдаем только за непрочитанными
-// строками текущей ленты, включая появившиеся после открытия переписки.
 function sdStopWatchingChatRead(element) {
     if (element.chatReadObserver) element.chatReadObserver.disconnect();
     element.chatReadObserver = null;
@@ -101,7 +96,6 @@ function sdWatchChatRead(element, controller, list) {
     let sent = -1;
     const observer = new IntersectionObserver(function (entries) {
         if (element.chatReadObserver !== observer || document.hidden || !element.isConnected) return;
-        // Одной отметки достаточно для всех показанных сообщений до этой строки.
         let latest;
         for (const entry of entries) {
             if (!entry.isIntersecting || !entry.intersectionRect.height || !entry.intersectionRect.width
@@ -168,8 +162,6 @@ function storeTaskBoardCardComments() {
             return comments.render(element, controller);
         },
         update: function (element, controller, list, options) {
-            // Проверяем положение до перестроения ленты. При чтении истории
-            // не прокручиваем карточку и не отмечаем новые строки прочитанными.
             const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= 32;
             const result = comments.update(element, controller, list, options);
             sdScrollChatOnOpen(element, list, atBottom);

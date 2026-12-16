@@ -1,20 +1,10 @@
 MODULE TaskBoardDetails;
 
-// StoreTaskCore — Task, participant (шов участия), closed, name, idName; TaskPerformer —
-// TaskPerformer, inAll, name, active; Authentication — User в сигнатуре participant
-// (транзитивному REQUIRE не доверять)
 REQUIRE StoreTaskCore, TaskPerformer, Authentication;
 
 NAMESPACE StoreTask;
 
-// Карточка Service Desk «как YouGile» (docs/mvp/sd-boards-design.md, этап 3): соисполнители,
-// подзадачи и простой чек-лист. Ядро задачи не меняется — всё добавляется рядом.
 
-// ===== соисполнители =====
-// В YouGile на задаче несколько исполнителей. У нас исполнитель один (assignedTo — на нём
-// держатся приёмка, «взять себе», телефон), поэтому остальные — соисполнители: видят задачу
-// и участвуют в переписке, как наблюдатели (TaskWatcher), но в карточке названы
-// исполнителями. Исполнитель, а не учётная запись: соисполнителем ставят и команду целиком.
 TABLE taskCoAssignee (Task, TaskPerformer) NODEFAULT;
 
 coAssignee 'Соисполнитель' = DATA BOOLEAN (Task, TaskPerformer) TABLE taskCoAssignee;
@@ -22,12 +12,8 @@ coAssignee 'Соисполнитель' = DATA BOOLEAN (Task, TaskPerformer) TAB
 coAssignees 'Соисполнители' (Task t) =
     GROUP CONCAT name(TaskPerformer p) IF coAssignee(t, p), ', ' ORDER name(p), p CHARWIDTH 30;
 
-// слагаемое участия: видимость задачи, переписка, файлы спрашивают participant
 participant (Task t, User u) += WHEN (GROUP SUM 1 IF coAssignee(t, TaskPerformer p) AND inAll(p, u)) THEN TRUE;
 
-// ===== подзадачи =====
-// Подзадача — обычная задача со ссылкой на родительскую: своя колонка, исполнитель, срок,
-// переписка. Прогресс родительской — сколько подзадач закрыто.
 parentTask = DATA Task (Task) INDEXED;
 nameParentTask 'Родительская задача' (Task t) = idName(parentTask(t));
 
@@ -44,7 +30,6 @@ parentSubtaskOrder 'Порядок подзадач' (Task t) =
 CONSTRAINT parentTask(Task t) = t
     MESSAGE 'Задача не может быть подзадачей самой себя';
 
-// предки дальше родителя: для Ганта (ветка дерева) и ограничения глубины ниже
 parentTask2 (Task t) = parentTask(parentTask(t));
 parentTask3 (Task t) = parentTask(parentTask2(t));
 parentTask4 (Task t) = parentTask(parentTask3(t));
@@ -54,8 +39,6 @@ closedSubtasks (Task t) = GROUP SUM 1 IF parentTask(Task c) = t AND closed(c);
 subtaskProgress 'Подзадачи' (Task t) =
     (CONCAT ' / ', STRING(OVERRIDE closedSubtasks(t), 0), STRING(countSubtasks(t))) IF countSubtasks(t) CHARWIDTH 7;
 
-// В режиме «Сначала подзадачи» родитель закрывают после подзадач, а подзадачу нельзя открыть
-// под закрытым родителем. В других режимах порядок завершения не ограничивается.
 openSubtasks (Task t) = GROUP SUM 1 IF parentTask(Task c) = t AND NOT closed(c);
 
 CONSTRAINT CHANGED(status(Task t)) AND closed(t) AND openSubtasks(t)
@@ -66,17 +49,12 @@ CONSTRAINT (CHANGED(status(Task c)) OR CHANGED(parentTask(c))) AND NOT closed(c)
         AND parentSubtaskOrder(parentTask(c)) = BoardSubtaskOrder.subtasksFirst
     MESSAGE 'Веха закрыта: подзадачу нельзя открыть, пока закрыта её веха';
 
-// глубина вложенности не больше трёх уровней: для перенесённой задачи проверяются её предки
-// и её поддерево (потомки на 1–3 уровня ниже), иначе Гант не сможет построить путь
 CONSTRAINT CHANGED(parentTask(Task c)) AND (parentTask4(c)
         OR (parentTask3(c) AND countSubtasks(c))
         OR (parentTask2(c) AND GROUP SUM 1 IF parentTask2(Task d) = c)
         OR (parentTask(c) AND GROUP SUM 1 IF parentTask3(Task d) = c))
     MESSAGE 'Подзадачи можно вкладывать не глубже трёх уровней';
 
-// ===== чек-лист =====
-// Простой список пунктов с галочками, как в YouGile. Не путать с бланками-чек-листами
-// (fillable/): там проверка с оценкой, здесь — шаги работы.
 CLASS TaskCheckItem 'Пункт чек-листа';
 TABLE taskCheckItem (TaskCheckItem);
 

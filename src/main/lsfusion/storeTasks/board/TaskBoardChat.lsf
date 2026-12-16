@@ -1,19 +1,5 @@
 MODULE TaskBoardChat;
 
-// Чаты Service Desk встроены в сворачиваемую панель справа от канбан-доски.
-// Список переписок и выбранная задача имеют независимое состояние; переписка открывается
-// двойным щелчком по строке списка. Лента и композер переиспользуют компоненты карточки задачи.
-// TaskBoardView — фильтры boardKanban; TaskBoardSearch — поиск доски;
-// TaskBoardArchive — задачи, оставленные на доске; TaskBoardCard — композер и действия переписки;
-// TaskComment — inFeed, plainText и вложения; TaskBoardComments — boardCommentHtml,
-// emptyBoardComment, boardHistoryComment и boardCommentHistoryCount для истории изменений;
-// TaskBoardAccess — видимость задач; StoreTaskCore — Task, idName и assignedTo;
-// StoreTaskForms — TaskComment, TaskHistory, task, text, lastComment, countComment, mentioned;
-// TaskUnit — назначение на команду; TaskPerformer — исполнитель текущего пользователя;
-// Authentication — currentUser; Time — currentDateTime, sumSeconds; Utils — trim/isISubstring/escapeXMLValue,
-// badged (счётчик непрочитанных в подписи панели);
-// SystemEvents — onWebClientInit.
-// Транзитивному REQUIRE не доверять.
 REQUIRE TaskBoardView, TaskBoardSearch, TaskBoardArchive, TaskBoardCard, TaskComment,
         TaskBoardComments, StoreTaskForms, TaskBoardAccess, StoreTaskCore, Authentication,
         TaskUnit, TaskPerformer, Time, Utils, SystemEvents;
@@ -24,16 +10,12 @@ chatSearchText 'Поиск' = DATA LOCAL STRING[100] ();
 chatQuery () = trim(chatSearchText());
 chatFoundNow (Task t) = found(t, chatQuery());
 
-// В открытом чате по ключу идут и записи истории без своего текста и файлов.
-// Храним ссылку на последнюю видимую строку, чтобы не собирать ленту при сортировке.
 chatLastComment (Task t) = GROUP LAST TaskComment c ORDER c
     WHERE task[TaskComment](c) = t AND (inFeed(c) OR boardCommentHistoryCount(c)) MATERIALIZED;
 chatLastCommentId (Task t) = LONG(chatLastComment(t));
 chatLastCommentDateTime (Task t) = dateTime(chatLastComment(t));
 chatLastCommentToday (Task t) = TRUE IF DATE(chatLastCommentDateTime(t)) = currentDate();
 
-// Используем ту же связь с историей, что и в открытой переписке, включая
-// старые записи без прямой ссылки. Экранирование выполняет chatLastPreviewHtml.
 chatHistoryPreview (TaskComment c) = GROUP CONCAT
     (CONCAT ': ', STRING(type[TaskHistory](h)), STRING(description[TaskHistory](h)))
     IF boardHistoryComment(h) = c, ' · ' ORDER h;
@@ -42,15 +24,12 @@ chatMessagePreview (TaskComment c) = OVERRIDE STRING[140](plainText(c)),
     STRING[140]('Фотография' IF firstImage(c)),
     STRING[140]('Вложение' IF countCommentFiles(c));
 chatLastMessage (Task t) = chatMessagePreview(chatLastComment(t));
-// Последнее сообщение строки списка: кто написал и что — отдельными элементами; стили (sdchats.css)
-// показывают автора приглушённо, а текст — ещё тише. Было «Имя: текст» одной строкой.
 chatLastPreviewHtml (Task t) = HTMLTEXT(CONCAT '',
     '<div class="sd-chat-task-message"><span class="sd-chat-task-author">',
     escapeXMLValue(nameAuthor(chatLastComment(t))),
     '</span><span class="sd-chat-task-text">',
     escapeXMLValue(chatLastMessage(t)),
     '</span></div>') IF chatLastComment(t);
-// Номер задачи — отдельным элементом: стили рисуют его компактным чипом перед названием
 chatTaskSummary 'Задача' (Task t) = HTMLTEXT(CONCAT '',
     '<div class="sd-chat-task-summary"><div class="sd-chat-task-name"><span class="sd-chat-task-id">',
     escapeXMLValue(STRING('#' + id(t))),
@@ -61,8 +40,6 @@ chatTaskSummary 'Задача' (Task t) = HTMLTEXT(CONCAT '',
     '</div>');
 chatTitle '' (Task t) = idName(t);
 
-// Системные сообщения и комментарии с историей статуса считаются непрочитанными,
-// даже если их автор совпадает с текущим пользователем.
 chatUnreadComment (TaskComment c, User u) = boardChatUnreadComment(c, u);
 chatUnreadComments (Task t, User u) = GROUP SUM 1
     IF task[TaskComment](c) = t AND chatUnreadComment(c, u);
@@ -71,11 +48,8 @@ chatUnreadBadge 'Новые сообщения' (Task t) = HTMLTEXT(CONCAT '',
     '<span class="sd-chat-unread-badge">+', STRING[10](chatUnreadComments(t, currentUser())), '</span>')
     IF chatUnreadComments(t, currentUser());
 
-// Запоминаем адресата на момент назначения. Последующие переназначения
-// не должны менять адресата уже отправленного сообщения.
 chatAssignmentRecipient = DATA TaskPerformer (TaskComment);
 
-// «!» ставим за непрочитанное личное назначение или упоминание через @.
 hasMentioned (Task t) = GROUP MAX TRUE
     IF task[TaskComment](c) = t AND boardCommentUnreadNow(c)
         AND (IF systemMessage(c) THEN chatAssignmentRecipient(c) = performer(currentUser())
@@ -86,18 +60,14 @@ chatMentionBadge 'Упомянут' (Task t) = HTMLTEXT(
     '<span class="sd-chat-mention-badge">!</span>')
     IF hasMentioned(t);
 
-// Ноль в unreadComments приходит как NULL.
 chatHasUnread (Task t) = TRUE IF chatUnreadComments(t, currentUser());
 chatHasMessages (Task t) = TRUE IF chatLastComment(t);
 
-// Заголовок панели вне обеих таблиц. Явно обновляем его при перечитывании
-// чата, сохраняя зависимости от прочтения и от штатного обновления доски.
 chatPanelRevision = DATA LOCAL INTEGER ();
 touchChatPanel () {
     chatPanelRevision() <- (OVERRIDE chatPanelRevision(), 0) + 1;
 }
 
-// Счётчик непрочитанных сообщений во всех задачах (независимо от фильтров)
 totalUnreadComments () = GROUP SUM 1
     IF chatUnreadComment(c, currentUser())
         AND (actual(task[TaskComment](c)) OR keptOnBoard(task[TaskComment](c)))
@@ -111,9 +81,6 @@ firstUnreadChatComment = DATA LOCAL TaskComment ();
 chatScrollTo (TaskComment c) = TRUE IF c = firstUnreadChatComment();
 chatScrollGeneration (TaskComment c) = chatOpenGeneration();
 
-// Номера комментариев разных сессий могут идти не в порядке сохранения.
-// Проверяем пересекающиеся интервалы по времени создания, запоминая сами строки.
-// Границу берём с предыдущего опроса, чтобы не пропустить паузу в работе вкладки.
 INDEX dateTime(TaskComment c), c;
 chatListFrom = DATA LOCAL DATETIME ();
 chatListKnown = DATA LOCAL BOOLEAN (TaskComment);
@@ -125,17 +92,11 @@ initChatListPoll () {
     chatListKnown(TaskComment c) <- TRUE WHERE dateTime(c) >= chatListFrom();
 }
 
-// Оба значения материализованы для одной задачи. Счётчик меняется и при
-// добавлении сообщения с ключом меньше последнего.
 chatPollId = DATA LOCAL LONG ();
 chatPollCount = DATA LOCAL INTEGER ();
 
-// В чате доски то же сообщение, что в «Переписке» карточки (TaskBoardComments.boardCommentHtml):
-// список изменений уже в шапке, отдельная строка за ним не нужна
 chatHtml (TaskComment c) = boardCommentHtml(c);
 
-// Исторический комментарий — пустой якорь. Для доски заполняем его явным текстом,
-// а если якоря ещё нет, создаём системное сообщение сами.
 writeBoardSystemComment (Task t, RICHTEXT messageText, TaskPerformer recipient) {
     LOCAL anchor = TaskComment();
     anchor() <- GROUP MAX TaskComment c
@@ -212,8 +173,6 @@ deleteChatComment (TaskComment c) {
 }
 
 EXTEND FORM boardKanban
-    // Состояние панели читают FILTERS и DESIGN, счётчик нужен только в заголовке.
-    // Скрытое действие «Прочитать все» вызывается по имени из sdchatcomments.js.
     PROPERTIES() chatSearchText, markAllBoardChatsRead
 
     PROPERTIES(tk) GRID openChat = openTaskChat
@@ -223,7 +182,6 @@ EXTEND FORM boardKanban
     PROPERTIES(chatTask) READONLY chatTaskSummary, chatUnreadBadge,
         chatMentionBadge, chatLastCommentId, chatLastCommentDateTime, chatLastCommentToday
     PROPERTIES(chatTask) GRID openTaskChat
-    // Ключи сортировки должны быть отрисованы (на 6.2 ORDERS не находит скрытое свойство).
     PROPERTIES(chatTask) READONLY chatHasMessages, start
     ORDERS chatHasMessages(chatTask) DESC, chatLastCommentDateTime(chatTask) DESC,
         chatLastCommentId(chatTask) DESC, start(chatTask) DESC
@@ -249,8 +207,6 @@ EXTEND FORM boardKanban
     EVENTS ON INIT initChatPanel()
 ;
 
-// SEEK перечитывает ключи и строки только нужной группы. Первой в списке
-// идёт самая свежая переписка, последним в ленте — новое сообщение.
 reloadBoardChatList () {
     SEEK FIRST boardKanban.chatTask;
     touchChatPanel();
@@ -271,7 +227,6 @@ refreshBoardChatList () {
     chatListKnown(TaskComment c) <- NULL WHERE chatListKnown(c) AND NOT (dateTime(c) >= nextFrom());
     IF NOT (GROUP SUM 1 IF arrived(TaskComment c)) THEN RETURN;
 
-    // Снимок нужен только серверу. Проверяем права лишь для новых строк.
     chatListKnown(TaskComment c) <- TRUE WHERE arrived(c) AND dateTime(c) >= nextFrom();
     IF (GROUP SUM 1 IF arrived(TaskComment c)
             AND (actual(task[TaskComment](c)) OR keptOnBoard(task[TaskComment](c)))

@@ -1,7 +1,5 @@
 MODULE FillingDesktopWorkspace;
 
-// Общий экран заполнения для desktop: компактный список пунктов слева и редактор
-// выбранного пункта справа. Базовые формы и правила записи остаются в fillable/.
 REQUIRE Execution, Filling, FillingForm, FillingHeader, Field, FieldType, FillOption,
         FillRowGrid, FillingDesktopEdit,
         StoreTaskColor, StoreTaskAccess, Corrective, SystemEvents, TemplateFormLayout;
@@ -334,7 +332,6 @@ DESIGN filling {
                     MOVE PROPERTY(comment(e, df)) {
                         captionVertical = TRUE;
                         valueFlex = TRUE;
-                        //valueHeight = 90;
                         class = 'filling-desktop-comment';
                     }
                     NEW answerEvidence {

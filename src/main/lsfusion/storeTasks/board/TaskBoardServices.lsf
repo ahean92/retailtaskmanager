@@ -1,20 +1,11 @@
 MODULE TaskBoardServices;
 
-// Service Desk: шаблон — конкретная услуга, TaskType — её категория; проект выбирает,
-// какие шаблоны доступны, и на каких объектах их можно выполнять.
-// TaskBoardModel — TaskProject/canManage; TaskBoardRights — canEditBoardSettings/canSeeBoardCheckObjects;
-// TaskBoardForms — карточка проекта;
-// TaskBoardAccess — доступ к проектам в отдельном каталоге;
-// StoreTaskType — TaskType/id; FormTask — usesTemplate; StoreTaskSettings — seedRequiredData;
-// Template/TemplateVersion — семейство, опубликованная редакция;
-// CheckObject — выбор объектов услуги; CheckAsset — редактируемый справочник checkAssets.
 REQUIRE TaskBoardModel, TaskBoardRights, TaskBoardForms, TaskBoardAccess, StoreTaskType, StoreTaskSettings,
         FormTask, Template, TemplateVersion, CheckObject, CheckAsset, StoreTaskRights, Utils, SystemEvents;
 
 NAMESPACE StoreTask;
 
 boardServiceTaskTypeEnabled 'Тип услуги Service Desk' = DATA BOOLEAN (TaskType);
-// Тип уже известен. Сравниваем его код напрямую, без трёх обратных поисков GROUP AGGR.
 boardServiceTaskType (TaskType tt) = (id(tt) = 'sd_pc'
     OR id(tt) = 'sd_software'
     OR id(tt) = 'sd_printing'
@@ -32,7 +23,6 @@ CONSTRAINT CHANGED(boardServiceTaskTypeEnabled(TaskType tt)) AND tt IS TaskType
         AND boardServiceTaskTypeEnabled(tt) AND usesTemplate(tt)
     MESSAGE 'Этот тип уже использует общий механизм заполнения по шаблону';
 
-// Категория хранится на семействе, поэтому сохраняется при выпуске новых редакций шаблона.
 boardTemplateTaskType = DATA TaskType (Template);
 nameBoardTemplateTaskType 'Категория' (Template t) = name(boardTemplateTaskType(family(t)));
 
@@ -57,7 +47,6 @@ CONSTRAINT CHANGED(boardTemplateTaskType(Template t)) AND t IS Template AND fami
 boardProjectTemplate 'Услуга проекта' = DATA BOOLEAN (TaskProject, Template);
 boardProjectServiceObjectMode = DATA BoardServiceObjectMode (TaskProject, Template);
 
-// Реализация в TaskBoardAssignmentSubtasks, который уже зависит от каталога услуг.
 boardServiceAssignmentRuleNames = ABSTRACT TEXT (TaskProject, Template);
 
 warnBoardServiceInUse (TEXT ruleNames) {
@@ -81,7 +70,6 @@ FORM boardTemplateProjectPicker 'Проекты шаблона'
     ORDERS name(serviceProject)
 ;
 
-// В карточке услуги ту же связь можно снять флажком в списке проектов.
 WHEN LOCAL FORMS boardTemplateProjectPicker DROPPED(boardProjectTemplate(TaskProject p, Template f))
         AND f = boardTemplateProjectDialogTemplate() DO {
     LOCAL ruleNames = TEXT ();
@@ -114,8 +102,6 @@ FORM boardServiceCategories 'Категория'
     PROPERTIES(tt) NEWSESSION NEW, EDIT, DELETE
 ;
 
-// Старая связь оставлена для сохранности ранее записанных данных. Подключение типа теперь
-// определяется наличием хотя бы одной выбранной услуги этого типа.
 boardServiceTypeProject 'Проект' = DATA TaskProject (BoardProjectServiceType)
     NONULL DELETE INDEXED TABLE boardProjectServiceType;
 boardServiceType 'Тип задачи' = DATA TaskType (BoardProjectServiceType)
@@ -177,7 +163,6 @@ CLASS BoardServiceObjectFilterRow 'Поле выбора объекта' {
     objectAddress 'Адрес'
 }
 
-// Фильтры хранят значения полей, а галочки — выбранные для привязки объекты.
 boardServiceObjectFilterValues = DATA LOCAL TEXT (BoardServiceObjectFilterRow);
 nameBoardServiceObjectFilterRow 'Поиск по' (BoardServiceObjectFilterRow f) = staticCaption(f) IN id;
 boardServiceObjectFilterSuggestions = DATA LOCAL TEXT (BoardServiceObjectFilterRow);
@@ -216,7 +201,6 @@ clearBoardServiceObjectSelection () {
     clearBoardServiceObjectSuggestions();
 }
 
-// В подсказках учитываем соседние поля, чтобы можно было добавить второе значение текущего поля.
 boardServiceObjectFilterCandidate (BoardServiceObjectFilterRow f, CheckObject o) =
     (f = BoardServiceObjectFilterRow.objectName OR boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectName, o))
     AND (f = BoardServiceObjectFilterRow.objectCode OR boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectCode, o))
@@ -249,8 +233,6 @@ changeBoardServiceObjectFilter (BoardServiceObjectFilterRow f) {
 
 boardPublishedServiceFamily (Template f) = f = family(f) AND publishedVersion(f);
 boardPublishedServiceName 'Услуга' (Template f) = name(publishedVersion(f));
-// В каталоге проект выбирают в шапке, в карточке он задан при открытии.
-// NESTED сохраняет выбор после применения изменений.
 boardServiceCatalogProject = DATA LOCAL NESTED TaskProject();
 boardServiceTypeFilterSelected = DATA LOCAL BOOLEAN (TaskType);
 boardServiceTypeFilterSuggestions = DATA LOCAL TEXT ();
@@ -273,9 +255,6 @@ boardServiceTypeMatchesFilter (TaskType tt) =
 boardServiceTreeTypeVisible (TaskType tt) =
     boardServiceTaskType(tt) AND boardServiceTypeMatchesFilter(tt);
 
-// При чтении корней TREE проверяет наличие дочерних строк. Принадлежность типа
-// к Service Desk уже проверена на корне. Фильтр пользователя нужен и здесь,
-// поскольку при смене фильтра lsFusion сохраняет ранее раскрытые ветки.
 boardServiceTreeTemplateVisible (TaskType tt, Template f) =
     boardTemplateTaskType(f) = tt
         AND boardServiceTypeMatchesFilter(tt)
@@ -284,8 +263,6 @@ boardServiceTreeTemplateVisible (TaskType tt, Template f) =
 
 boardServiceTypeFilterCandidate (TaskType tt) =
     boardServiceTaskType(tt);
-// Одинаковое ограничение для дерева, подсказок и выбора по имени.
-// Только в общем каталоге без проекта доступны все опубликованные услуги.
 boardServiceMatchesProject (TaskProject p, Template f) =
     NOT p OR boardProjectTemplate(p, f);
 boardServiceFilterCandidate (Template f) =
@@ -344,7 +321,6 @@ changeBoardServiceFilter () {
             FOR Template f AND boardServiceFilterCandidate(f)
                     AND boardServiceFilterNameInList(boardPublishedServiceName(f), s)
                 DO boardServiceFilterSelected(f) <- TRUE;
-            // Поле сохраняет фокус после выбора. Возвращаем оставшиеся варианты сразу.
             fillBoardServiceFilterSuggestions('');
             IF s THEN
                 boardServiceFilterExpandRequest() <-
@@ -404,7 +380,6 @@ addBoardServiceObject 'Выбрать объекты' (TaskProject p, Template f
         boardServiceObjectGridSelected(boardServiceObject(s)) <- TRUE;
 
     DIALOG checkObjects DO {
-        // Учитываем и отмеченные строки, временно скрытые фильтром.
         IF boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.requiredObject
                 AND NOT (GROUP MAX TRUE IF boardServiceObjectGridSelected(CheckObject o)) THEN {
             MESSAGE 'Выбор не изменён. Оставьте хотя бы один объект. Чтобы снять все привязки, сначала выберите правило «Объект необязателен».';
@@ -482,8 +457,6 @@ CONSTRAINT CHANGED(boardProjectServiceObjectMode(TaskProject p, Template f))
         AND boardServiceObjectCount(p, f)
     MESSAGE 'Уберите объекты услуги или выберите другое правило объекта';
 
-// Проверяем итоговое состояние, в том числе при удалении объекта из справочника
-// и при повторном подключении услуги с сохранённым правилом.
 CONSTRAINT boardServiceMissingRequiredObjects(TaskProject p, Template f)
     MESSAGE 'Для услуги с правилом «Объект обязателен» нужен хотя бы один объект';
 
@@ -592,8 +565,6 @@ createBoardService 'Создать услугу' (TaskProject p, TaskType tt) {
         RETURN;
     }
 
-    // Вложенная сессия видит и новый проект. ОК передаёт изменения родительской
-    // форме, отмена диалога отбрасывает и шаблон, и привязку.
     NESTEDSESSION {
         NEW f = Template {
             boardTemplateTaskType(f) <- tt;
@@ -606,7 +577,6 @@ createBoardService 'Создать услугу' (TaskProject p, TaskType tt) {
     boardServiceFilterSuggestions() <- NULL;
 }
 
-// В каталоге p следует за выбором в шапке. В карточке p уже задан формой taskProject.
 FORM boardServiceCatalog 'Каталог услуг'
     PROPERTIES nameBoardServiceCatalogProject()
         ON CHANGE changeBoardServiceCatalogProject() SELECT 'dropdown'
@@ -643,11 +613,9 @@ DESIGN taskProject {
     }
 }
 
-// «Все» — единственный корень дерева на форме, без записи в справочнике категорий.
 boardServiceRootName 'Услуга' (INTEGER n) = 'Все' IF n = 1;
 boardServiceCategoryRoot (TaskType tt) = 1 IF boardServiceTreeTypeVisible(tt);
 
-// Ограничиваем проектом только услуги. Пустая категория нужна для добавления первой услуги.
 META defineBoardServiceTree(formName)
     EXTEND FORM formName
         TREE projectServices serviceRoot = INTEGER, tt = TaskType, f = Template
@@ -685,7 +653,6 @@ META defineBoardServiceTree(formName)
             CUSTOM 'sdBoardServiceFilterTags' ON CHANGE changeBoardServiceFilterValue(serviceFilterRow)
         ORDERS nameBoardServiceFilterField(serviceFilterRow)
 
-        // Раскрываем только «Все», чтобы каждая категория открывалась отдельно.
         EVENTS ON INIT { EXPAND DOWN formName.serviceRoot OBJECTS serviceRoot = 1; }
     ;
 

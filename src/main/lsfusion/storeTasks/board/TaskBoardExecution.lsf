@@ -1,15 +1,10 @@
 MODULE TaskBoardExecution;
 
-// TaskBoardAccess — роль наблюдателя; TaskBoardTask — связь задачи с доской;
-// TaskBoardCardLayout — boardTaskCreationActive (кнопка не нужна в форме создания с доски);
-// FillingDesktopEdit — общий desktop-редактор и точка расширения прав.
 REQUIRE TaskBoardCard, TaskBoardAccess, TaskBoardTask, TaskBoardCardLayout, StoreTaskForms, StoreTaskAccess,
         StoreTaskCore, Execution, Filling, TaskPerformer, FillingDesktopEdit, FillingDesktopWorkspace;
 
 NAMESPACE StoreTask;
 
-// На доске бланк редактирует только назначенный исполнитель. Остальные видят его
-// через просмотр выполнения, а не изменяют ответы.
 boardFillingReadOnly (Filling e) = board(task(e))
     AND (boardObserverOnly(task(e)) OR executor(e) != currentPerformer());
 boardFillingEditable (Filling e) = board(task(e)) AND NOT boardFillingReadOnly(e) AND NOT finished(e);

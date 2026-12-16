@@ -1,4 +1,3 @@
-// Шаг стрелок дерева — 16 px. Корень «Все» остаётся в штатной ячейке без отступа.
 function sdBoardServiceTreeLabel(level) {
     return {
         render(element) {
@@ -183,7 +182,6 @@ function sdBoardServiceFilterTags() {
                     event.preventDefault();
                     input.focus();
                 }
-                // Повторный клик в активном поле не вызывает событие focus.
                 if (type === 'click' && document.activeElement === input && !element.dropdown) {
                     showDropdown(element, element.suggestions);
                     if (!element.dropdown) requestSuggestions(element);

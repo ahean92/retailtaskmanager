@@ -1,35 +1,20 @@
 MODULE TaskBoardFiles;
 
-// StoreTaskForms — карточка task и её вкладка «Файлы» (TaskFile, task, file, name, extension,
-// open, readonly — метакод StoreTaskFileUtils); StoreTaskCore — Task, readonly(Task);
-// TaskBoardAccess — boardObserverOnly: наблюдатель смотрит и прикрепляет файлы, но не меняет
-// и не удаляет существующие; StoreTaskRights — isSystemAdmin (закрытую задачу трогает только админ);
-// Utils — decode и wordToPdf; SystemEvents — onWebClientInit (свой js/css);
-// TaskBoardCardLayout — boardTaskCreationActive (в форме создания с доски вкладка не нужна)
-// (транзитивному REQUIRE не доверять)
 REQUIRE StoreTaskForms, StoreTaskCore, TaskBoardAccess, TaskBoardCardLayout, StoreTaskRights, Utils, SystemEvents;
 
 NAMESPACE StoreTask;
 
 readonly(Task t) += WHEN boardObserverOnly(t) THEN TRUE;
 
-// readonly наблюдателя запрещает правку и удаление файлов, прикрепление он получает отдельно;
-// к закрытой задаче прикреплять нельзя, как и раньше
 canAttachFile (Task t) = (boardObserverOnly(t) OR NOT readonly(t))
     AND NOT (prevClosed(t) AND NOT boardSessionIsSystemAdmin());
 
-// Вкладка «Файлы» карточки задачи для Service Desk: сразу несколько файлов — кнопкой «+ Файлы»
-// (множественный выбор) или перетаскиванием на вкладку; предпросмотра справа нет,
-// файл смотрят кнопкой «Просмотр». Метакод вкладки (StoreTaskFileUtils) не трогаем: свою
-// загрузку ставим рядом, штатные «Файл» (по одному) и невидимую зону inputFile снимаем с вида.
-// Компонент — web/storeTasks/sdfiles.js: каждый файл приходит отдельным JSON
-// {name, extension, data(base64)}, как у платформенного inputFile.
 
 addTaskFiles (Task t, JSON f) {
     IF NOT canAttachFile(t) THEN RETURN;
     IMPORT JSON FROM f FIELDS() STRING name, STRING extension, STRING data DO
         NEW uof = TaskFile {
-            task(uof) <- t; // в метакоде «object(…)» — параметр, у задачи это task(TaskFile)
+            task(uof) <- t;
             file(uof) <- decode(data, 'base64');
             name(uof) <- name;
             extension(uof) <- extension;
@@ -48,7 +33,6 @@ openBoardWordPreview (TaskFile f) {
         MESSAGE 'Не удалось преобразовать файл Word в PDF';
 }
 
-// Word открывается в новой вкладке как PDF; остальные файлы — штатным способом.
 viewTaskFile 'Просмотр' (TaskFile f) {
     IF lower(extension(f)) = 'doc' OR lower(extension(f)) = 'docx' THEN
         openBoardWordPreview(f);
@@ -109,13 +93,11 @@ onWebClientInit() + {
 DESIGN task {
     files {
         showIf = NOT boardTaskCreationActive(t);
-        // без панели предпросмотра список во всю ширину
         horizontal = FALSE;
         height = -1;
         class = 'sd-files';
         BOX(of) { width = -1; fill = 1; }
     }
-    // «+ Файлы» — в панель кнопок списка, рядом с «Просмотр»: одна строка кнопок
     TOOLBAR(of) {
         MOVE PROPERTY(sdAddFiles) FIRST { caption = ''; }
     }

@@ -1,54 +1,26 @@
 MODULE TaskBoardCardLayout;
 
-// Раскладка и поведение старой карточки task (StoreTaskForms), нужные Service Desk, — без правки
-// модулей продукта: через DESIGN, EXTEND FORM и события формы, которые платформа применяет после
-// дизайна ядра (docs/mvp/sd-boards-design.md, этап 3). Здесь только общее для всех задач досок;
-// роли проекта и поля доски кладёт TaskBoardCard / TaskBoardTask.
-//  - переписка справа от основной части на вкладке «Основное», редкие поля — в сворачиваемый
-//    блок «Подробнее»;
-//  - при создании задачи с доски поля и вкладки карточки скрываются;
-//  - read-only у полей ядра — двойниками: условия only-read у чужого свойства через DESIGN нет,
-//    поэтому поле ядра скрывается, а рядом встаёт оно же под другим именем с READONLYIF.
-// PulseForm — дизайн карточки, поверх которого строим (зависимость задаёт порядок применения);
-// StoreTaskCore — Task и её поля; StoreTaskForms — форма task и assignedLocked;
-// StoreTaskTakeover — nameTakenBy, takenAt, takeTask, releaseTask, canTake, canRelease;
-// StoreTaskAcceptance — поля и вкладка приёмки; SimpleExecution — requirePhoto, openSimpleExecution;
-// Corrective — isCorrective; Issue — isIssue; Execution — executionsTab, beginExecution и canBegin;
-// TaskMetric — hasMetric и вкладка metricsTab; StoreTaskAccess — newTask;
-// Authentication — currentUser (гварды кнопок); CheckObject — диалог checkObjects;
-// SystemEvents — onWebClientInit (sdcard.css); TaskBoardNewTask — freshTask
-// (транзитивному REQUIRE не доверять)
 REQUIRE StoreTaskCore, StoreTaskForms, StoreTaskTakeover, StoreTaskAcceptance, SimpleExecution,
         Corrective, Issue, Execution, TaskMetric, StoreTaskAccess, Authentication,
         CheckObject, SystemEvents, PulseForm, TaskBoardNewTask;
 
 NAMESPACE StoreTask;
 
-// --- точки расширения карточки: объявлены здесь, реализует TaskBoardCard по ролям проекта ---
 watchersTabHidden = ABSTRACT CASE BOOLEAN (Task);
 
-// Карточка только для чтения (наблюдатель проекта, чужой черновик).
 taskCardReadOnly = ABSTRACT CASE BOOLEAN (Task);
 boardTaskStatusReadOnly = ABSTRACT CASE BOOLEAN (Task);
-// Компактная форма создания для сотрудника, наблюдателя и управляющего проекта.
 employeeBoardTaskCreation = ABSTRACT CASE BOOLEAN (Task);
 employeeBoardTaskCreationActive (Task t) = OVERRIDE employeeBoardTaskCreation(t), NULL;
-// Задача создаётся с доски: в карточке остаются поля создания и переписка.
 boardTaskCreation = ABSTRACT CASE BOOLEAN (Task);
 boardTaskCreationActive (Task t) = OVERRIDE boardTaskCreation(t), NULL;
 
-// Поле «Объект» меняется только у новой задачи и только списком объектов проверки
-// (на досках это актив): у сохранённой задачи объект не пересматривают.
 changeTaskObject (Task t) {
     DIALOG checkObjects OBJECTS o = checkObject(t) INPUT NULL DO {
         checkObject(t) <- o;
     }
 }
 
-// --- двойники полей ядра с условным read-only ---
-// Те же свойства ядра, показанные на форме под другим именем: READONLYIF можно задать только
-// при добавлении свойства, а добавляет его ядро. Показываются всем задачам: вне досок
-// taskCardReadOnly пуст, и поле ведёт себя как в ядре. Исходные скрыты в DESIGN ниже.
 EXTEND FORM task
     PROPERTIES(t) sdName = name READONLYIF taskCardReadOnly(t),
                   sdStatus = nameStatus SELECT 'buttonGroup'
@@ -60,7 +32,6 @@ EXTEND FORM task
 ;
 
 DESIGN task {
-    // ---- вкладка «Основное»: поля слева, переписка справа ----
     details {
         basic {
             horizontal = TRUE;
@@ -75,7 +46,6 @@ DESIGN task {
             }
         }
 
-        // При создании задачи с доски — только поля создания и переписка
         history { showIf = NOT boardTaskCreationActive(t); }
         BOX(stch) { showIf = NOT boardTaskCreationActive(t); }
         files { showIf = NOT boardTaskCreationActive(t); }
@@ -85,8 +55,6 @@ DESIGN task {
         watchers { showIf = NOT watchersTabHidden(t) AND NOT boardTaskCreationActive(t); }
     }
 
-    // ---- видимость полей и кнопок при создании задачи с доски ----
-    // DESIGN заменяет SHOWIF, объявленный ядром, поэтому условия ядра повторены здесь.
     PROPERTY(id(t)) { showIf = NOT employeeBoardTaskCreationActive(t); }
     PROPERTY(addressObject(t)) { showIf = NOT employeeBoardTaskCreationActive(t); }
     PROPERTY(nameAuthor(t)) { showIf = NOT employeeBoardTaskCreationActive(t); }
@@ -108,8 +76,6 @@ DESIGN task {
     header {
         corrective { showIf = NOT employeeBoardTaskCreationActive(t); }
 
-        // ---- исходные поля скрыты, на их месте двойники ----
-        // (свойство под алиасом ищется в DESIGN по имени алиаса, без параметров)
         main {
             PROPERTY(name(t)) { hide = TRUE; }
             MOVE PROPERTY(sdName) AFTER PROPERTY(name(t)) { flex = 1; fontSize = 16; }
@@ -120,10 +86,6 @@ DESIGN task {
             MOVE PROPERTY(sdStatus) FIRST { fill = 0; }
         }
 
-        // ---- «Подробнее»: редкие поля сворачиваются под кнопками ----
-        // Объект, тип, приоритет, метки, автор, взял, начало и приёмка нужны не на каждом
-        // открытии. Блок сворачивается; в шапке остаются статус, кнопки, исполнитель,
-        // срок, прогресс, признаки задачи и связи.
         NEW more AFTER actions {
             caption = 'Подробнее';
             collapsible = TRUE;
@@ -150,15 +112,11 @@ DESIGN task {
         }
     }
 
-    // «Объект» ядра скрыт: его двойник стоит в «Подробнее»
     PROPERTY(nameObject(t)) { hide = TRUE; }
 
-    // «Следить» на карточке не нужно: наблюдателей добавляют и снимают на вкладке
-    // «Наблюдатели» (Service Desk — TaskBoardAccess, остальные задачи — список наблюдателей ядра).
     REMOVE PROPERTY(follow(t));
 }
 
-// «Подробнее» не раскрывается автоматически ни при создании, ни при просмотре задачи.
 EXTEND FORM task
     EVENTS ON INIT { COLLAPSE CONTAINER task.more; }
 ;

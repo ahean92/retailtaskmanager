@@ -1,49 +1,18 @@
 MODULE TaskBoardCard;
 
-// TaskBoardModel — ProjectTeam, ProjectMember и состав команды проекта, active/fullName/project
-// доски; TaskBoardTask — board/nameBoard задачи и changeBoard (ABSTRACT LIST — реализуется здесь);
-// StoreTaskCore — Task, id (код), onCreate; StoreTaskForms — старая
-// карточка task и последний комментарий lastComment; TaskBoardAccess — видимость задач доски;
-// Corrective — вкладка correctiveTab, скрываемая для задач Service Desk;
-// StoreTaskType — defaultTaskType, TaskBoardServices — категории опубликованных услуг проекта;
-// TaskBoardDetails — parentTask, nameParentTask, subtaskProgress, countSubtasks, BoardSubtaskOrder,
-// boardSubtaskOrderData, parentSubtaskOrder: вкладка «Подзадачи»;
-// TaskBoardAccess — boardObserverOnly, boardCanAssign, boardAssigneeAllowed, boardAssignRefusal,
-// myProject (проекты, где пользователь участник — список досок поля «Проект / доска»): назначение —
-// только при базовом праве, список ограничен сотрудниками проекта; TaskBoardModel — teamEmployee;
-// StoreTaskAccess — assignedLocked; StoreTaskRights — canAssign: замок поля вне досок;
-// AssignRule — autoAssignee, autoAssignedTeam: результат автоматического
-// назначения, чтобы не судить его как ручное; TaskBoardLinks — TaskLink, TaskLinkType, predecessor, successor:
-// зависимость соседних подзадач; TaskPerformer — TaskPerformer, name (выбор исполнителя); Time —
-// currentDateTime, subtractSeconds (длительность пребывания в статусе); Authentication —
-// currentUser, CustomUser (список упоминаний композера); TaskBoardComments — переписка Service Desk:
-// isOwnComment, replyTo, boardCommentHtml, emptyBoardComment и touchBoardPins для своей ленты в карточке; FormTask —
-// nameTemplate: место «Шаблона» в сетке полей карточки
-// (транзитивному REQUIRE не доверять)
 REQUIRE TaskBoardModel, TaskBoardTask, TaskBoardTeam, TaskBoardRights, StoreTaskCore, StoreTaskForms,
         StoreTaskAccess, Corrective, StoreTaskType, TaskBoardServices,
         TaskBoardDetails, TaskBoardAccess, AssignRule, TaskBoardLinks, TaskPerformer, TaskUnit, Time,
         Authentication, TaskBoardComments, FormTask, StoreTaskRights,
-        PulseForm, // PulseForm — вкладка «Основное» и контейнеры карточки для закрепления переписки
-        TaskBoardCardLayout; // раскладка карточки и её точки расширения (taskCardReadOnly, boardTaskCreation*)
+        PulseForm,
+        TaskBoardCardLayout;
 
 NAMESPACE StoreTask;
 
-// Карточка задачи Service Desk — та же старая карточка task, что у полевых задач, с полем
-// «Проект / доска». Своей формы нет: доска, «Список», календарь, Гант, отчёты
-// и архив открывают задачу openBoardTask, а он — старую карточку.
 
-// Тип задачи с доски. Если типов несколько, оставляем его пустым: тип можно выбрать
-// вручную или он подставится из выбранного шаблона услуги.
 boardTaskType () = defaultTaskType();
 boardTaskPriority 'Приоритет' (Task t) = namePriority(t);
 
-// Вложения композера до отправки живут в браузере, а отправляются вместе с текстом — одним
-// объектом, где файлы лежат полями name1/ext1/data1 … name10 (не больше десяти файлов на
-// сообщение, клиент больше не вкладывает). Другие способы на этой версии платформы не
-// работают: JSON в локальном свойстве действия формы даёт NullPointer при выводе типа,
-// а IMPORT … FIELDS() по массиву — одну пустую строку вместо файлов (проверено на 6.2:
-// в переписке появлялась одна иконка без имени, а по щелчку — страница ошибки).
 boardCommentToEdit = DATA LOCAL TaskComment (Task);
 boardCommentEditText = DATA LOCAL RICHTEXT (Task);
 boardTaskCardFirstUnreadComment = DATA LOCAL TaskComment ();
@@ -51,8 +20,6 @@ boardTaskCardChatOpenGeneration = DATA LOCAL INTEGER ();
 boardTaskCardChatScrollTo (TaskComment c) = TRUE IF c = boardTaskCardFirstUnreadComment();
 boardTaskCardChatScrollGeneration (TaskComment c) = boardTaskCardChatOpenGeneration();
 
-// Карточка открыта в своей форме, таймер переписки канбана её не обновляет.
-// Читаем только материализованный ключ последнего сообщения текущей задачи.
 boardTaskCardPollId = DATA LOCAL LONG ();
 refreshBoardTaskCardChat (Task t) {
     IF NOT board(t) OR newTask(t) THEN RETURN;
@@ -64,19 +31,11 @@ refreshBoardTaskCardChat (Task t) {
     formRefresh();
 }
 
-// Черновик композера — свой, а не ядровый inputComment(): ядро отправляет его при сохранении
-// карточки (postComment на APPLY), а здесь сообщение уходит сразу, кнопкой или Enter. Свой
-// черновик ядро не видит, и двойной отправки нет; у новой задачи (она ещё не существует для
-// вложенной сессии) набранное сохраняется вместе с задачей — postBoardCommentDraft ниже.
 boardCommentDraft = DATA LOCAL RICHTEXT (Task);
-// Счётчик сброса композера: смена значения — сигнал браузеру очистить поле после отправки.
 boardCommentEditorVersion = DATA LOCAL INTEGER ();
 
 boardCommentData '' (Task t) = JSON FROM
     text = IF boardCommentToEdit(t) THEN boardCommentEditText(t) ELSE boardCommentDraft(t),
-    // STRING(): имя ограничено 201 знаком, и список имён во временной таблице платформа
-    // типизирует тем же varchar(201) — список длиннее 200 знаков (сейчас 20 имён, 332 знака)
-    // ронял чтение карточки, а с ним и поле переписки. Нести имя должен неограниченный текст.
     users = (JSON FROM value = STRING(name(CustomUser u)) WHERE name(u)),
     mode = IF boardCommentToEdit(t) THEN 'edit' ELSE 'composer',
     sendOnEnter = TRUE,
@@ -86,15 +45,8 @@ boardCommentData '' (Task t) = JSON FROM
     resetVersion = boardCommentEditorVersion(),
     isNewTask = newTask(t);
 
-// Метка комментария задачи доски: невидимый элемент в начале сообщения. По нему лента
-// переписки (sdcomments.js) показывает фото компактной плиткой с мини-превью и именем.
-// Условие — через IF: WHEN … THEN платформа принимает только для CASE-абстрактных свойств,
-// а header — объединяемое (VALUE).
 header (TaskComment tc) += HTMLTEXT('<span class="sd-board-comment"></span>') IF board(task(tc));
 
-// Само сообщение: комментарий и по записи TaskFile на каждый присланный файл. Слот без имени
-// или без содержимого — не файл и пропускается. ID ответа разрешается в объект в той же сессии,
-// где создаётся сообщение, чтобы ссылка не терялась при отправке через NEWSESSION.
 createBoardComment (Task t, TEXT commentText, STRING replyToCommentId,
     TEXT name1, TEXT ext1, TEXT data1, TEXT name2, TEXT ext2, TEXT data2,
     TEXT name3, TEXT ext3, TEXT data3, TEXT name4, TEXT ext4, TEXT data4,
@@ -107,7 +59,6 @@ createBoardComment (Task t, TEXT commentText, STRING replyToCommentId,
     NEW nc = TaskComment {
         task(nc) <- t;
         replyTo(nc) <- replyObj();
-        // пустой текст — это нет текста: пустая строка в условии платформы истинна
         IF length(trim(commentText)) > 0 THEN
             text(nc) <- RICHTEXT(commentText);
         ELSE
@@ -195,9 +146,6 @@ createBoardComment (Task t, TEXT commentText, STRING replyToCommentId,
     }
 }
 
-// Отправка. Сохранённая задача: сообщение уходит сразу, своей сессией, — даже если карточку
-// потом не сохранят. Новая задача ещё не существует для вложенной сессии: её сообщение
-// остаётся в сессии карточки и сохраняется вместе с задачей.
 postBoardComment (Task t, TEXT commentText, STRING replyToCommentId,
     TEXT name1, TEXT ext1, TEXT data1, TEXT name2, TEXT ext2, TEXT data2,
     TEXT name3, TEXT ext3, TEXT data3, TEXT name4, TEXT ext4, TEXT data4,
@@ -224,11 +172,6 @@ toggleBoardCommentEditorVersion() {
         boardCommentEditorVersion() <- 1;
 }
 
-// Набранное, но не отправленное в новой задаче уходит вместе с ней при сохранении карточки —
-// так же ядро поступает со своим черновиком (postComment на APPLY); текст, без вложений.
-// У сохранённой задачи черновик остаётся в поле до отправки.
-// Не через createBoardComment: у него тридцать файловых параметров, а NULL-литерал в аргументе
-// типа не получает (на старте: action 'createBoardComment[StoreTask.Task,STRING,?,…]' is not found).
 postBoardCommentDraft (Task t) {
     IF board(t) AND newTask(t) AND boardCommentDraft(t) THEN {
         NEW nc = TaskComment {
@@ -285,7 +228,6 @@ updateBoardComment (Task t, TaskComment c, TEXT commentText,
     ELSE
         text(c) <- RICHTEXT('<p>Прикреплён файл</p>');
 
-    // Удаляем файл из задачи вместе с его привязкой к комментарию.
     removeBoardCommentEditFile(t, c, removeId1);
     removeBoardCommentEditFile(t, c, removeId2);
     removeBoardCommentEditFile(t, c, removeId3);
@@ -307,7 +249,6 @@ updateBoardComment (Task t, TaskComment c, TEXT commentText,
     addBoardCommentEditFile(t, c, name8, ext8, data8);
     addBoardCommentEditFile(t, c, name9, ext9, data9);
     addBoardCommentEditFile(t, c, name10, ext10, data10);
-    // Включая правку одних только вложений. Редакция сохраняется вместе с сообщением.
     IF boardCommentPinned(c) THEN touchBoardPins(t);
 }
 
@@ -360,10 +301,6 @@ saveBoardCommentEdit (Task t, TaskComment c, TEXT commentText,
     }
 }
 
-// Изменение в композере: черновик текста ('text') и отправка ('send'). Вложения добавляются,
-// убираются и показываются браузером — на сервер они приходят только вместе с отправкой.
-// Присланный объект читается один раз, полями; файловые слоты идут в действие параметрами.
-// Ответ на сообщение: браузер передаёт ID строкой, чтобы не потерять точность LONG в Number.
 changeBoardComment (Task t) {
     INPUT change = JSON DO
         IMPORT JSON FROM change FIELDS() STRING kind, STRING text, STRING replyId,
@@ -378,7 +315,6 @@ changeBoardComment (Task t) {
                 IF boardCommentToEdit(t) THEN
                     boardCommentEditText(t) <- RICHTEXT(text);
                 ELSE {
-                    // пустой текст — это нет текста: пустая строка в условии платформы истинна
                     IF length(trim(text)) > 0 THEN
                         boardCommentDraft(t) <- RICHTEXT(text);
                     ELSE
@@ -393,7 +329,6 @@ changeBoardComment (Task t) {
                 postBoardComment(t, text, replyId, name1, ext1, data1, name2, ext2, data2,
                     name3, ext3, data3, name4, ext4, data4, name5, ext5, data5, name6, ext6, data6,
                     name7, ext7, data7, name8, ext8, data8, name9, ext9, data9, name10, ext10, data10);
-                // сохранение не удалось (отказ при APPLY) — черновик и сброс не трогаем
                 IF NOT canceled() THEN {
                     boardCommentDraft(t) <- NULL;
                     toggleBoardCommentEditorVersion();
@@ -442,15 +377,10 @@ boardStatusDuration 'Время в статусе' (TaskStatusChange sc) =
                 OR boardStatusDurationDays(sc) = 0 AND boardStatusDurationHours(sc) = 0,
         '(сейчас)' IF NOT next(sc));
 
-// Задача, созданная в Service Desk («+» на доске, подзадача): «Назначена на» в её карточке
-// подчиняется правилу досок (ниже). Задачи, попавшие на доску извне — из общего списка, по
-// правилу назначения, из API, — карточку не меняют: их поле ведёт себя как в ядре.
 createdOnBoard (Task t) = DATA BOOLEAN (Task);
-// Ручная подзадача не наследует назначения при создании на доске и по общему правилу.
 manualBoardSubtaskCreation = DATA LOCAL BOOLEAN (Task);
 employeeBoardTaskCreation (Task t) += WHEN createdOnBoard(t) AND newTask(t)
     AND projectEmployeeTeamCount(project(board(t)), currentUser()) > 0 THEN TRUE;
-// Наблюдатель и управляющий видят компактную форму только для собственного черновика.
 employeeBoardTaskCreation (Task t) += WHEN createdOnBoard(t) AND newTask(t)
     AND projectRank(project(board(t)), currentUser()) = 1 AND author(t) = currentPerformer() THEN TRUE;
 employeeBoardTaskCreation (Task t) += WHEN createdOnBoard(t) AND newTask(t)
@@ -461,8 +391,6 @@ assignmentDefaultTeam (Task t) += team(singleProjectTaskTeam(project(board(t)), 
     IF createdOnBoard(t) AND projectEmployeeTeamCount(project(board(t)), currentUser()) > 0
         AND projectTaskTeamCount(project(board(t)), currentUser()) = 1;
 
-// AssignRule при отсутствии права назначения подставляет текущего пользователя,
-// если нет подходящего правила. На доске оставляем только явное назначение.
 clearBoardCreatorFallback (Task t) {
     IF NOT (createdOnBoard(t) AND newTask(t) AND NOT parentTask(t)
             AND assignedTo(t) = autoAssignee(t) AND autoAssignee(t) = currentPerformer()
@@ -473,10 +401,8 @@ clearBoardCreatorFallback (Task t) {
     }
 }
 
-// При смене типа, шаблона или объекта ядро заново вычисляет autoAssignee.
 WHEN LOCAL FORMS task SETCHANGED(autoAssignee(Task t)) DO clearBoardCreatorFallback(t);
 
-// Заготовка новой задачи доски: доска и тип, затем общее onCreate (автор, статус по типу).
 onBoardCreate (Task t, TaskBoard b) {
     board(t) <- b;
     type(t) <- boardTaskType();
@@ -489,14 +415,10 @@ onBoardCreate (Task t, TaskBoard b) {
     }
 }
 
-// Поле доски (nameBoard, «проект / доска» — fullName) и колонки ставит на старую карточку
-// TaskBoardTask; здесь — только подпись, чтобы было видно, что в поле и проект.
 DESIGN task {
     PROPERTY(nameBoard(t)) { caption = 'Проект / доска'; }
 }
 
-// В настройках проекта видны и пустые категории. При создании задачи нужна хотя бы
-// одна подключённая услуга с опубликованной редакцией.
 boardTaskCategoryAvailable (TaskProject p, TaskType tt) =
     boardServiceTaskType(tt) AND (GROUP MAX TRUE IF boardProjectTemplate(p, Template f)
         AND boardTemplateTaskType(f) = tt AND boardPublishedServiceFamily(f));
@@ -513,15 +435,11 @@ changeBoardTaskCategory (Task t) {
         DO type(t) <- tt;
 }
 
-// Выбранная колонка (pinnedColumn) при смене доски не сбрасывается: на другой доске она не
-// действует — column это учитывает, — а когда задача вернётся на прежнюю доску, подействует снова.
 setBoard (Task t, TaskBoard b) {
     board(t) <- b;
     clearUnavailableBoardCategory(t);
 }
 
-// Поле «Проект / доска» выбирает доску, как переключатель на канбане. Для уже созданной задачи
-// доступны только проекты участника; право видеть все проекты добавляет их только для черновика SD.
 boardTaskProjectAllowed = ABSTRACT CASE BOOLEAN (Task, TaskBoard);
 
 changeBoard (Task t) + {
@@ -532,37 +450,27 @@ changeBoard (Task t) + {
         DO setBoard(t, b);
 }
 
-// Открыть задачу с доски, из «Списка», календаря, отчётов — старой карточкой.
 openBoardTask 'Открыть' (Task t) {
     openTask(t);
 }
 
-// Участник добавляется в каждую команду проекта один раз. Учитываем только
-// действующие команды этого проекта, даже если сотрудник управляет одной из них.
 assigneeProjectMembership (TaskProject pr, TaskPerformer p, ProjectMember m) =
     project(m) = pr AND employee(m) = p AND NOT archived(team(m));
 singleAssigneeProjectTeam (TaskProject pr, TaskPerformer p) =
     (GROUP MAX team(ProjectMember m) IF assigneeProjectMembership(pr, p, m))
     IF (GROUP SUM 1 IF assigneeProjectMembership(pr, p, ProjectMember row)) = 1;
 
-// Для ранее сохранённого личного назначения без команды действует тот же выбор.
 nameAssigneeTeam 'Команда' (Task t) =
     name(OVERRIDE assignedTeam(t), singleAssigneeProjectTeam(project(board(t)), assignedTo(t))) CHARWIDTH 30;
 
 boardTaskTypeName 'Категория' (Task t) = name(type(t)) IN id;
 
-// --- Подзадачи ---------------------------------------------------------------------------------
-// Вкладка «Подзадачи» на старой карточке — как была в своей карточке Service Desk: подзадачи —
-// обычные задачи со ссылкой на эту (parentTask, TaskBoardDetails), на той же доске. Название,
-// статус, исполнителя, команду и срок правят прямо в таблице, «Открыть» — карточка подзадачи.
-// Предшественник-код можно назначить или снять прямо в поле подзадачи; выбор — среди соседей.
 subtaskCode 'Код' (Task t) = id(t);
 nameAssignedTeam 'Команда' (Task t) = name(assignedTeam(t));
 projectTeamForTask (Task t) = GROUP MAX ProjectTeam pt
     IF project(pt) = project(board(t)) AND team(pt) = assignedTeam(t);
 projectManagedTeamCount (TaskProject p, User u) =
     GROUP SUM 1 IF project(ProjectTeam pt) = p AND managesTeam(pt, u);
-// Без глобального права список команд ограничен ролью пользователя в проекте и его командах.
 projectRoleTeamCandidate (Task t, ProjectTeam pt, User u) =
     project(pt) = project(board(t)) AND NOT archived(team(pt))
     AND (
@@ -577,12 +485,9 @@ boardProjectTeamCandidate (Task t, ProjectTeam pt) =
 managerProjectTeam (Task t, TaskPerformer p) = GROUP MAX team(ProjectTeam pt)
     IF project(pt) = project(board(t)) AND managesTeam(pt, currentUser()) AND teamEmployee(pt, p);
 managerCanAssign (Task t) = projectManagedTeamCount(project(board(t)), currentUser());
-// Управляющий выбирает сотрудников своей команды; отдельное право расширяет список до всех
-// активных сотрудников текущего проекта.
 managerAssigneeCandidate (Task t, TaskPerformer p) = p IS TaskPerformer AND NOT p IS TaskUnit
     AND active(p) AND managerProjectTeam(t, p);
 taskCardCanAssign (Task t) = boardCanAssign(t);
-// В карточке команда выбирается отдельно. Общий выбор на канбане поддерживает и команды.
 taskCardAssigneeCandidate (Task t, TaskPerformer p) =
     board(t) AND NOT p IS TaskUnit AND boardAssigneeAllowed(t, p);
 subtaskPredecessorCandidate (Task child, Task p) =
@@ -617,7 +522,6 @@ changeSubtaskAfter (Task t) {
         setSubtaskAfter(t, p);
 }
 
-// Настройка на родителе применяется ко всем его прямым подзадачам.
 CONSTRAINT CHANGED(status(Task p)) AND parentSubtaskOrder(p) = BoardSubtaskOrder.subtasksFirst
         AND linkInWork(p) AND openSubtasks(p)
     MESSAGE 'Сначала завершите все подзадачи';
@@ -645,7 +549,6 @@ CONSTRAINT CHANGED(boardSubtaskOrderData(Task p))
 addSubtask 'Добавить подзадачу' (Task t) {
     NEW c = Task {
         manualBoardSubtaskCreation(c) <- TRUE;
-        // Маркер отличает пустое ручное назначение от отсутствия автоназначения.
         autoAssignee(c) <- currentPerformer();
         parentTask(c) <- t;
         onBoardCreate(c, board(t));
@@ -681,8 +584,6 @@ deleteBoardSubtask 'Удалить подзадачу' (Task t, Task st) {
     }
 }
 
-// Ручное назначение в карточке и на канбане. После смены команды проверяем
-// сотрудника по тому же условию, что и при заполнении списка исполнителей.
 setBoardPerformer (Task t, TaskPerformer p) {
     IF board(t) AND p IS TaskUnit THEN {
         assignedTeam(t) <- p AS TaskUnit;
@@ -704,7 +605,6 @@ changeBoardAssignee (Task t) {
         MESSAGE boardAssignRefusal(t);
     } ELSE {
         INPUT x = assignedTo(t) CHANGE LIST name(x) WHERE taskCardAssigneeCandidate(t, x) DO {
-            // Снятие личного назначения подзадачи сохраняет её команду.
             IF NOT x AND parentTask(t) THEN assignedTo(t) <- NULL;
             ELSE setBoardPerformer(t, x);
         }
@@ -782,18 +682,10 @@ EXTEND FORM task
         READONLYIF taskCardReadOnly(t) SHOWIF board(t)
     PROPERTIES(t) boardCommentData CUSTOM 'sdTaskCommentEditor' ON CHANGE changeBoardComment(t)
 
-    // Своя лента переписки — только задачам досок (остальным она скрыта в DESIGN, как лента ядра —
-    // задачам досок): те же сообщения ядра, но с «Ответить», правкой и удалением только своих
-    // сообщений, вложениями плитками и без пустых якорей.
     OBJECTS bcmt = TaskComment CUSTOM 'storeTaskBoardCardComments'
-    // sdCommentId, а не id: id на карточке — уже колонка ленты ядра (id = VALUE(cmt)). LONG — тот же
-    // идентификатор, что в editId композера и в data-ref цитаты, одна нумерация
     PROPERTIES sdCommentId = LONG(bcmt)
     PROPERTIES chatScrollTo = boardTaskCardChatScrollTo(bcmt),
         chatScrollGeneration = boardTaskCardChatScrollGeneration(bcmt)
-    // sdText, а не text: имена свойств формы уникальны, а у алиаса имя без объектов — text на
-    // карточке уже занят ядром (text = html у ленты ядра; на старте: «property 'text' in form
-    // 'StoreTask.task' was already defined»)
     PROPERTIES(bcmt) nameUser, isOwnComment, canEditBoardComment, textTimeDuration, dateTime,
         boardCommentPinned, boardCommentUnreadNow, sdText = boardCommentHtml
     PROPERTIES editBoardComment = beginBoardCommentEdit(t, bcmt)
@@ -801,7 +693,6 @@ EXTEND FORM task
     PROPERTIES removeBoardComment = deleteBoardComment(bcmt)
     PROPERTIES toggleBoardCommentPin = toggleBoardCommentPin(bcmt)
     FILTERS task(bcmt) = t, NOT emptyBoardComment(bcmt)
-    // Ключ сортировки должен быть отрисован (на 6.2 ORDERS не находит скрытое свойство)
     ORDERS sdCommentId
 
     EVENTS ON APPLY { postBoardCommentDraft(t); }
@@ -864,8 +755,6 @@ CONSTRAINT Task t IS Task AND createdOnBoard(t) AND newTask(t) AND byPerson()
 DESIGN task {
     pane {
         horizontal = TRUE;
-        // левая часть (вкладки) 3 доли, переписка справа 1 доля: fill-веса веб-клиент
-        // не отдаёт, пропорцию держит сетка .sd-task-split в sdcomments.css
         class = 'sd-task-split';
     }
     leftPane {
@@ -877,16 +766,10 @@ DESIGN task {
             fill = 1;
         }
     }
-    // своё поле «Назначена на» — на месте ядрового: ядровое с общим списком скрыто
     PROPERTY(nameAssignedTo(t)) { hide = TRUE; }
     PROPERTY(namePriority(t)) { showIf = NOT board(t); }
     PROPERTY(deadline(t)) { showIf = NOT board(t) AND NOT employeeBoardTaskCreationActive(t); }
-    // «Срок выполнения» показываем и в форме создания задачи (доска у новой задачи
-    // есть сразу — defaultBoard), не только на карточке
     PROPERTY(boardDeadline(t)) { showIf = board(t); }
-    // «Переписка»: у задач досков — своя лента над композером; у остальных — черновик с кнопкой
-    // «Добавить» и лента ядра, как без Service Desk. showIf в DESIGN заменяет показ ядра, а не
-    // дополняет его, — у этих компонент своего условия в ядре нет.
     comments {
         inputComment {
             PROPERTY(inputComment()) { showIf = NOT board(t); }
@@ -905,21 +788,14 @@ DESIGN task {
             fill = 1;
         }
     }
-    // коробка объекта bcmt пуста — лента вынута из неё (то же, что ядро делает с коробкой cmt)
     REMOVE BOX(bcmt);
-    // действия ленты вызывает только сама лента (по имени свойства), кнопками они не нужны —
-    // как в чате канбана
     PROPERTY(editBoardComment) { hide = TRUE; }
     PROPERTY(readVisibleComment) { hide = TRUE; }
     PROPERTY(removeBoardComment) { hide = TRUE; }
-    // в сетке object (куда TaskBoardTask кладёт «Проект / доска» и срок): после «Автора»
-    // поставить нельзя — он в другом контейнере, перенос между контейнерами DESIGN не делает
     object {
         MOVE PROPERTY(boardTaskPriority(t)) AFTER PROPERTY(nameBoard(t));
         MOVE PROPERTY(boardTaskTypeName(t)) AFTER PROPERTY(boardDeadline(t));
         MOVE PROPERTY(nameTemplate(t)) AFTER PROPERTY(boardTaskTypeName(t));
-        // Фиксированная колонка для команды и исполнителя: пустой объект не должен менять
-        // их взаимное положение в двухколоночной сетке.
         NEW boardAssigneeStack AFTER PROPERTY(nameTemplate(t)) {
             horizontal = FALSE;
             alignment = STRETCH;
@@ -956,7 +832,5 @@ DESIGN task {
             showIf = NOT board(t) AND NOT newTask(t);
         }
     }
-    // вкладку «Описание» убрали: общение задачи живёт в «Переписке» справа.
-    // hide у контейнеров нет — вкладка удаляется целиком (как preview в TaskBoardFiles)
     REMOVE description;
 }

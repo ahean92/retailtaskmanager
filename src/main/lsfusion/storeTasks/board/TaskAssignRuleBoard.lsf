@@ -1,7 +1,5 @@
 MODULE TaskAssignRuleBoard;
 
-// Совместимость с ранее загруженной схемой БД. Настройки правил назначения сохранены,
-// но проектное назначение и генерация подзадач отключены до переноса без хуков ядра.
 REQUIRE AssignRule, StoreTaskType, StoreTaskPriority, FormTask, TaskPerformer, ObjectRole,
         TaskBoardModel;
 

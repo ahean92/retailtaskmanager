@@ -1,23 +1,4 @@
-// Доска Service Desk (board/TaskBoardView.lsf): собственная копия kanban.js, чтобы доработки
-// новой доски не трогали доску списка задач. Отличия от kanban.js: все глобальные имена с
-// префиксом sdKanban (оба файла грузятся в одну страницу); canDrop получает третьим
-// аргументом колонку; «+» в колонке — только при config.createStatus; цвет колонки (color) —
-// полосой над заголовком. Стили и dragula — общие, их грузит StoreTaskKanban (kanban.css,
-// dragula.js/css). Фиксы в kanban.js сюда переносить руками, сравнив.
-//
-// Kanban board rendering for the task board (a CUSTOM object component of the tasks form).
-// storetaskboard.js calls sdKanban(config) with accessors over the form's properties; everything
-// else — the board/column scaffold, the cards, initials avatars, localized dates, drag-and-drop
-// and the click preview popup (the Edit/Delete affordance; double-click also edits) — lives here.
-// Adapted from the kanban component of lsfusion-solutions/mycompany (Apache 2.0).
-//
-// The scaffold is built once and survives updates: columns are rebuilt only when the status list
-// itself changes. Cards are added, refilled, moved and removed through controller.diff(), so an
-// update touches the cards that actually changed. Column nodes, and with them their scroll
-// position, live as long as the scaffold; the single dragula instance lives as long as the component.
 
-// deterministic hue from a string — same hashing the shift schedule / activity calendar use for
-// avatars, so a person keeps the same colour across the app
 function sdKanbanHueOf(str) {
     let h = 0;
     str = str || "?";
@@ -37,8 +18,6 @@ function sdKanbanAvatar(el, name) {
     el.textContent = sdKanbanInitialsOf(name);
 }
 
-// localized short weekday (Mon-first) and full month names in the browser locale, mirroring the
-// activity calendar so kanban dates read the same as in Activities
 let sdKanbanDateNamesCache;
 function sdKanbanDateNames() {
     if (sdKanbanDateNamesCache !== undefined) return sdKanbanDateNamesCache;
@@ -46,7 +25,7 @@ function sdKanbanDateNames() {
         const cap = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
         const wd = [], mo = [];
         const fw = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-        for (let i = 0; i < 7; i++) wd.push(cap(fw.format(new Date(2024, 0, 1 + i)))); // 2024-01-01 is a Monday
+        for (let i = 0; i < 7; i++) wd.push(cap(fw.format(new Date(2024, 0, 1 + i))));
         const fm = new Intl.DateTimeFormat(undefined, { month: "long" });
         for (let i = 0; i < 12; i++) mo.push(cap(fm.format(new Date(2024, i, 1))));
         sdKanbanDateNamesCache = { wd, mo };
@@ -56,7 +35,6 @@ function sdKanbanDateNames() {
     return sdKanbanDateNamesCache;
 }
 
-// "Чт, 18 Июнь 2026" — full localized date in the browser locale, like the activity calendar's date row
 function sdKanbanFormatDate(dateVal) {
     const m = moment(dateVal);
     const names = sdKanbanDateNames();
@@ -65,18 +43,10 @@ function sdKanbanFormatDate(dateVal) {
         : m.format("YYYY-MM-DD");
 }
 
-// "type : name" header text, omitting either side / the separator when absent
 function sdKanbanHeader(type, name) {
     return (type ? type : "") + (name && type ? " : " : "") + (name ? name : "");
 }
 
-// Map an lsFusion Color id (see utils/Color.lsf) to a badge's colour classes. Base ids (warning,
-// danger, secondary, …) use Bootstrap's solid .text-bg-*, which the web client bundles. The "*Subtle"
-// ids (warningSubtle, dangerSubtle, …) have NO Bootstrap equivalent in the bundle — there is no
-// .text-bg-*-subtle utility, and lsFusion ships neither .text-*-emphasis nor .border-*-subtle — so
-// "text-bg-warningSubtle" matched nothing and the badge rendered with no colour. Subtle ids instead
-// get the board's own .kanban-tag-subtle-* classes (defined in kanban.css), which paint from the
-// --bs-*-bg-subtle vars (themed in dark mode where lsFusion defines them) with a fixed RGB fallback.
 function sdKanbanBadgeClasses(id, fallback) {
     id = id || fallback;
     const subtle = /^(.+)Subtle$/.exec(id);
@@ -84,14 +54,10 @@ function sdKanbanBadgeClasses(id, fallback) {
     return "text-bg-" + id;
 }
 
-// The base Bootstrap colour name behind a Color id, dropping the "Subtle" suffix (warningSubtle ->
-// warning). Used for the thin card left-accent and the popup top border, where a full-strength hue
-// reads better than the near-invisible subtle tone (the soft fill is reserved for the badges).
 function sdKanbanBaseColor(id) {
     return id ? id.replace(/Subtle$/, "") : id;
 }
 
-// a calendar-icon + localized-date row; `overdue` paints it red (used for a passed due date)
 function sdKanbanDateRow(cls, dateVal, overdue) {
     let row = document.createElement("div");
     row.className = cls;
@@ -105,9 +71,6 @@ function sdKanbanDateRow(cls, dateVal, overdue) {
     return row;
 }
 
-// after a drag, collect the new order of the cards in a column into a changeProperties batch.
-// Orders are 1-based: the web client turns a JS 0 into NULL on its way to the server, so a card
-// dropped at the top of a column would lose its order entirely if we sent 0.
 function sdKanbanCollectReorder(batch, elements, key, canReorder) {
     for (let i = 0; i < elements.length; i++)
         if (elements[i][key] && (!canReorder || canReorder(elements[i][key]))
@@ -118,11 +81,6 @@ function sdKanbanCollectReorder(batch, elements, key, canReorder) {
         }
 }
 
-// Allowlist sanitizer for stored rich-text chat messages (RICHTEXT/HTML), shown in the card popup.
-// Renders the Quill formatting while dropping scripts, event handlers, inline styles and unsafe URLs
-// so stored markup can't execute. Parsing happens in a detached <template> whose content is inert (no
-// scripts run, no images load); we rebuild from scratch keeping only allowed tags. Same sanitizer as
-// the comments / activities components.
 function sdKanbanSanitizeHtml(html) {
     const ALLOWED = { A: 1, B: 1, STRONG: 1, I: 1, EM: 1, U: 1, S: 1, P: 1, BR: 1, OL: 1, UL: 1, LI: 1, SPAN: 1, BLOCKQUOTE: 1, PRE: 1, CODE: 1, H1: 1, H2: 1, H3: 1, H4: 1 };
     const SAFE_HREF = /^(https?:|mailto:|tel:|#|\/)/i;
@@ -146,7 +104,7 @@ function sdKanbanSanitizeHtml(html) {
                 clean(node, el);
                 dst.appendChild(el);
             } else if (node.nodeType === 1) {
-                clean(node, dst); // disallowed tag: keep its sanitized children, drop the wrapper
+                clean(node, dst);
             }
         }
     };
@@ -155,44 +113,9 @@ function sdKanbanSanitizeHtml(html) {
     return out.innerHTML;
 }
 
-// config = {
-//   key,            // "task" — the field stored on the card element, used by drop/reorder/refill
-//   createStatus,   // action alias to create a new item in a status column
-//   canCreateStatus // optional 0/1 option: hide "+" when creation is unavailable
-//   header(item)   -> string,             // card header (type : object); falsy = no header
-//   subtitle(item) -> string,             // muted title line (author)
-//   id(item)       -> number|null,        // id of the item itself; the highlight compares it with parentKey
-//   parentKey(item) -> number|null,       // id of the parent task; hovering a card highlights its
-//                                         //   subtasks (same parentKey) and, for a subtask, its parent
-//   text(item)     -> string,             // main line (name); falsy/absent = no line
-//   created(item)  -> date|null,          // creation date at the top, never highlighted
-//   assignee(item) -> string,             // assignee name (initials avatar + name); falsy = no block
-//   assigneeChoices(item) -> [{id, name, team}], // preloaded popup choices
-//   assigneeChoicesUrl(item) -> string,           // load popup choices on demand
-//   prepareDrop(item) -> void,                    // optionally load transition rules on drag
-//   due(item)      -> date|null,          // due date footer, red once it has passed
-//   badge(item)    -> string|null,        // small pill under the subtitle (e.g. «Создана мной»); absent = none
-//   muted(item)    -> boolean,            // card drawn dimmed (sd-card-muted); absent = never
-//   watcherOnly(item) -> boolean,         // show the read-only watcher marker; absent = never
-//   status(item)   -> string,             // popup only: status-name pill
-//   priority(item) -> string,             // popup only: priority name (coloured via item.idColorPriority)
-//   pinnedMessagesUrl(item) -> string,    // load pinned chat messages on demand
-//   canAssign(item) -> boolean,           // may the card's assignee be changed in the popup
-//   canReorder(item) -> boolean,          // may a drop update this card's personal order
-//   canDrop(item, statusId, status) -> boolean, // may the card move to that column (a workflow rule
-//                                         //   on the server); status is the column object from
-//                                         //   options.statuses; absent = any open column accepts it
-//   createStatus    // optional: without it columns get no "+" button
-//   canClose(item) -> boolean,            // may the card be dropped into a closed column, i.e. be
-//                                         //   closed from the board; absent = closed columns are
-//                                         //   read-only for every card
-// }
 function sdKanban(config) {
     const key = config.key;
 
-    // ---- click popup ("красивая форма-подсказка", mirroring the activity calendar's .acal-pop) ----
-    // One popup element is reused for every card. Clicking a card opens its preview and quick actions;
-    // it stays open until the user clicks outside it, scrolls the board, drags a card, or runs an action.
     function hidePopup(st) {
         st.popupGeneration++;
         st.pop.style.display = "none";
@@ -201,8 +124,6 @@ function sdKanban(config) {
         st.popupPins = null;
     }
 
-    // URL включает задачу и редакцию закреплений. Повторная отрисовка того же окна
-    // использует уже начатый запрос или его результат до закрытия окна.
     function popupPins(st, anchor, url) {
         if (st.popCard === anchor && st.popupPins && st.popupPins.url === url)
             return st.popupPins;
@@ -236,8 +157,6 @@ function sdKanban(config) {
         pop.style.top = Math.round(top) + "px";
     }
 
-    // Bootstrap theme colour for a priority, matching the card's left-accent mapping in kanban.css,
-    // used here for the popup's top border so it reads as the same card.
     const PRIO_VAR = { danger: "--bs-danger", warning: "--bs-warning", success: "--bs-success",
                        info: "--bs-info", primary: "--bs-primary", secondary: "--bs-secondary" };
 
@@ -264,9 +183,6 @@ function sdKanban(config) {
             ? "var(" + PRIO_VAR[prioColor] + ")" : "var(--bs-primary, #2563eb)";
         pop.innerHTML = "";
 
-        // «В архив» (у архивной карточки — «Вернуть из архива») — в правом верхнем углу окна, если
-        // конфигурация знает действие (config.archive / config.unarchive) и карточке можно
-        // (config.canArchive)
         const inArchive = !!(config.archived && config.archived(item));
         const archiveAction = inArchive ? config.unarchive : config.archive;
         if (archiveAction && (!config.canArchive || config.canArchive(item))) {
@@ -281,7 +197,6 @@ function sdKanban(config) {
             pop.classList.add("sd-pop-has-archive");
         }
 
-        // header (type : object) as a quiet uppercase label
         let header = config.header(item);
         if (header) {
             let h = document.createElement("div");
@@ -290,7 +205,6 @@ function sdKanban(config) {
             pop.appendChild(h);
         }
 
-        // status + priority badges (status is a neutral pill; priority is tinted with its colour)
         let statusName = config.status ? config.status(item) : null;
         let priorityName = config.priority ? config.priority(item) : null;
         if (statusName || priorityName) {
@@ -311,7 +225,6 @@ function sdKanban(config) {
             pop.appendChild(badges);
         }
 
-        // subtitle (author)
         let subtitle = config.subtitle(item);
         if (subtitle) {
             let s = document.createElement("div");
@@ -320,7 +233,6 @@ function sdKanban(config) {
             pop.appendChild(s);
         }
 
-        // main text (task name)
         let text = config.text ? config.text(item) : null;
         if (text != null && text !== "") {
             let t = document.createElement("div");
@@ -329,7 +241,6 @@ function sdKanban(config) {
             pop.appendChild(t);
         }
 
-        // created / due dates (due turns red once it has passed)
         let meta = document.createElement("div");
         meta.className = "kanban-pop-meta";
         let created = config.created(item);
@@ -453,7 +364,6 @@ function sdKanban(config) {
             }
         }
 
-        // tags
         if (item.tags && item.tags.length) {
             let tags = document.createElement("div");
             tags.className = "kanban-pop-tags";
@@ -613,15 +523,11 @@ function sdKanban(config) {
             }));
         pop.appendChild(actions);
 
-        // position next to the card (fixed → not clipped by the board/column overflow), flipping to
-        // the card's left and clamping vertically so it always stays on-screen
         pop.style.display = "block";
         positionPopup(pop, anchor);
         st.popCard = anchor;
     }
 
-    // связи карточки на доске: наведённая (sd-link-src), её подзадачи (sd-link-sub) и её родитель,
-    // если наведена подзадача (sd-link-parent); подсвечиваются только отрисованные карточки
     const LINK_CLASSES = ["sd-link-src", "sd-link-sub", "sd-link-parent"];
 
     function sameKey(a, b) { return a != null && b != null && String(a) === String(b); }
@@ -651,7 +557,6 @@ function sdKanban(config) {
         }
     }
 
-    // клик по счётчику подзадач: на доске остаются эта задача и её подзадачи; повторный клик — вся доска
     function toggleFamily(st, item) {
         const id = config.id ? config.id(item) : null;
         if (id == null) return;
@@ -664,7 +569,6 @@ function sdKanban(config) {
         let card = document.createElement("div");
         card.classList.add("kanban-card");
         card.classList.add("card");
-        // Delay the single-click update so it cannot replace the card before native dblclick fires.
         let clickTimer = null;
         card.addEventListener("click", function (event) {
             if (event.detail > 1) {
@@ -739,7 +643,6 @@ function sdKanban(config) {
         body.classList.add("list-group-item");
         content.appendChild(body);
 
-        // creation date at the top — same format as the due date, never highlighted
         let created = config.created(item);
         if (created)
             body.appendChild(sdKanbanDateRow("kanban-card-created", created, false));
@@ -754,7 +657,6 @@ function sdKanban(config) {
             body.appendChild(s);
         }
 
-        // задача, которую создал сам пользователь, но назначил не своей команде (TaskBoardAccess.authoredOutsideTeam)
         let badge = config.badge ? config.badge(item) : null;
         if (badge) {
             let b = document.createElement("span");
@@ -790,7 +692,6 @@ function sdKanban(config) {
             body.appendChild(t);
         }
 
-        // подзадача — строка с родительской задачей под названием
         let parent = config.parent ? config.parent(item) : null;
         if (parent) {
             let p = document.createElement("div");
@@ -802,7 +703,6 @@ function sdKanban(config) {
             name.textContent = parent;
             p.appendChild(name);
             p.title = "Подзадача задачи " + parent + " — перейти к задаче";
-            // клик не должен открыть попап подзадачи
             p.addEventListener("click", function (e) {
                 e.stopPropagation();
                 const pid = parentOf(item);
@@ -811,7 +711,6 @@ function sdKanban(config) {
             body.appendChild(p);
         }
 
-        // связь задач не даёт начать — замок «ждёт #41»
         let waiting = config.waiting ? config.waiting(item) : null;
         if (waiting) {
             let w = document.createElement("span");
@@ -826,7 +725,6 @@ function sdKanban(config) {
             body.appendChild(w);
         }
 
-        // у задачи есть подзадачи — значок со счётчиком «закрыто / всего»; все закрыты — зелёный
         let subtasks = config.subtasks ? config.subtasks(item) : null;
         if (subtasks) {
             let s = document.createElement("span");
@@ -840,7 +738,6 @@ function sdKanban(config) {
             s.appendChild(count);
             s.title = "Подзадачи: закрыто " + subtasks.done + " из " + subtasks.total
                 + ". Нажмите, чтобы оставить на доске только эту задачу и её подзадачи";
-            // клик по счётчику — фильтр, а не открытие карточки
             s.addEventListener("click", function (e) { e.stopPropagation(); toggleFamily(st, card[key]); });
             s.addEventListener("dblclick", function (e) { e.stopPropagation(); });
             body.appendChild(s);
@@ -859,7 +756,6 @@ function sdKanban(config) {
             content.appendChild(tags);
         }
 
-        // assignee block: only when someone is assigned, shown with an initials avatar
         let assignee = config.assignee(item);
         if (assignee) {
             let li = document.createElement("li");
@@ -885,7 +781,6 @@ function sdKanban(config) {
         }
     }
 
-    // Заголовок колонки: название, счётчик (с лимитом — «n / limit»), цветная полоса, «+».
     function buildHeader(st, status) {
         let statusHeader = document.createElement("div");
         statusHeader.classList.add("kanban-status-header");
@@ -896,19 +791,15 @@ function sdKanban(config) {
         statusName.textContent = status.name;
         statusHeader.appendChild(statusName);
 
-        // count badge (how many cards are in this column)
         let statusCount = document.createElement("span");
         statusCount.classList.add("kanban-status-count");
         statusCount.classList.add("badge");
         statusCount.classList.add("rounded-pill");
         statusHeader.appendChild(statusCount);
 
-        // цвет колонки (доска Service Desk: color колонки, TaskColor id) — полосой над заголовком
         if (status.color)
             statusHeader.style.borderTop = "3px solid var(--bs-" + sdKanbanBaseColor(status.color) + ")";
 
-        // «+» пишет id колонки в свойство строки config.createStatus: строка — первая карточка колонки
-        // (вызова действия формы из компонента на 6.2 нет), в пустой колонке — null.
         if (!status.closed && config.createStatus && st.canCreateStatus !== false) {
             let statusNew = document.createElement("button");
             statusNew.classList.add("kanban-status-new");
@@ -926,9 +817,6 @@ function sdKanban(config) {
         return { header: statusHeader, count: statusCount };
     }
 
-    // Тело колонки (контейнер dragula) и, при config.archived, под ним раздел «Архив (n)» — как в
-    // YouGile: свёрнут, раскрывается щелчком; его карточки не в контейнере dragula, поэтому не
-    // перетаскиваются. Открытость раздела помнится по колонке и дорожке между перестройками.
     function newBody(element, status, lane, parent) {
         const id = String(status.id) + "|" + lane;
         let body = document.createElement("div");
@@ -971,7 +859,6 @@ function sdKanban(config) {
         return body;
     }
 
-    // карточки в контейнер по порядку: лишние — вон, недостающие — на место
     function fill(container, wanted) {
         let ref = container.firstChild;
         for (const node of wanted) {
@@ -985,9 +872,6 @@ function sdKanban(config) {
         }
     }
 
-    // lanes — null (обычная доска) или [{key, name}] — дорожки по исполнителю. Дорожки — CSS grid:
-    // строка заголовков колонок, затем на каждую дорожку подпись во всю ширину и по ячейке на
-    // колонку. Ячейка — отдельный контейнер dragula с body.lane; перенос — только внутри дорожки.
     function buildScaffold(element, st, statuses, lanes) {
         const board = element.kanban;
         hidePopup(st);
@@ -1068,8 +952,6 @@ function sdKanban(config) {
             if (!id) continue;
             (byCol[id] || (byCol[id] = [])).push(node);
         }
-        // фильтр «задача и её подзадачи» (toggleFamily): остальные карточки скрыты, в том числе архивные;
-        // если задачи уже нет на доске — фильтр снимается
         const st = element.kanbanPop;
         let fam = st && st.family != null ? st.family : null;
         if (fam != null && !element.kanbanNodes.some(function (n) { return sameKey(idOf(n[key]), fam); })) {
@@ -1087,7 +969,6 @@ function sdKanban(config) {
         }
         const perColumn = {};
         const perLane = {};
-        // нагрузка исполнителя дорожки (config.laneStats) — по любой его карточке: цифры одни
         const laneStat = {};
         if (lanesOn && config.laneStats)
             for (const node of element.kanbanNodes) {
@@ -1098,7 +979,6 @@ function sdKanban(config) {
             const col = cols[id];
             const body = col.body;
             const all = byCol[id] || [];
-            // архивные — в раздел «Архив» колонки; в счётчик, лимит и дорожку не входят
             const wanted = [];
             const archived = [];
             for (const node of all)
@@ -1107,7 +987,6 @@ function sdKanban(config) {
             if (col.archive) {
                 fill(col.archive.list, archived);
                 col.archive.label.textContent = "Архив (" + archived.length + ")";
-                // при фильтре раздел виден, только если в нём подзадачи фильтруемой задачи — и открыт
                 const visible = fam == null ? archived.length
                     : archived.filter(function (n) { return inFamily(n[key]); }).length;
                 col.archive.wrap.style.display = visible ? "" : "none";
@@ -1116,7 +995,6 @@ function sdKanban(config) {
             perColumn[col.column] = (perColumn[col.column] || 0) + wanted.length;
             perLane[body.lane] = (perLane[body.lane] || 0) + wanted.length;
         }
-        // счётчик колонки; с лимитом — «n / limit», сверх лимита — красным (как WIP-лимит в YouGile)
         for (const colId in element.kanbanHeads) {
             const h = element.kanbanHeads[colId];
             const n = perColumn[colId] || 0;
@@ -1128,7 +1006,6 @@ function sdKanban(config) {
             for (const lane of element.kanbanLaneList) {
                 if (!lane.countEl) continue;
                 const s = laneStat[lane.key];
-                // «7 в работе · 2 просрочено», сверх порога — красным; без нагрузки — число карточек
                 lane.countEl.classList.toggle("sd-lane-over", !!(s && s.over));
                 if (!s) { lane.countEl.textContent = perLane[lane.key] || 0; continue; }
                 lane.countEl.textContent = (s.open || 0) + " в работе";
@@ -1142,13 +1019,10 @@ function sdKanban(config) {
             }
     }
 
-    // Дорожки из строк, которые выбрал сервер: по одной на исполнителя, по имени, «без
-    // исполнителя» — последней. Это раскладка по блокам, а не отбор строк.
     function lanesOf(list) {
         const seen = {};
         const lanes = [];
         for (const item of list) {
-            // архивная карточка дорожку не заводит: дорожка из одного архива — пустая
             if (config.archived && config.archived(item)) continue;
             const l = config.lane(item);
             const k = l ? String(l.key) : "";
@@ -1216,8 +1090,8 @@ function sdKanban(config) {
             element.classList.add("kanban-host");
             let board = document.createElement("div");
             board.classList.add("kanban");
-            board.classList.add(key + "-kanban"); // entity hook for any board-specific css
-            board.classList.add("sd-board"); // оформление доски Service Desk (sdkanban.css)
+            board.classList.add(key + "-kanban");
+            board.classList.add("sd-board");
             element.appendChild(board);
             element.kanban = board;
             element.kanbanNodes = [];
@@ -1225,19 +1099,14 @@ function sdKanban(config) {
             element.kanbanStatuses = null;
             element.kanbanOptionStatuses = null;
 
-            // single popup, reused for every card. Appended to <body> (not `element`) so it
-            // escapes the form's stacking contexts and panel/column overflow — otherwise the form's
-            // own panels and filter fields paint over it. Fixed-positioned next to the clicked card.
             if (element.kanbanPop && element.kanbanPop.pop && element.kanbanPop.pop.parentNode)
-                element.kanbanPop.pop.parentNode.removeChild(element.kanbanPop.pop); // guard a re-render
+                element.kanbanPop.pop.parentNode.removeChild(element.kanbanPop.pop);
             let pop = document.createElement("div");
             pop.className = "kanban-pop";
             pop.style.display = "none";
             document.body.appendChild(pop);
             const st = { pop: pop, popCard: null, popupGeneration: 0, controller: controller, i18n: {}, family: null };
-            // перестройка раскладки без новых данных (фильтр по задаче, toggleFamily)
             st.relayout = function () { layout(element); };
-            // прокрутка к карточке задачи id; если она в свёрнутом архиве своей колонки — архив раскрывается
             st.reveal = function (id) {
                 const target = element.kanbanNodes.find(function (n) { return sameKey(idOf(n[key]), id); });
                 if (!target) return;
@@ -1246,11 +1115,7 @@ function sdKanban(config) {
                     wrap.querySelector(".sd-archive-toggle").click();
                 target.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
             };
-            // any scroll inside the board (capture also catches the column bodies) dismisses the popup,
-            // since it's fixed-positioned and would otherwise float away from its card
             board.addEventListener("scroll", function () { hidePopup(st); }, true);
-            // the popup opens on a card click, so a click anywhere outside it closes it. A click on
-            // a card is skipped here (that card's own handler reopens the popup for it).
             const onDocClick = function (e) {
                 if (st.pop.style.display === "none") return;
                 if (st.pop.contains(e.target)) return;
@@ -1262,16 +1127,6 @@ function sdKanban(config) {
             element.kanbanPop = st;
 
             if (element.drake) element.drake.destroy();
-            // A column whose status is closed (status.closed) shows what was finished lately.
-            // В отличие от kanban.js, из закрытой колонки («Выполнено», «Отменено») карточку
-            // переносить можно — задачу переоткрывают с доски, как в YouGile; куда именно пускает,
-            // решает config.canDrop (правила смены статусов, nextStatuses). A card is
-            // dropped into it only when config.canClose allows that card: closing belongs to the
-            // item's own flow (a task with a form closes by finishing the form), and a drop would
-            // bypass it — except for whom the host lets close from the board.
-            // A column the workflow does not allow for this card (config.canDrop) refuses the drop
-            // while it is still being dragged, instead of the server refusing it after the drop;
-            // reordering inside the card's own column is not a status change and is always allowed.
             element.drake = dragula({
                 moves: function (el) {
                     if (config.prepareDrop && el && el[key]) config.prepareDrop(el[key]);
@@ -1280,21 +1135,17 @@ function sdKanban(config) {
                 revertOnSpill: true,
                 accepts: function (el, target, source) {
                     if (target === source) return true;
-                    // из дорожки в дорожку не переносим: это смена исполнителя, а не колонки
                     if (target.lane !== source.lane) return false;
                     if (target.status && target.status.closed
                             && !(config.canClose && el[key] && config.canClose(el[key])))
                         return false;
                     if (!config.canDrop || !el[key]) return true;
-                    // третьим — сама колонка: доске Service Desk (storetaskboard.js) нужен её статус
                     return config.canDrop(el[key], target.status.id, target.status);
                 }
             });
 
             element.drake.on("drop", function (el, target) {
                 if (!target || !target.status) return;
-                // one changeProperties batch (orders first, status last) = one server request;
-                // separate changeProperty calls would each go out as a request of their own.
                 let batch = { properties: [], objects: [], values: [] };
                 sdKanbanCollectReorder(batch, target.children, key, config.canReorder);
                 if (el[key].status !== target.status.id) {
@@ -1306,7 +1157,6 @@ function sdKanban(config) {
                     st.controller.changeProperties(batch.properties, batch.objects, batch.values);
             });
 
-            // while dragging: hide the popup and scroll the board/column near their respective edges
             element.drake.on("drag", function () { hidePopup(st); startAutoScroll(element); });
             element.drake.on("dragend", function () { stopAutoScroll(element); });
         },
@@ -1324,8 +1174,6 @@ function sdKanban(config) {
             }
 
             const statuses = element.kanbanOptionStatuses || [];
-            // дорожки (options.lanes) — по исполнителям из пришедших строк; новый исполнитель
-            // на доске — новая дорожка, поэтому их состав входит в подпись каркаса
             const lanes = element.kanbanLanes && config.lane ? lanesOf(list) : null;
             const signature = JSON.stringify([statuses.map(function (s) {
                 return [s.id, s.name, s.closed ? 1 : 0, s.color || "", s.limit || 0];
@@ -1380,7 +1228,6 @@ function sdKanban(config) {
             if (element.kanbanDocClick) document.removeEventListener("click", element.kanbanDocClick);
             if (element.kanbanPop) {
                 hidePopup(element.kanbanPop);
-                // the popup lives on <body>; remove it so it doesn't outlive the board
                 let p = element.kanbanPop.pop;
                 if (p && p.parentNode) p.parentNode.removeChild(p);
             }
