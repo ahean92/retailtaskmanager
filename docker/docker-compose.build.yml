@@ -1,0 +1,9 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+  client:
+    build:
+      context: .
+      dockerfile: client/Dockerfile

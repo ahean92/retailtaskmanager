@@ -1,0 +1,100 @@
+name: Service Desk Docker
+
+on:
+  push:
+    branches: [service-desk]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: service-desk-images
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/service-desk' && github.repository == 'ahean92/retailtaskmanager'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SD_IMAGES: ghcr.io/ahean92/retailtaskmanager/service-desk
+      SD_VERSION: build-${{ github.run_id }}-${{ github.run_attempt }}
+      COMPOSE_PROJECT_NAME: sd-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch and verify lsFusion 6.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p platform/Server platform/Client/webapps
+          base=https://repo.lsfusion.org/lsfusion/platform
+          curl --retry 3 -fsSL "$base/server/6.2/server-6.2-assembly.jar" -o platform/Server/server.jar
+          curl --retry 3 -fsSL "$base/web-client/6.2/web-client-6.2.war" -o platform/Client/webapps/62.war
+          sha256sum --check <<'HASHES'
+          b97fcf67bb5a01d9120f52a304071863a16a0b13f778fc5d928d797fe5ed00fe  platform/Server/server.jar
+          2ab0b7e48a88c7907013853a7df2babbe3e0b13dc03e56adf934e6ec0cd52248  platform/Client/webapps/62.war
+          HASHES
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          echo "SD_DB_PASSWORD=$password" >> "$GITHUB_ENV"
+
+      - name: Compile Service Desk
+        shell: pwsh
+        run: ./docker/prepare.ps1 -LsfusionHome "$env:RUNNER_TEMP/platform" -Javac "$env:JAVA_HOME_21_X64/bin/javac"
+
+      - name: Build matching images
+        working-directory: docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          labels=(--label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+                  --label "org.opencontainers.image.revision=$GITHUB_SHA"
+                  --label "org.opencontainers.image.version=$SD_VERSION")
+          docker build "${labels[@]}" -f client/Dockerfile -t "$SD_IMAGES-client:$SD_VERSION" .
+          docker build "${labels[@]}" -f server/Dockerfile -t "$SD_IMAGES-server:$SD_VERSION" .
+
+      - name: Start with disposable PostgreSQL and check the login page
+        working-directory: docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose up -d --wait --wait-timeout 1200 --no-build
+          docker compose exec -T server timeout 900 bash -c \
+            'until grep -q "Server has successfully started" /lsfusion/logs/start.log; do sleep 5; done'
+          curl --retry 5 --retry-all-errors --max-time 30 -fsSL http://127.0.0.1:18080/ -o "$RUNNER_TEMP/login.html"
+          grep -iq 'password' "$RUNNER_TEMP/login.html"
+          docker compose exec -T db psql -X -U postgres -d servicedesk -v ON_ERROR_STOP=1 \
+            -c 'SELECT 1 FROM public.storetask_taskboard LIMIT 1;'
+          docker compose stop
+
+      - name: Show startup diagnostics
+        if: failure()
+        working-directory: docker
+        run: |
+          docker compose ps -a
+          docker compose logs --tail 80 server client
+          docker compose exec -T server tail -n 40 /lsfusion/logs/start.log || true
+
+      - name: Publish both images and advance the update channel last
+        working-directory: docker
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$SD_IMAGES-client:$SD_VERSION"
+          docker push "$SD_IMAGES-server:$SD_VERSION"
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/service-desk" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on service-desk. Leaving the update channel unchanged."
+            exit 0
+          fi
+          docker tag "$SD_IMAGES-server:$SD_VERSION" "$SD_IMAGES-server:service-desk"
+          docker push "$SD_IMAGES-server:service-desk"
+          echo "Service Desk published: $SD_VERSION ($GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"

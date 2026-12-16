@@ -1,0 +1,60 @@
+name: service-desk
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: servicedesk
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${SD_DB_PASSWORD:?Run init.ps1 or set SD_DB_PASSWORD}
+      TZ: Europe/Moscow
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "servicedesk"]
+      interval: 5s
+      timeout: 4s
+      retries: 36
+
+  server:
+    image: ${SD_IMAGES:-service-desk}-server:${SD_VERSION:-local}
+    environment:
+      DB_SERVER: db:5432
+      DB_NAME: servicedesk
+      DB_USER: postgres
+      DB_PASSWORD: ${SD_DB_PASSWORD:?Run init.ps1 or set SD_DB_PASSWORD}
+      TZ: Europe/Moscow
+      JAVA_OPTS: ${SD_JAVA_OPTS:--Xmx1536m}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - server-logs:/lsfusion/logs
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7652"]
+      interval: 10s
+      timeout: 5s
+      start_period: 6m
+      retries: 30
+    stop_grace_period: 60s
+
+  client:
+    image: ${SD_IMAGES:-service-desk}-client:${SD_VERSION:-local}
+    environment:
+      TZ: Europe/Moscow
+    depends_on:
+      server:
+        condition: service_healthy
+        restart: true
+    ports:
+      - "127.0.0.1:${SD_WEB_PORT:-18080}:8080"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -Eq '^HTTP/[^[:space:]]+[[:space:]][23][0-9][0-9]'"]
+      interval: 15s
+      timeout: 10s
+      start_period: 90s
+      retries: 12
+
+volumes:
+  db-data:
+  server-logs:

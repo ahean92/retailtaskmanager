@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Куда веб-клиенту подключаться: сервер lsFusion в соседнем контейнере (docker-compose.yml) -->
+<Context>
+    <Parameter name="host" value="server" override="false"/>
+    <Parameter name="port" value="7652" override="false"/>
+</Context>

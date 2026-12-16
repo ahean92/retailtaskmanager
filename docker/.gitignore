@@ -1,0 +1,11 @@
+# Локальные настройки, платформа, сборки и резервные копии
+build/
+.sd-update/
+.env
+.env.*
+!.env.example
+*.dump
+*.tar
+*.backup
+*.sql
+*.log

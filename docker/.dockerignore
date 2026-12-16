@@ -1,0 +1,7 @@
+# Передаём сборщику только файлы текущего приложения.
+**
+!build/sd62/server.jar
+!build/sd62/62.war
+!build/sd62/classes/
+!build/sd62/classes/**
+!client/ROOT.xml
