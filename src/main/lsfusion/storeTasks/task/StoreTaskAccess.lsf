@@ -20,7 +20,10 @@ canDownload(TaskFile f) += taskVisible(task(f)) OR user(f) = currentUser();
 closeAllowed (Task t) = assignedTo(t, currentUser()) OR canCloseForeign();
 statusAllowed (Task t) = closeAllowed(t) OR inAll(author(t), currentUser());
 
+canAssignTaskByBoard = ABSTRACT BOOLEAN (Task);
+
 CONSTRAINT CHANGED(assignedTo(Task t)) AND PREV(assignedTo(t)) AND (assignedTo(t) OR PREV(assignedTo(t)) IS TaskPerformer) AND t IS Task AND byPerson() AND NOT canAssign()
+    AND NOT canAssignTaskByBoard(t)
     MESSAGE 'Назначать исполнителя может роль с правом «Назначать исполнителя»';
 
 CONSTRAINT CHANGED(author(Task t)) AND PREV(author(t)) AND (author(t) OR PREV(author(t)) IS TaskPerformer) AND t IS Task AND byPerson() AND NOT canAssign()
