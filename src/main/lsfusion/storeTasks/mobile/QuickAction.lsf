@@ -6,10 +6,12 @@ MODULE QuickAction;
 // TemplateVersion — шов rebindTemplate, в который модуль складывает перевод СВОЕЙ ссылки
 // на шаблон при публикации новой редакции (#37174)
 // StoreTaskAcceptance — AcceptancePolicy: переопределение приёмки на пресете (#37157)
-REQUIRE FormTask, Template, TemplateVersion, Field, Column, FillOption,
-        Execution, StoreTaskAcceptance,
+// StoreTaskCreate — точка assignByPreset, которую модуль реализует правилом пресета
+// ObjectRole, CheckObject, TaskPerformer — роли на объекте и кандидаты правила назначения;
+// StoreTaskPriority — приоритет пресета; FormTask — usesTemplate в констрейнтах пресета
+REQUIRE FormTask, Template, TemplateVersion, StoreTaskAcceptance,
         ObjectRole, CheckObject, TaskPerformer, StoreTaskPriority,
-        Security, Authentication, StoreTaskSettings, Utils, StoreTaskRights;
+        Security, Authentication, StoreTaskSettings, Utils, StoreTaskRights, StoreTaskCreate;
 
 NAMESPACE StoreTask;
 
@@ -22,20 +24,27 @@ NAMESPACE StoreTask;
 // быть строкой в справочнике, а не выпуском новой версии APK.
 //
 // Ручки предзагрузки (QuickActionApi) отдают пресеты, шаблоны и исполнителей, ни разу
-// не обратившись к задаче — apiExecutionFields здесь не годится: она адресуется по
+// не обратившись к задаче — агрегат бланка здесь не годится: он адресуется по
 // taskId, а задачи ещё нет. Само создание (apiCreateTask) — отдельный тикет.
 
+// «По правилу назначения» — исполнителя выбирает сервер по правилам назначения (AssignRule:
+// разрез объекта и тип/бланк → исполнитель или роль), как при ручном создании в бэк-офисе;
+// подходящего правила нет — задача создателю. Правила на телефоне не живут, и он исполнителя
+// не называет: шлёт в apiCreateTask признак assignByRule. Код, которого клиент не знает, он
+// показывает недоступным («Неизвестный способ назначения») — задача не уйдёт не туда.
 CLASS AssignPolicy 'Кому назначать' {
     self   'Себе',
     pick   'Выбрать из списка',
-    byRole 'По роли на объекте'
+    byRole 'По роли на объекте',
+    byRule 'По правилу назначения'
 }
 
 // stable short code for the API (name() yields the fully-qualified canonical name)
 code (AssignPolicy p) = OVERRIDE
     ('self'   IF p = AssignPolicy.self),
     ('pick'   IF p = AssignPolicy.pick),
-    ('byRole' IF p = AssignPolicy.byRole);
+    ('byRole' IF p = AssignPolicy.byRole),
+    ('byRule' IF p = AssignPolicy.byRule);
 
 // Human-readable name of the policy, for forms. Declared after code() on purpose: code()
 // reads the platform's static-object name and must not pick up this one.
@@ -122,10 +131,18 @@ CONSTRAINT active(QuickAction a) AND assignPolicy(a) = AssignPolicy.byRole AND N
 
 // Видимость по ролям — та же матрица, что у блоков главной страницы: пресет без единой
 // отмеченной роли виден всем, иначе — только отмеченным ролям.
-roleOn 'Вкл.' = DATA BOOLEAN (QuickAction, UserRole);
-hasRoleScope (QuickAction a) = GROUP SUM 1 IF roleOn(a, UserRole r);
-inCurrentRole (QuickAction a) = GROUP SUM 1 IF roleOn(a, UserRole r) AND has(currentUser(), r);
+@roleVisibility(QuickAction);
 visible (QuickAction a) = active(a) AND (NOT hasRoleScope(a) OR inCurrentRole(a));
+
+// Кого пресет разрешает назначить без права «Назначать исполнителя» (StoreTaskCreate.
+// assignByPreset): «Выбрать из списка» — активного человека с ролью на объекте, «По роли на
+// объекте» — держателя роли пресета. Правило модели, а не ручек: его читают создание задачи
+// с телефона и задача из сообщения чата, и действует оно, какие бы ручки ни были загружены.
+assignsBy (QuickAction a, TaskType tt, CheckObject o, TaskPerformer p) = visible(a) AND type(a) = tt
+    AND ((assignPolicy(a) = AssignPolicy.pick AND active(p) AND roleHere(o, p))
+        OR (assignPolicy(a) = AssignPolicy.byRole AND person(o, objectRole(a)) = p));
+
+assignByPreset (STRING[30] code, TaskType tt, CheckObject o, TaskPerformer p) += WHEN assignsBy(quickAction(code), tt, o, p) THEN TRUE;
 
 // ---- настройка ----
 FORM quickActionConfig 'Быстрое создание задач'
@@ -168,6 +185,3 @@ CONSTRAINT (SET(QuickAction q IS QuickAction) OR DROPPED(q IS QuickAction) OR CH
 
 CONSTRAINT CHANGED(template(QuickAction q)) AND q IS QuickAction AND PREV(q IS QuickAction) AND optionsLocked() AND catalogsLocked()
     MESSAGE 'Менять шаблон пресета может роль с правом «Править настройки» или «Править шаблоны и справочники»';
-
-CONSTRAINT CHANGED(roleOn(QuickAction q, UserRole r)) AND q IS QuickAction AND PREV(q IS QuickAction) AND r IS UserRole AND optionsLocked()
-    MESSAGE 'Менять настройки может роль с правом «Править настройки»';

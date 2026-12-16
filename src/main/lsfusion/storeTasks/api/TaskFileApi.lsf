@@ -1,10 +1,12 @@
 MODULE TaskFileApi;
 
-// StoreTaskForms — TaskFile, file/canDownload, clientId/taskFileByClientId; StoreTaskCore —
+// StoreTaskForms — TaskFile, file/content/canDownload, clientId/taskFileByClientId; StoreTaskCore —
 // Task, taskByAnyId; ApiCommon — конвенции ручек (@@api, NESTED-локали), гвард участника
 // задачи (requireParticipant) и отдача снимка (serveImage); Utils — decode; Authentication —
 // currentUser. Перечислено явно, транзитивному REQUIRE не доверять.
-REQUIRE StoreTaskForms, StoreTaskCore, ApiCommon, Utils, Authentication;
+// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
+// ActionTime — actionDelay, markDoneOnPhone: давность действия
+REQUIRE StoreTaskForms, StoreTaskCore, ApiCommon, Utils, Authentication, StoreTaskRefusal, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -31,13 +33,13 @@ apiTaskFile (LONG id, STRING[10] thumb) {
             EXPORT JSON FROM error = 'forbidden', message = 'Нет доступа к файлу';
             RETURN;
         }
-        IF NOT file(f) THEN {
+        IF NOT content(f) THEN {
             statusHttpTo() <- 404;
             EXPORT JSON FROM error = 'notFound', message = 'Файл не найден';
             RETURN;
         }
-        // FILE(...) — каст обязателен: file(TaskFile) хранится как RAWFILE
-        serveImage(FILE(file(f)), aThumb());
+        // FILE(...) — каст обязателен: содержимое файла задачи — RAWFILE
+        serveImage(FILE(content(f)), aThumb());
         RETURN;
     }
     statusHttpTo() <- 403;
@@ -72,16 +74,19 @@ apiAddTaskFile (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL aClientId = STRING[36]();
     LOCAL aPhoto = TEXT();
-    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aPhoto = photo;
+    IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aPhoto = photo,
+        actionDelay = delay;
 
     IF NOT aClientId() THEN
-        throwException('clientId required');
+        refuse('clientId required');
     IF taskFileByClientId(aClientId()) THEN RETURN;    // idempotent retry: 200, no body
     requireParticipant(aId());
     IF NOT (aPhoto() AND aPhoto() != '') THEN
-        throwException('photo required');
+        refuse('photo required');
+    requirePhotoSize(aPhoto());
 
     NEWSESSION NESTED (aId, aClientId, aPhoto) {
+        markDoneOnPhone();
         NEW tf = TaskFile {
             task(tf) <- taskByAnyId(aId());
             clientId(tf) <- aClientId();
@@ -90,6 +95,6 @@ apiAddTaskFile (FILE body) {
             extension(tf) <- 'jpg';
         }
         APPLY SERIALIZABLE;
-        IF canceled() THEN throwException(applyMessage());
+        IF canceled() THEN refuse(applyMessage());
     }
 } @@api;

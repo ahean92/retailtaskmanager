@@ -6,9 +6,10 @@ MODULE TaskIntake;
 // тип); ObjectRole — person(объект, роль); CheckObject — isSite в форме разбора;
 // StoreTaskNumberUtils — numericString (число без хвостовых нулей в описании);
 // Utils — length в проверке длины ключа; Time — currentDate в сроке; TaskPerformer —
-// activePerformer (транзитивному REQUIRE не доверять)
+// activePerformer; StoreTaskCreate — createDenied, общая проверка «задачу есть чем
+// выполнить»; Template — published у бланка правила (транзитивному REQUIRE не доверять)
 REQUIRE TaskRequest, IntakeRule, CheckAsset, StoreTaskCore, FormTask, ObjectRole, CheckObject,
-        StoreTaskNumberUtils, Utils, Time, TaskPerformer, StoreTaskRights;
+        StoreTaskNumberUtils, Utils, Time, TaskPerformer, StoreTaskRights, StoreTaskCreate, Template;
 
 NAMESPACE StoreTask;
 
@@ -19,7 +20,18 @@ NAMESPACE StoreTask;
 // HTTP рядом нет.
 
 // Правило, по которому принимается заявка. Архивное не применяется (см. IntakeRule).
-rule (TaskRequest r) = activeIntakeRule(source(r), kind(r));
+// Канон выбирает правило ключом (источник, вид события); адаптер, у которого правило выбирается
+// иначе, подставляет своё в matchedRule (почта — по слову из темы, EmailIntake). Подстановка —
+// вычисляемое свойство, а не записанное в заявку значение: правило, заведённое после того, как
+// заявка легла в карантин с noRule, подхватывает и повтор разбора с формы.
+matchedRule = ABSTRACT VALUE IntakeRule (TaskRequest);
+rule (TaskRequest r) = OVERRIDE matchedRule(r), activeIntakeRule(source(r), kind(r));
+
+// Отказ адаптера (почта — unknownSender) проверяется первым, раньше площадки и правила: заявка
+// от чужого — не та, у которой надо искать площадку, а причина «нет кода площадки» увела бы
+// разбирающего не туда. Вычисляемое, как и matchedRule: внесли адрес исполнителю — повтор
+// разбора с формы проходит дальше.
+adapterReason = ABSTRACT VALUE ISTRING[30] (TaskRequest);
 nameRule 'Правило приёма' (TaskRequest r) = name(rule(r));
 
 // --- ключ прибора, приехавшего в заявке ---
@@ -58,6 +70,15 @@ originText (TaskRequest r) = 'Заявка ' + source(r) + ' № ' + sourceId(r)
 descriptionText (TaskRequest r) = CONCAT '<br>',
     text(r), measureText(r), occurredText(r), originText(r);
 
+// --- оформление задачи адаптером ---
+// То, чего в каноне нет, кладёт адаптер своего источника: почта — имя из темы, описание из
+// текста письма, отправителя автором, вложения файлами задачи. Шов внутри processRequest, а не в
+// приёме адаптера: повтор разбора с формы и доигрывание из карантина обязаны давать то же
+// оформление, что и первый приём. Отказ, известный до создания задачи, адаптер отдаёт в
+// adapterReason; отказ при оформлении — причиной в reason(r), задача тогда удаляется в той же
+// сессии, как при createDenied.
+fillTask 'Оформить задачу заявки' ABSTRACT LIST (TaskRequest);
+
 // ===== Разбор =====
 // Идемпотентно по построению: заявка с уже созданной задачей выходит первым же оператором,
 // поэтому и повтор от источника, и кнопка с формы, и доигрывание из карантина безопасны.
@@ -74,14 +95,20 @@ processRequest (TaskRequest r) {
     systemFlow() <- TRUE;
 
     reason(r) <- NULL;
+    denial(r) <- NULL;
 
     // Карантин, а не отказ: источник не должен ретраить то, что мы приняли. Порядок
     // проверок — как человек читает заявку сверху вниз; каждая причина названа кодом,
     // по которому её потом отбирают на форме разбора.
+    IF adapterReason(r) THEN { reason(r) <- adapterReason(r); RETURN; }
     IF NOT siteCode(r) THEN { reason(r) <- 'noSiteCode'; RETURN; }
     IF NOT site(r) THEN { reason(r) <- 'siteNotMapped'; RETURN; }
     IF NOT rule(r) THEN { reason(r) <- 'noRule'; RETURN; }
     IF assetKeyTooLong(r) THEN { reason(r) <- 'objectCodeTooLong'; RETURN; }
+    // Новая редакция перевешивает правило сама (IntakeRule.rebindTemplate), поэтому
+    // неопубликованный бланк здесь — снятый в архив целиком: по нему задачи не создают, как и
+    // график (SchedulePlan.generateForRule).
+    IF template(rule(r)) AND NOT published(template(rule(r))) THEN { reason(r) <- 'templateNotPublished'; RETURN; }
 
     // --- прибор из заявки ---
     // Объект приезжает в теле заявки, отдельной синхронизации каталога приборов нет: это
@@ -135,6 +162,20 @@ processRequest (TaskRequest r) {
         assignedTo(t) <- (OVERRIDE person(target(), assignByRole(rule(r))), activePerformer(assignedTo(rule(r))));
         task(r) <- t;
     }
+
+    // Задачу, которую нечем выполнить, не создаём: правило без типа и бланка даёт «Процедуру»
+    // без бланка, и телефон открыл бы пустой бланк, а бланк при типе, который им не
+    // заполняется, отверг бы констрейнт задачи — и с ним всю заявку. Проверка общая с
+    // созданием задачи с телефона (StoreTaskCreate.createDenied), чтобы правила не разъехались;
+    // задача удаляется в той же сессии, как там же.
+    IF createDenied(task(r)) THEN {
+        denial(r) <- createDenied(task(r));
+        reason(r) <- 'taskDenied';
+        DELETE Task t WHERE t = task(r);
+    } ELSE {
+        fillTask(r);
+        IF reason(r) THEN DELETE Task t WHERE t = task(r);
+    }
 }
 
 // --- перезапуск разбора руками ---
@@ -142,6 +183,10 @@ processRequest (TaskRequest r) {
 // Итог сообщается словами: молчаливая кнопка на заявке, которая так и не стала задачей, —
 // это вопрос «а она вообще нажалась?», на который потом отвечают чтением логов.
 retryRequest 'Создать задачу' (TaskRequest r) {
+    IF byPerson() AND NOT canAdminIntegrations() THEN {
+        MESSAGE 'Создавать задачу по заявке может роль с правом «Администрировать интеграции»';
+        RETURN;
+    }
     IF task(r) THEN { MESSAGE 'По заявке уже создана задача ' + idTask(r); RETURN; }
     NEWSESSION {
         processRequest(r);
@@ -155,34 +200,53 @@ retryRequest 'Создать задачу' (TaskRequest r) {
 }
 
 // --- разбор карантина: ручное сопоставление обучает таблицу ---
-// Человек выбрал площадку — выбор записывается в таблицу исключений своей сессией: это правка
-// справочника, и барьер «Править шаблоны и справочники» судит её сам, без systemFlow разбора.
-// Прошла — заявка доигрывается до задачи тем же processRequest, уже второй сессией.
-resolveSite 'Сопоставить площадку и создать задачу' (TaskRequest r, CheckObject o) {
-    IF NOT quarantined(r) THEN { MESSAGE 'Заявка не в карантине.'; RETURN; }
-    IF NOT siteCode(r) THEN { MESSAGE 'В заявке нет кода площадки — сопоставлять нечего.'; RETURN; }
-    IF NOT isSite(o) THEN {
-        MESSAGE 'Задачу можно посадить только на расположение — объект с координатами.';
-        RETURN;
-    }
-    NEWSESSION {
-        IF NOT siteMapping(source(r), siteCode(r)) THEN
-            NEW m = SiteMapping {
-                source(m) <- source(r);
-                foreignCode(m) <- siteCode(r);
-                checkObject(m) <- o;
+resolveDenied (TaskRequest r, CheckObject o) = CASE
+    WHEN byPerson() AND NOT canAdminIntegrations() THEN 'Разбирать карантин может роль с правом «Администрировать интеграции»'
+    WHEN NOT quarantined(r) THEN 'Заявка не в карантине.'
+    WHEN NOT siteCode(r) THEN 'В заявке нет кода площадки — сопоставлять нечего.'
+    WHEN NOT isSite(o) THEN 'Задачу можно посадить только на расположение — объект с координатами.'
+    WHEN byPerson() AND NOT canEditCatalogs() THEN 'Сопоставлять площадку может роль с правом «Править шаблоны и справочники»: выбор записывается в таблицу исключений.';
+
+resolveOutcome 'Итог разбора карантина' = DATA LOCAL NESTED TEXT ();
+
+doResolveSite (TaskRequest r, CheckObject o) {
+    resolveOutcome() <- resolveDenied(r, o);
+    IF NOT resolveOutcome() THEN
+        NEWSESSION {
+            IF NOT quarantined(r) THEN
+                resolveOutcome() <- CONCAT ' ', 'Заявка уже разобрана, сопоставление НЕ изменено.',
+                    ('Задача ' + idTask(r));
+            ELSE {
+                IF NOT siteMapping(source(r), siteCode(r)) THEN
+                    NEW m = SiteMapping {
+                        source(m) <- source(r);
+                        foreignCode(m) <- siteCode(r);
+                        checkObject(m) <- o;
+                    }
+                ELSE
+                    checkObject(siteMapping(source(r), siteCode(r))) <- o;
+                processRequest(r);
+                IF task(r) THEN APPLY;
+                IF task(r) AND NOT canceled() THEN
+                    resolveOutcome() <- CONCAT ' ', 'Создана задача', idTask(r);
+                ELSE {
+                    resolveOutcome() <- CONCAT ' ', 'Задача не создана, сопоставление НЕ сохранено.',
+                        (OVERRIDE applyMessage() IF task(r), nameReason(r));
+                    CANCEL;
+                }
             }
-        ELSE
-            checkObject(siteMapping(source(r), siteCode(r))) <- o;
-        APPLY;
-        IF canceled() THEN RETURN;
-    }
-    NEWSESSION {
-        processRequest(r);
-        APPLY;
-    }
-    IF task(r) THEN MESSAGE 'Создана задача ' + idTask(r);
-    ELSE MESSAGE 'Площадка сопоставлена, но задача не создана. ' + nameReason(r);
+        }
+    MESSAGE resolveOutcome();
+}
+
+resolveSite 'Сопоставить площадку и создать задачу' (TaskRequest r, CheckObject o) {
+    IF resolveDenied(r, o) THEN { MESSAGE resolveDenied(r, o); RETURN; }
+    IF site(r) AND NOT site(r) = o THEN {
+        ASK (CONCAT '', 'Сейчас ', source(r), '/', siteCode(r), ' → ', name(site(r)), '. Заменить на ', name(o),
+            '? Все будущие заявки с этим кодом пойдут на новую площадку.') DO
+            doResolveSite(r, o);
+    } ELSE
+        doResolveSite(r, o);
 }
 
 EXTEND FORM taskRequests
@@ -198,6 +262,8 @@ FORM intakeQuarantine 'Разбор карантина'
     PROPERTIES(r) READONLY received, source, sourceId, kind, siteCode, objectName, nameReason, text
     FILTERS quarantined(r)
     ORDERS received(r)
+    // причину устранили в справочниках (правило, адрес, бланк) — повтор разбора прямо отсюда
+    PROPERTIES(r) retryRequest TOOLBAR
 
     OBJECTS o = CheckObject
     PROPERTIES(o) READONLY id, name, address
@@ -205,6 +271,8 @@ FORM intakeQuarantine 'Разбор карантина'
     ORDERS name(o)
 
     PROPERTIES resolveSite(r, o) DRAW o TOOLBAR
+    // администратору интеграций (StoreTaskRights), как и список заявок
+    EVENTS ON INIT checkIntegrationsAccess()
 ;
 
 DESIGN intakeQuarantine {
@@ -220,6 +288,6 @@ DESIGN intakeQuarantine {
 
 NAVIGATOR {
     operations {
-        NEW intakeQuarantine IMAGE 'fa-solid fa-triangle-exclamation';
+        NEW intakeQuarantine SHOWIF canAdminIntegrations() IMAGE 'fa-solid fa-triangle-exclamation';
     }
 }

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:pulse_tasks/app_controllers.dart';
 import 'package:pulse_tasks/data/api_client.dart';
 import 'package:pulse_tasks/data/local_db.dart';
 import 'package:pulse_tasks/data/session.dart';
@@ -38,6 +39,9 @@ class _Server {
   bool down = false;
   final failWith = <String, (int, String)>{};
 
+  /// Ответ apiSimpleInfo — состояние выполнения глазами сервера.
+  String simpleInfo = '{}';
+
   late final Session session;
   late final ApiClient api;
 
@@ -65,13 +69,16 @@ class _Server {
         return http.Response('', 200);
       }
       if (down) throw const SocketException('нет сети');
-      final body = action == 'apiSimpleInfo' ? '{}' : '[]';
+      final body = action == 'apiSimpleInfo' ? simpleInfo : '[]';
       return okJson(body);
     }));
   }
 
   List<String> postsOf(String action) =>
       [for (final (a, b) in bodies) if (a == action) b];
+
+  /// Принятые сервером мутации по порядку.
+  List<String> get accepted => [for (final (a, _) in bodies) a];
 }
 
 Task _task({String? executionKind, String typeId = 'issue', bool? requirePhoto}) =>
@@ -124,16 +131,14 @@ void main() {
       // а тип 'form' с бланком открывается бланком, потому что так сказал сервер
       expect(_task(executionKind: 'fill', typeId: 'form').opensFill, isTrue);
       expect(_task(executionKind: 'fill', typeId: 'form').opensSimple, isFalse);
-      // «сервер сказал: открывать нечем» — ни тем, ни другим, даже для типа из списка
-      expect(_task(executionKind: '', typeId: 'checklist').opensFill, isFalse);
+      // «сервер сказал: открывать нечем» — ни тем, ни другим, какой бы ни был тип
+      expect(_task(executionKind: 'none', typeId: 'checklist').opensFill, isFalse);
+      expect(_task(executionKind: 'none', typeId: 'checklist').opensSimple, isFalse);
     });
 
-    test('старый сервер признака не шлёт — работает прежний список типов', () {
-      expect(_task(typeId: 'checklist').opensFill, isTrue);
-      expect(_task(typeId: 'form').opensFill, isTrue);
-      // ...и поручение у такого сервера по-прежнему не открывается ничем: экран
-      // простого выполнения появляется только по его слову
-      expect(_task(typeId: 'issue').opensFill, isFalse);
+    test('без признака (рождена на телефоне без пресета) — открывать нечем', () {
+      // бланковый тип по имени не угадывается: списка типов на клиенте больше нет
+      expect(_task(typeId: 'checklist').opensFill, isFalse);
       expect(_task(typeId: 'issue').opensSimple, isFalse);
     });
 
@@ -236,6 +241,27 @@ void main() {
       await db.close();
     });
 
+    test('отчёт, снятый без связи, уходит синхронизацией без открытия экрана',
+        () async {
+      final app = AppControllers(
+          api: server.api, settings: settings, session: server.session);
+      await app.account.updateSettings(settings);
+      await app.repo.refresh();
+      final db = app.repo.db;
+      // экран открыли без связи и написали комментарий: в очередях только старт и
+      // комментарий поручения — ни бланков, ни снимков задач у телефона нет
+      await db.simple.enqueueSimpleStart('ST000042', '2026-11-16T10:00:00.000');
+      await db.simple.enqueueSimpleComment(
+          'ST000042', 'Ценники проверила', '2026-11-16T10:01:00.000');
+
+      // связь вернулась — тот же проход, что у «Отправить сейчас» и у возврата сети
+      await app.sync.drainLocalTasks();
+
+      expect(server.accepted, ['apiStartSimple', 'apiSetSimpleComment']);
+      expect(await db.simple.getSimpleQueueTaskIds(), isEmpty);
+      app.dispose();
+    });
+
     test('создание задачи — барьер и для отчёта', () async {
       final db = await _openDb();
       await db.queues.createLocalTask(
@@ -264,7 +290,7 @@ void main() {
       await db.close();
     });
 
-    test('задачу сняли отказом создания — экран больше ничего не кладёт в очередь',
+    test('отказ создания задачу не снимает — отчёт копится и ждёт решения человека',
         () async {
       final db = await _openDb();
       await db.queues.createLocalTask(
@@ -281,22 +307,19 @@ void main() {
       server.failWith['apiCreateTask'] =
           (403, '{"error":"forbidden","message":"Нет права назначать"}');
 
-      final reasons = <String>[];
       final c = SimpleExecutionController(
-          db: db, api: server.api, taskId: _uuid, onCreateDropped: reasons.add);
+          db: db, api: server.api, taskId: _uuid);
       await c.syncAll(refreshInfo: false);
 
-      expect(c.dropped, isTrue);
-      expect(reasons, ['Нет права назначать']);
-      expect(await db.queues.getCreateEntry(_uuid), isNull);
+      expect(await db.queues.getCreateEntry(_uuid), isNotNull,
+          reason: 'роль могли снять на время — задача не исчезает сама');
+      expect(c.lastSyncError, contains('Нет права назначать'));
 
-      server.calls.clear();
+      // работа на экране не теряется: она в очереди за созданием
       await c.setComment('Сделано');
-      expect(await db.simple.getSimpleComment(_uuid), isNull);
-      expect(await c.finish(), isFalse);
-      expect(await db.simple.hasSimpleFinish(_uuid), isFalse);
-      expect(await db.queues.pendingChanges(), 0);
-      expect(server.calls, isEmpty);
+      expect(await db.simple.getSimpleComment(_uuid), isNotNull);
+      expect(server.calls.where((a) => a == 'apiSetSimpleComment'), isEmpty,
+          reason: 'пока задача не создана, отчёт по ней не едет');
       c.dispose();
       await db.close();
     });
@@ -396,6 +419,140 @@ void main() {
       expect(await db.simple.hasSimpleFinish('ST000042'), isFalse);
       // снимок при этом уехал — отказ завершения его не отменяет
       expect(server.postsOf('apiSetSimplePhoto'), hasLength(1));
+      await db.close();
+    });
+  });
+
+  group('старт при открытии', () {
+    test('без связи открытие ничего не кладёт в очередь, первое действие — кладёт старт',
+        () async {
+      final db = await _openDb();
+      final c = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042');
+      server.down = true;
+      await c.load();
+
+      // открыть экран — ещё не начать работу: в «Не отправлено» пусто
+      expect(server.calls, ['apiStartSimple'],
+          reason: 'попытка при открытии была');
+      expect(await db.simple.hasSimpleStart('ST000042'), isFalse);
+      expect(await db.queues.pendingChanges(), 0);
+      expect(c.pendingCount, 0);
+
+      // первый снимок — работа началась: старт ложится в очередь впереди снимка
+      final photo = await _shot('first');
+      await c.addPhoto(photo.path);
+      expect(await db.simple.hasSimpleStart('ST000042'), isTrue);
+      expect(c.pendingCount, 2);
+
+      server.down = false;
+      await c.syncAll(refreshInfo: false);
+      expect(server.accepted, ['apiStartSimple', 'apiSetSimplePhoto']);
+      c.dispose();
+      await db.close();
+    });
+
+    test('без связи «Выполнено» везёт отложенный старт впереди завершения',
+        () async {
+      final db = await _openDb();
+      final c = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042');
+      server.down = true;
+      await c.load();
+      expect(await c.finish(), isTrue);
+      expect(await db.simple.hasSimpleStart('ST000042'), isTrue);
+      expect(await db.simple.hasSimpleFinish('ST000042'), isTrue);
+      c.dispose();
+
+      server.down = false;
+      await SimpleExecutionController.drainAll(db, server.api);
+      expect(server.accepted, ['apiStartSimple', 'apiFinishSimple']);
+      await db.close();
+    });
+
+    test('кэш с датой выполнения — старт не зовётся, как у бланка', () async {
+      final db = await _openDb();
+      const info = '{"started":true,"date":"2026-11-16T09:00:00"}';
+      await db.simple.saveSimpleInfo('ST000042', info);
+      server.simpleInfo = info;
+      final c = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042');
+      await c.load();
+      expect(server.calls, isNot(contains('apiStartSimple')));
+      expect(c.error, isNull);
+      c.dispose();
+      await db.close();
+    });
+
+    test('кэш без даты выполнения ничего не доказывает — старт зовётся',
+        () async {
+      final db = await _openDb();
+      await db.simple.saveSimpleInfo('ST000042', '{}');
+      final c = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042');
+      await c.load();
+      expect(server.calls, ['apiStartSimple']);
+      c.dispose();
+      await db.close();
+    });
+
+    test('перевыполнение после возврата зовёт старт и при кэше с датой',
+        () async {
+      final db = await _openDb();
+      const info = '{"started":true,"finished":true,"date":"2026-11-16T09:00:00"}';
+      await db.simple.saveSimpleInfo('ST000042', info);
+      server.simpleInfo = info;
+      final c = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042', restartHint: true);
+      await c.load();
+      expect(server.calls, ['apiStartSimple']);
+      c.dispose();
+      await db.close();
+    });
+  });
+
+  group('чужой отчёт', () {
+    const started = '"started":true,"date":"2026-11-16T09:00:00"';
+
+    test('отчёт ведёт другой — только просмотр, «Выполнено» недоступно',
+        () async {
+      final db = await _openDb();
+      server.simpleInfo =
+          '{$started,"executor":"Иванова И.И.","executorId":"p2"}';
+      final c = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042', performerId: 'p1');
+      await c.load();
+      expect(c.executor, 'Иванова И.И.');
+      expect(c.executedByOther, isTrue);
+      expect(c.viewOnly, isTrue);
+      expect(c.canFinish, isFalse);
+      c.dispose();
+      await db.close();
+    });
+
+    test('свой отчёт и ответ без executorId не запираются', () async {
+      final db = await _openDb();
+      server.simpleInfo = '{$started,"executorId":"p1"}';
+      final own = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042', performerId: 'p1');
+      await own.load();
+      expect(own.executedByOther, isFalse);
+      expect(own.canFinish, isTrue);
+      own.dispose();
+
+      // исполнитель не назван; дренаж без экрана не знает «кто я»
+      server.simpleInfo = '{$started}';
+      final old = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042', performerId: 'p1');
+      await old.load();
+      expect(old.executedByOther, isFalse);
+      old.dispose();
+      server.simpleInfo = '{$started,"executorId":"p2"}';
+      final drain = SimpleExecutionController(
+          db: db, api: server.api, taskId: 'ST000042');
+      await drain.load();
+      expect(drain.executedByOther, isFalse);
+      drain.dispose();
       await db.close();
     });
   });

@@ -143,7 +143,7 @@ $profileQuery = @'
     EXPORT JSON FROM role = sid(UserRole r),
         seeAll = StoreTask.seeAllTasks(r), assign = StoreTask.assignExecutor(r), closeForeign = StoreTask.closeForeignTask(r),
         templates = StoreTask.editTemplates(r), settings = StoreTask.editSettings(r), coords = StoreTask.seeCoordinates(r),
-        batch = StoreTask.createTaskBatch(r), metricImport = StoreTask.allowMetricImport(r),
+        batch = StoreTask.createTaskBatch(r), past = StoreTask.seePastChecks(r), metricImport = StoreTask.allowMetricImport(r),
         granted = StoreTask.rightsGrantedOnStart()
         WHERE sid(r) = r'admin' OR sid(r) = r'supervisor' OR sid(r) = r'executor';
 }
@@ -206,7 +206,7 @@ function Profile() {
 function Flags($row) {
     if (-not $row) { return '(нет роли)' }
     $on = @()
-    foreach ($f in @('seeAll', 'assign', 'closeForeign', 'templates', 'settings', 'coords', 'batch', 'metricImport')) { if ($row.$f) { $on += $f } }
+    foreach ($f in @('seeAll', 'assign', 'closeForeign', 'templates', 'settings', 'coords', 'batch', 'past', 'metricImport')) { if ($row.$f) { $on += $f } }
     if ($on.Count -eq 0) { return '-' }
     return ($on -join ',')
 }
@@ -223,10 +223,10 @@ try {
 
     $prof = Profile
     $granted = [bool](@($prof | Where-Object { $_.granted }).Count -gt 0)
-    $want = @{ admin = 'seeAll,assign,closeForeign,templates,settings,coords,batch'; supervisor = 'assign,closeForeign,coords,batch'; executor = '-' }
+    $want = @{ admin = 'seeAll,assign,closeForeign,templates,settings,coords,batch,past'; supervisor = 'seeAll,assign,closeForeign,coords,batch,past'; executor = 'past' }
     $ok = $granted
     foreach ($n in $want.Keys) { if ((Flags ($prof | Where-Object { $_.role -eq $n })) -ne $want[$n]) { $ok = $false } }
-    Check '2 профиль прав по умолчанию' "rightsGrantedOnStart; admin: $($want.admin); supervisor: $($want.supervisor); executor: -; импорт показателей никому" $ok ("granted=$granted; " + (Describe $prof))
+    Check '2 профиль прав по умолчанию' "rightsGrantedOnStart; admin: $($want.admin); supervisor: $($want.supervisor); executor: past (только «Видеть прошлые проверки»); импорт показателей никому" $ok ("granted=$granted; " + (Describe $prof))
 
     $cat = Eval $catalogQuery | ConvertFrom-Json
     $ok = ($cat.statuses -ge 1 -and $cat.priorities -ge 1 -and $cat.types -ge 1)
@@ -243,7 +243,7 @@ try {
     $p = Start-Server
     $prof = Profile
     $sup = Flags ($prof | Where-Object { $_.role -eq 'supervisor' })
-    Check '6 повторный старт' 'снятое право не вернулось, остальные права supervisor на месте' ($sup -eq 'assign,closeForeign,batch') (Describe $prof)
+    Check '6 повторный старт' 'снятое право не вернулось, остальные права supervisor на месте' ($sup -eq 'seeAll,assign,closeForeign,batch,past') (Describe $prof)
 
     $cat = Eval $catalogQuery | ConvertFrom-Json
     $gen2 = Eval '{ StoreTask.generateAll(); EXPORT JSON FROM tasks = (GROUP SUM 1 IF StoreTask.nameRule(StoreTask.Task t) = r''ZZZ36839 раз в неделю''); }' | ConvertFrom-Json

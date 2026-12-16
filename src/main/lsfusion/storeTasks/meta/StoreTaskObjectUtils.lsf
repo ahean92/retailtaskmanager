@@ -1,8 +1,8 @@
 MODULE StoreTaskObjectUtils;
 
 // Time — currentDateTime; Utils — replace; SystemEvents — currentComputer/hostname;
-// StoreTaskRights — optionsLocked (транзитивному REQUIRE не доверять)
-REQUIRE StoreTaskSettings, Authentication, Icon, Time, Utils, SystemEvents, StoreTaskRights;
+// StoreTaskRights — optionsLocked; ActionTime — doneOnPhone (транзитивному REQUIRE не доверять)
+REQUIRE StoreTaskSettings, Authentication, Icon, Time, Utils, SystemEvents, StoreTaskRights, ActionTime;
 
 NAMESPACE StoreTask;
 
@@ -37,6 +37,10 @@ META defineTaskHistoryObject(obj)
     countHistories (###obj d) = GROUP SUM 1 IF obj(###obj##History h) = d;
 
     dateTime '{storeTask.date}' = DATA DATETIME (###obj##History);
+
+    doneAt '{storeTask.doneOnPhone}' = DATA DATETIME (###obj##History);
+    doneAt(###obj##History l) <- doneOnPhone() WHEN SET(l IS ###obj##History);
+    lastDoneAt (###obj d) = GROUP MAX doneAt(###obj##History l) BY obj(l);
 
     user = DATA User (###obj##History);
     nameUser '{storeTask.user}' (###obj##History l) = name(user(l));
@@ -76,7 +80,7 @@ END
 META defineTaskHistoryForm(doc, form, let, cont)
     EXTEND FORM form
         OBJECTS doc##l = ###doc##History
-        PROPERTIES(doc##l) READONLY dateTime, nameUser, hostnameComputer, type, description, pdescription = description PANEL
+        PROPERTIES(doc##l) READONLY dateTime, doneAt SHOWIF lastDoneAt(let), nameUser, hostnameComputer, type, description, pdescription = description PANEL
         FILTERS doc(doc##l) = let
     ;
 

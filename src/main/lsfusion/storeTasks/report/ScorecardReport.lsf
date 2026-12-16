@@ -53,6 +53,9 @@ levelObj (CheckObject o, DATE dFrom, DATE dTo) = GROUP LAST VerdictLevel l
     IF scale(l) = verdictScale(filterTemplate()) AND minPercent(l) <= avgObj(o, dFrom, dTo)
     ORDER minPercent(l), l;
 verdictObj 'Оценка' (CheckObject o, DATE dFrom, DATE dTo) = name(levelObj(o, dFrom, dTo));
+// Без шаблона колонка «Оценка» пуста — шкалы нет; форма говорит это рядом с фильтром шаблона,
+// иначе пустая колонка выглядит сбоем
+hintNoLevel 'Оценка' () = 'Выберите шаблон — оценка берётся из его шкалы.';
 colorObj (CheckObject o, DATE dFrom, DATE dTo) = rgbColor(levelObj(o, dFrom, dTo));
 
 // Смена редакции внутри периода (#37174). Проценты редакций с разным составом сравнимы
@@ -119,7 +122,7 @@ offSiteShareBy 'Не на объекте, %' (TaskPerformer p, DATE dFrom, DATE 
 
 // === выполнено в срок (#37160) ===
 // Закрытая задача со сроком — не позже него ли выполнена. Выполнена — сдана (приёмка:
-// принятая позже, но сданная в срок — в срок, completedDate) или проведена (closedAt);
+// принятая позже, но сданная в срок — в срок, completedDate) или закрыта (closedAt);
 // период — по дате выполнения, как работы выше — по дате выполнения. Отменённые не в счёт:
 // задача, снятая заказчиком, — не «выполнена с опозданием». Без срока — мимо доли: срока
 // нет, судить не по чему (норматив #37160 закрывает большинство таких, но пустая клетка
@@ -132,12 +135,12 @@ onTimePercent (INTEGER part, INTEGER total) =
     OVERRIDE NUMERIC[6,1](100 * NUMERIC[16,4](part) / total), (0 IF total);
 
 closedInScope (Task t, DATE dFrom, DATE dTo) =
-    closed(t) AND NOT canceledTask(t) AND deadline(t) AND taskVisible(t) AND completedDate(t)
+    onTimeCounted(t) AND taskVisible(t)
     AND completedDate(t) >= dFrom AND completedDate(t) <= dTo
     AND matchCategoryObj(checkObject(t))
     AND (NOT filterExecutor() OR assignedTo(t) = filterExecutor());
 
-onTimeInScope (Task t, DATE dFrom, DATE dTo) = closedInScope(t, dFrom, dTo) AND completedDate(t) <= deadline(t);
+onTimeInScope (Task t, DATE dFrom, DATE dTo) = closedInScope(t, dFrom, dTo) AND onTimeDone(t);
 
 countClosed 'Закрыто' (CheckObject o, DATE dFrom, DATE dTo) =
     GROUP SUM 1 IF closedInScope(Task t, dFrom, dTo) AND checkObject(t) = o;
@@ -282,6 +285,7 @@ FORM scorecard 'Свод баллов по объектам'
     PROPERTIES totalOnTime 'В срок за диапазон, %' = onTimeShareAll(dFrom, dTo)
 
     PROPERTIES nameFilterTemplate() ON CHANGE { DIALOG templates OBJECTS t = filterTemplate() INPUT NULL DO { filterTemplate() <- t; } }
+    PROPERTIES hintNoLevel() READONLY SHOWIF NOT filterTemplate()
     PROPERTIES nameFilterCategory() ON CHANGE { DIALOG checkCategories OBJECTS k = filterCategory() INPUT NULL DO { filterCategory() <- k; } }
     PROPERTIES nameFilterExecutor() ON CHANGE { DIALOG taskPerformers OBJECTS p = filterExecutor() INPUT NULL DO { filterExecutor() <- p; } }
     PROPERTIES nameFilterDimension() ON CHANGE { DIALOG objectDimensions OBJECTS d = filterDimension() INPUT NULL DO { filterDimension() <- d; } }
@@ -351,11 +355,14 @@ DESIGN scorecard {
                 MOVE PROPERTY(withNested());
                 MOVE PROPERTY(totalAll);
                 MOVE PROPERTY(totalOffSite);
+                MOVE PROPERTY(totalOnTime);
                 MOVE PROPERTY(exportScorecard(dFrom, dTo));
             }
             NEW cuts {
                 horizontal = TRUE;
                 MOVE PROPERTY(nameFilterTemplate());
+                // ширина под весь текст: по умолчанию его обрезало на «оценк…»
+                MOVE PROPERTY(hintNoLevel()) { charWidth = 48; }
                 MOVE PROPERTY(nameFilterCategory());
                 MOVE PROPERTY(nameFilterExecutor());
                 MOVE PROPERTY(nameFilterDimension());

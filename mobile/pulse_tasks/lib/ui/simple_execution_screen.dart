@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -8,10 +7,15 @@ import 'package:provider/provider.dart';
 import '../data/simple_controller.dart';
 import '../data/sync_coordinator.dart';
 import '../data/task_repository.dart';
+import '../data/unsent.dart';
+import '../models/fill.dart';
 import '../models/task_view.dart';
 import 'theme.dart';
 import 'widgets/acceptance.dart';
 import 'widgets/ds.dart';
+import 'widgets/photo_picker.dart';
+import 'widgets/shot_gallery.dart';
+import 'widgets/work_screen.dart';
 
 /// Выполнение поручения и корректирующего действия (#36872): снимки, комментарий,
 /// «Выполнено». Не бланк: полей здесь нет и быть не может — задача такого вида
@@ -68,10 +72,10 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
         geo: repo.geo,
         requirePhotoHint: view?.task.requirePhoto == true,
         restartHint: view?.restartsExecution == true,
-        onCreateDropped: repo.noticeCreateRefusal);
+        // чужой отчёт открывается просмотром — по исполнителю, как бланк
+        performerId: repo.session.performerId);
     _comment = TextEditingController();
     _c.addListener(_syncCommentField);
-    _c.addListener(_leaveIfDropped);
     if (!_away(repo)) {
       _loaded = true;
       _c.load();
@@ -88,25 +92,9 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
 
   final _commentFocus = FocusNode();
 
-  bool _left = false;
-
-  void _leaveIfDropped() {
-    if (!_c.dropped || _left || !mounted) return;
-    _left = true;
-    final route = ModalRoute.of(context);
-    if (route == null) return;
-    final navigator = Navigator.of(context);
-    if (route.isCurrent) {
-      navigator.pop();
-    } else {
-      navigator.removeRoute(route);
-    }
-  }
-
   @override
   void dispose() {
     _c.removeListener(_syncCommentField);
-    _c.removeListener(_leaveIfDropped);
     // комментарий, набранный и не «сохранённый» явно, не должен пропасть вместе с
     // экраном: он ложится в очередь ровно так же, как если бы поле потеряло фокус.
     // Следом — пересчёт «не отправлено» (#36916): строго после enqueue, иначе бейдж
@@ -125,29 +113,16 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
 
   /// Кадр из названного источника: кнопки «Камера» и «Галерея» (#37411, п. 7)
   /// идут прямо в пикер, без листа-выбора между ними.
-  Future<void> _pickPhoto(ImageSource source) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final file = await ImagePicker().pickImage(
-          source: source, maxWidth: 1280, maxHeight: 1280, imageQuality: 70);
-      if (file == null) return;
-      await _c.addPhoto(file.path);
-    } catch (e) {
-      messenger
-          .showSnackBar(SnackBar(content: Text('Не удалось получить фото: $e')));
-    }
-  }
+  Future<void> _pickPhoto(ImageSource source) =>
+      pickOnePhoto(context, source, _c.addPhoto);
 
-  /// Задача с приёмкой (#37158): «Выполнено» здесь — сдача, а не конец, и кнопка с
-  /// сообщением говорят это прямо.
-  bool get _submits =>
-      _repo.viewOf(widget.taskId)?.task.needsAcceptance == true;
+  FinishWords get _words => FinishWords.simple(_repo.viewOf(widget.taskId));
 
   Future<void> _finish() async {
     final sync = context.read<SyncCoordinator>();
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
-    final submits = _submits;
+    final words = _words;
     // набранный текст уходит вместе с отчётом, а не после него: комментарий —
     // часть того, что человек показывает, и «Выполнено» не должно его обгонять
     await _c.setComment(_comment.text);
@@ -156,14 +131,10 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
     // без этого карточка навсегда остаётся с «Выполнить» при завершённой на
     // сервере задаче. Снятым экранам — ни снекбара, ни pop
     if (ok) unawaited(sync.syncAndRefresh());
-    if (!mounted || _c.dropped) return;
+    if (!mounted) return;
     if (ok) {
-      messenger.showSnackBar(SnackBar(
-          content: Text(_c.online
-              ? (submits ? 'Сдано на приёмку' : 'Задача выполнена')
-              : (submits
-                      ? 'Сдано — уедет на сервер при связи'
-                      : 'Выполнено — уедет на сервер при связи'))));
+      messenger.showSnackBar(
+          SnackBar(content: Text(words.message(online: _c.online))));
       navigator.pop();
     } else {
       // сервер отказал — показываем ЕГО причину, а не «успех»: это и есть тот
@@ -176,7 +147,14 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
   @override
   Widget build(BuildContext context) {
     final repo = context.watch<TaskRepository>();
-    if (_away(repo)) return _awayScreen(context);
+    if (_away(repo)) {
+      return AwayNotice(
+        title: 'Выполнение',
+        action: 'Выполнять',
+        kept: 'Всё снятое на месте',
+        distance: repo.viewOf(widget.taskId)?.task.distanceText,
+      );
+    }
     if (!_loaded) {
       _loaded = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -190,28 +168,7 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
           appBar: AppBar(
             title: const Text('Выполнение'),
             actions: [
-              if (_c.syncing)
-                Padding(
-                  padding: const EdgeInsets.only(right: 16),
-                  child: Center(
-                    child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Wms.text2)),
-                  ),
-                )
-              else if (_c.pendingCount > 0)
-                Padding(
-                  padding: const EdgeInsets.only(right: 16),
-                  child: Center(
-                    child: DsChip(
-                      '${_c.pendingCount}',
-                      icon: Icons.sync_problem,
-                      tone: DsTone.caution,
-                    ),
-                  ),
-                ),
+              SyncBadge(syncing: _c.syncing, pending: _c.pendingCount),
             ],
           ),
           body: _c.loading
@@ -226,14 +183,20 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
                           returnedLine(repo.viewOf(widget.taskId)!)),
                     // почему кнопка погашена — словами и заранее: отказ сервера
                     // постфактум человек читал бы, уже уйдя с точки (#36872)
-                    if (!_c.finished && _c.requirePhoto && !_c.hasPhoto)
+                    // чужой отчёт: задачу на подразделение начал коллега, сервер
+                    // записям этого телефона отвечает 409 — экран открывает отчёт
+                    // просмотром и называет того, кто его ведёт
+                    if (_c.executedByOther)
+                      DsBanner(Icons.person_outline,
+                          'Выполняет ${FillSummary.filledByLine(_c.executor, _c.date)}'),
+                    if (!_c.viewOnly && _c.requirePhoto && !_c.hasPhoto)
                       const DsBanner(
                           Icons.photo_camera_outlined,
                           'По этой задаче нужно фото — снимите результат работы',
                           tone: DsTone.brandSoft),
                     if (!_c.online)
-                      const DsBanner(Icons.cloud_off,
-                          'Офлайн — снимок и комментарий сохранены и уедут при связи'),
+                      DsBanner(Icons.cloud_off,
+                          '${offlineLead(_c.serverDown)} — снимок и комментарий сохранены и уедут при связи'),
                     if (_c.online && _c.lastSyncError != null)
                       DsBanner(Icons.sync_problem,
                           'Не принято: ${_c.lastSyncError}',
@@ -293,13 +256,17 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
     final label = view.task.deadlineText;
     if (label == null) return null;
     final d = view.task.deadlineDate;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
     if (view.overdue && d != null) {
-      final days = DateTime.now().difference(d).inDays + 1;
-      return 'Срок: $label · просрочено на ${_days(days)}';
+      // по календарным датам, как остаток ниже: срок вчера — «на 1 день», а не на
+      // два (разница от полуночи срока до «сейчас» плюс один день). Просрочку
+      // решает сервер (#36944) — хотя бы день, даже если часы телефона отстают
+      final days = today.difference(DateTime(d.year, d.month, d.day)).inDays;
+      return 'Срок: $label · просрочено на ${_days(days < 1 ? 1 : days)}';
     }
     if (d != null) {
-      final today = DateTime.now();
-      final days = d.difference(DateTime(today.year, today.month, today.day)).inDays;
+      final days = DateTime(d.year, d.month, d.day).difference(today).inDays;
       if (days > 0) return 'Срок: $label · осталось ${_days(days)}';
       if (days == 0 && !view.overdue) return 'Срок: $label · сегодня';
     }
@@ -318,11 +285,12 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
   }
 
   /// Карточка «Фото выполнения» (п. 7): счётчик, сетка миниатюр по три в ряд,
-  /// «Убрать все» и кнопки «Камера»/«Галерея» под сеткой.
+  /// «Убрать все» и кнопки «Камера»/«Галерея» под сеткой. Сетка — та же галерея, что
+  /// у пункта бланка: свои кадры и снятые на другом устройстве вместе, у каждого —
+  /// крестик, миниатюра с сервера качается один раз на экран.
   Widget _photoCard() {
-    final local = _c.photoPaths;
-    final remote = local.isEmpty ? _c.serverPhotoIndexes : const <int>[];
-    final count = local.isNotEmpty ? local.length : _c.serverPhotoCount;
+    final shots = _c.shots;
+    final count = shots.length;
     return DsCard(children: [
       Row(
         children: [
@@ -339,60 +307,35 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
         ],
       ),
       const SizedBox(height: 12),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final path in local)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.file(File(path),
-                  width: 96,
-                  height: 96,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => _placeholder()),
-            ),
-          // снимки с сервера показываются, только когда своих нет: иначе один и тот
-          // же кадр (свой, уже уехавший) висел бы на экране дважды
-          for (final index in remote)
-            FutureBuilder(
-              future: _c.serverPhoto(index),
-              builder: (context, snap) {
-                if (snap.connectionState != ConnectionState.done) {
-                  return _placeholder(child: const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2)));
-                }
-                final bytes = snap.data;
-                if (bytes == null) {
-                  return _placeholder(
-                      child: Icon(Icons.cloud_off, size: 20, color: Wms.muted));
-                }
-                return ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.memory(bytes,
-                      width: 96, height: 96, fit: BoxFit.cover),
-                );
-              },
-            ),
-          if (count == 0)
-            Text('Снимите результат работы — фото попадёт в файлы задачи',
-                style: TextStyle(fontSize: 13, color: Wms.muted)),
-        ],
-      ),
-      if (_c.hasPhoto && !_c.finished) ...[
+      if (count == 0)
+        Text('Снимите результат работы — фото попадёт в файлы задачи',
+            style: TextStyle(fontSize: 13, color: Wms.muted))
+      else
+        ShotGallery(
+          shots: shots,
+          size: 96,
+          radius: 12,
+          loader: _c.serverPhotoFile,
+          onBroken: (i) => unawaited(_c.evictServerPhoto(i)),
+          onDelete: _c.viewOnly ? null : _c.deleteShot,
+        ),
+      if (_c.hasPhoto && !_c.viewOnly) ...[
         const SizedBox(height: 4),
         Align(
           alignment: Alignment.centerRight,
           child: TextButton.icon(
-            onPressed: _c.clearPhotos,
+            // снимки стираются и на сервере, вернуть их нельзя — сперва спросить
+            onPressed: () async {
+              if (await confirmClearPhotos(context, count)) {
+                await _c.clearPhotos();
+              }
+            },
             icon: Icon(Icons.delete_outline, size: 18, color: Wms.danger),
             label: Text('Убрать все', style: TextStyle(color: Wms.danger)),
           ),
         ),
       ],
-      if (!_c.finished) ...[
+      if (!_c.viewOnly) ...[
         const SizedBox(height: 4),
         Row(
           children: [
@@ -440,7 +383,7 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
       TextField(
         controller: _comment,
         focusNode: _commentFocus,
-        enabled: !_c.finished,
+        enabled: !_c.viewOnly,
         maxLines: 4,
         maxLength: 500,
         textCapitalization: TextCapitalization.sentences,
@@ -469,7 +412,7 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
   /// Строка про геометку (#36838), тем же текстом, что и в бланке: в задачу
   /// пишутся две точки — где работа начата и где завершена.
   Widget _geoLine() {
-    if (_c.finished) return const SizedBox.shrink();
+    if (_c.viewOnly) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
       child: Row(
@@ -487,19 +430,6 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
     );
   }
 
-  Widget _placeholder({Widget? child}) => Container(
-        width: 96,
-        height: 96,
-        decoration: BoxDecoration(
-          color: Wms.bg,
-          border: Border.all(color: Wms.line),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Center(
-            child: child ??
-                Icon(Icons.broken_image_outlined, size: 20, color: Wms.muted)),
-      );
-
   Widget _bottomBar(BuildContext context) {
     if (MediaQuery.of(context).viewInsets.bottom > 0) {
       return const SizedBox.shrink();
@@ -508,70 +438,16 @@ class _SimpleExecutionScreenState extends State<SimpleExecutionScreen> {
       // выполненная (в том числе офлайн, с завершением в очереди) задача
       // не выполняется второй раз — иначе экран противоречил бы списку;
       // идущее завершение тоже не тапается повторно (canFinish гасит по
-      // finishing) — запрос на сервер один
+      // finishing) — запрос на сервер один; чужой отчёт не завершается вовсе —
+      // сервер ответил бы 409, и кнопка говорит, чем он этому телефону является
       onPrimary: _c.canFinish ? _finish : null,
       primaryLabel: _c.finishing
           ? 'Завершение…'
-          : _submits
-              ? (_c.finished ? 'Сдано на приёмку' : 'Сдать на приёмку')
-              : (_c.finished ? 'Задача выполнена' : 'Выполнено'),
-    );
-  }
-
-  /// «Вы не на этом объекте» — вместо экрана, а не поверх него (#36837): работа
-  /// делается на месте, и живая на вид кнопка «Выполнено» звала бы закрыть задачу из
-  /// дома. Снятое на месте цело и уедет как обычно — экран говорит это прямо.
-  Widget _awayScreen(BuildContext context) {
-    final view = context.read<TaskRepository>().viewOf(widget.taskId);
-    final d = view?.task.distanceText;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Выполнение')),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 72,
-                height: 72,
-                alignment: Alignment.center,
-                decoration:
-                    BoxDecoration(color: Wms.chipBg, shape: BoxShape.circle),
-                child: Icon(Icons.near_me_disabled_outlined,
-                    size: 32, color: Wms.text2),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Вы не на этом объекте',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    height: 1.2,
-                    color: Wms.text),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                'Выполнять можно только на объекте задачи'
-                '${d == null ? '' : ' — до него $d'}. '
-                'Всё снятое на месте сохранено и синхронизируется как обычно.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, height: 1.4, color: Wms.text2),
-              ),
-              const SizedBox(height: 20),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.arrow_back, size: 18),
-                  label: const Text('К задаче'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+          : _c.finished
+              ? _words.finishedButton
+              : _c.executedByOther
+                  ? 'Только чтение'
+                  : _words.button,
     );
   }
 }

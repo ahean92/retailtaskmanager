@@ -2,12 +2,12 @@ MODULE StoreTaskCore;
 
 // StoreTaskRights — роль администратора (isSystemAdmin), optionsLocked; StoreTaskTextUtils — plainFromHtml для
 // plainDescription; Time — currentDate; Authentication — currentUser/User; SystemEvents —
-// onStarted, которым закрытые до выката задачи считаются проведёнными (транзитивному
-// REQUIRE не доверять)
+// onStarted, которым закрытые до выката задачи считаются проведёнными; Utils —
+// escapeXMLValue для названия статуса в разметке плашки (транзитивному REQUIRE не доверять)
 REQUIRE TaskPerformer, StoreTaskRights,
         StoreTaskNumerator, StoreTaskObjectUtils, StoreTaskTextUtils,
         StoreTaskType, StoreTaskStatus, StoreTaskPriority, StoreTaskTag,
-        CheckObject, Time, Authentication, SystemEvents;
+        CheckObject, Time, Authentication, SystemEvents, Utils;
 
 NAMESPACE StoreTask;
 
@@ -26,7 +26,9 @@ readonly = ABSTRACT CASE BOOLEAN (Task);
 
 // The caption names the numerator on a fresh database; a database that already has one
 // keeps it (the seed keys on the pointer, see StoreTaskNumerator), so renaming is safe.
-@defineTaskID(task, 'Задачи', 'ST', 6);
+// Восемь цифр — запас до 99 999 999 задач (решение 12.11): на шести создание задач встало бы
+// на миллионной. Как расширяется уже заведённый счётчик — в StoreTaskNumerator.
+@defineTaskID(task, 'Задачи', 'ST', 8, 99999999);
 
 CONSTRAINT CHANGED(numeratorTask()) AND optionsLocked()
     MESSAGE 'Менять настройки может роль с правом «Править настройки»';
@@ -58,7 +60,7 @@ prefixName = ABSTRACT VALUE ISTRING (Task);
 fullName (Task t) = CONCAT ' - ', prefixName(t), name(t);
 
 // short per-type hint under the task name in the mobile app's task list
-// (StoreTaskApi.apiTasks -> subtitle); each type plugs its own, NULL is fine
+// (TaskListApi.apiTasks -> subtitle); each type plugs its own, NULL is fine
 mobileSubtitle 'Детали' = ABSTRACT VALUE ISTRING[100] (Task);
 
 // --- inspection object (abstract target) ---
@@ -118,7 +120,7 @@ opened 'Открыта' (Task t) = t IS Task AND NOT closed(t);
 // говорит «отменена», а не «закрыта», корректирующие по отменённой проверке не заводятся.
 // По идентификатору статуса, как statusKind: название переводится и правится, идентификатор —
 // нет. Любой другой закрытый статус, в том числе заведённый хостом, — обычное закрытие.
-canceledTask 'Отменена' (Task t) = status(t) = taskStatus('canceled');
+canceledTask 'Отменена' (Task t) = status(t) = canceledStatus();
 
 hasFilling = ABSTRACT BOOLEAN (Task);
 fillingProgress = ABSTRACT INTEGER (Task);
@@ -132,7 +134,7 @@ progress 'Готово, %' (Task t) = percentDone(t);
 // идентификатору, как canceledTask. Сами правила приёмки — StoreTaskAcceptance; здесь только
 // признак, потому что на него смотрят срок (overdueTask ниже) и «моя» (StoreTaskTakeover.mine),
 // а им модуль приёмки не нужен.
-onAcceptance 'На приёмке' (Task t) = status(t) = taskStatus('acceptance');
+onAcceptance 'На приёмке' (Task t) = status(t) = acceptanceStatus();
 
 // «Срок прошёл» и «срок сегодня» — одно правило на всю подсистему: список задач телефона
 // (apiTasks), плитки главной (HomeTaskMetrics), показатели по сети (SupervisorMetrics), переход
@@ -268,7 +270,7 @@ statusKind (Task t) = CASE
     ELSE 'new';
 
 statusHtml 'Статус' (Task t) = HTMLTEXT(
-    '<span class="pulse-pill pulse-pill-' + statusKind(t) + '">' + nameStatus(t) + '</span>') IF status(t);
+    '<span class="pulse-pill pulse-pill-' + statusKind(t) + '">' + escapeXMLValue(nameStatus(t)) + '</span>') IF status(t);
 @defineTaskPropertyValue(task, priority, 'Приоритет', namePriority);
 
 in 'Вкл.' = DATA BOOLEAN (Task, TaskTag);
@@ -355,8 +357,8 @@ proceedTask 'Провести' (Task t) {
 // Закрытые до выката. Их закрытие через точку не прошло, и без флага у каждой была бы кнопка
 // «Провести» — рассылка и корректирующие задним числом. Они считаются проведёнными: что
 // должно было случиться при закрытии, уже случилось или не случится. Правило
-// самоограничивающееся, как перекраска приоритетов в StoreTaskInitial: после первого прохода
-// закрытая задача без флага — только та, чей статус сделали закрытым в справочнике, и
+// самоограничивающееся: после первого прохода закрытая задача без флага — только та, чей
+// статус сделали закрытым в справочнике, и
 // ближайший старт пометит и её, не проводя.
 onStarted () + {
     proceeded(Task t) <- TRUE WHERE closed(t) AND NOT proceeded(t);

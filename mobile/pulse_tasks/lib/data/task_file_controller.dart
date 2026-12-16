@@ -107,7 +107,8 @@ class TaskFilesController {
         final path = r['path'] as String;
         final photo = base64Encode(await File(path).readAsBytes());
         await api.addTaskFile(
-            r['taskId'] as String, r['clientId'] as String, photo);
+            r['taskId'] as String, r['clientId'] as String, photo,
+            madeAt: r['createdAt'] as String);
         await db.queues.dequeueTaskFile(r['clientId'] as String);
         await deleteFile(path);
       },

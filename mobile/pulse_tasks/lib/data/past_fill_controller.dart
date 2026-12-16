@@ -8,7 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import '../models/fill.dart';
 import 'api_client.dart';
 import 'local_db.dart';
+import 'photo_disk_cache.dart';
 import 'sync/outbox_drain.dart';
+import 'unsent.dart';
 
 /// Читает одну прошлую проверку для просмотра (#36778): без очередей, без
 /// синхронизации, ничего не пишет на сервер. Две адресации, как у серверных ручек:
@@ -52,6 +54,8 @@ class PastFillController extends ChangeNotifier {
   late final OutboxDrain _link = OutboxDrain(() => db);
   bool get online => _link.online;
 
+  bool get serverDown => _link.serverDown;
+
   bool _disposed = false;
 
   @override
@@ -83,9 +87,8 @@ class PastFillController extends ChangeNotifier {
     });
     if (failure != null && _hasNothing) {
       // отказ сервера — его словами (сеть жива); обрыв связи — про кэш, которого нет
-      error = failure is ApiException
-          ? '$failure'
-          : 'Нет данных офлайн — прошлая проверка ещё не загружалась';
+      error = loadFailureText(failure,
+          offline: 'Нет данных офлайн — прошлая проверка ещё не загружалась');
     }
     loading = false;
     if (!_disposed) notifyListeners();
@@ -187,7 +190,7 @@ class PastFillController extends ChangeNotifier {
       await c._loadFromCache();
       var budget = limit;
       for (final f in c.fields) {
-        for (final i in f.photoGalleryIndexes) {
+        for (final i in f.serverPhotoIndexes) {
           if (budget-- <= 0) return;
           // null — сеть пропала посреди догрузки: остальные ответят тем же
           if (await c.photoFile(f, i, thumb: true) == null) return;
@@ -202,36 +205,28 @@ class PastFillController extends ChangeNotifier {
 
   // --- фото: дисковый кэш + ленивое скачивание ---
 
-  /// Скачивания в полёте, чтобы галерея из шести миниатюр не тянула одно и то же
-  /// шестью параллельными запросами при перерисовках.
-  final Map<(String, int, bool), Future<File?>> _downloads = {};
+  late final PhotoDiskCache _photos =
+      PhotoDiskCache(() => photoDirectory(db.userKey));
 
   /// Файл снимка поля: с диска, если уже скачан, иначе из сети (и на диск). null —
   /// ни файла, ни сети: галерея показывает «фото недоступно офлайн».
-  Future<File?> photoFile(FillField f, int index, {required bool thumb}) {
-    return _downloads.putIfAbsent((f.code, index, thumb), () async {
-      final target =
-          File(await _photoPath(db.userKey, kind, key, f.code, index, thumb));
-      if (await target.exists()) return target;
-      try {
-        final bytes = await api.fetchFieldPhoto(
-          kind == 'object' ? null : key,
-          f.code,
-          index,
-          thumb: thumb,
-          prev: kind == 'task',
-          objectId: kind == 'object' ? key : null,
-        );
-        await target.parent.create(recursive: true);
-        await target.writeAsBytes(bytes);
-        return target;
-      } catch (_) {
-        // неудача не должна запомниться до конца экрана
-        _downloads.remove((f.code, index, thumb));
-        return null;
-      }
-    });
-  }
+  Future<File?> photoFile(FillField f, int index, {required bool thumb}) =>
+      _photos.file(
+          _photoName(kind, key, f.code, index, thumb),
+          () => api.fetchFieldPhoto(
+                kind == 'object' ? null : key,
+                f.code,
+                index,
+                thumb: thumb,
+                prev: kind == 'task',
+                objectId: kind == 'object' ? key : null,
+              ));
+
+  /// Снимок не декодировался — стереть оба размера, следующий показ перекачает.
+  Future<void> evictPhoto(FillField f, int index) => _photos.evict([
+        _photoName(kind, key, f.code, index, true),
+        _photoName(kind, key, f.code, index, false),
+      ]);
 
   /// Каталог скачанных фото прошлых проверок — свой на пользователя, как база и
   /// фото-свидетельства (см. FillController.photoDirectory), и стирается вместе
@@ -241,21 +236,21 @@ class PastFillController extends ChangeNotifier {
     return Directory(p.join(dir.path, 'past_photos', userKey));
   }
 
-  static String _fileSafe(String s) => s.replaceAll(RegExp(r'[^\w.-]'), '_');
+  static String _photoName(
+          String kind, String key, String fieldCode, int index, bool thumb) =>
+      '${photoPrefix(kind, key)}${fileSafe(fieldCode)}_$index'
+      '${thumb ? '_t' : ''}.jpg';
 
-  static Future<String> _photoPath(String userKey, String kind, String key,
-      String fieldCode, int index, bool thumb) async {
-    final dir = await photoDirectory(userKey);
-    final name = '${kind}_${_fileSafe(key)}_${_fileSafe(fieldCode)}_$index'
-        '${thumb ? '_t' : ''}.jpg';
-    return p.join(dir.path, name);
-  }
+  /// Начало имени скачанных фото одной проверки — по нему они и стираются вместе с
+  /// ней. Тот же вид у снимков отчёта результата (TaskResultController, вид 'result').
+  static String photoPrefix(String kind, String key) =>
+      '${kind}_${fileSafe(key)}_';
 
   static Future<void> _dropPhotoFiles(
       String userKey, String kind, String key) async {
     final dir = await photoDirectory(userKey);
     if (!await dir.exists()) return;
-    final prefix = '${kind}_${_fileSafe(key)}_';
+    final prefix = photoPrefix(kind, key);
     await for (final e in dir.list()) {
       if (e is File && p.basename(e.path).startsWith(prefix)) {
         try {

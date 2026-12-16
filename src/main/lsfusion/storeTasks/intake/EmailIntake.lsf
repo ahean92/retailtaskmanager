@@ -1,0 +1,459 @@
+MODULE EmailIntake;
+
+// Email — Account/Email/AttachmentEmail, receiveEmailAction (платформа); TaskRequest, IntakeRule,
+// TaskIntake — заявка, правило, processRequest/retryRequest, швы matchedRule/adapterReason/fillTask и форма
+// разбора карантина; StoreTaskCore — Task; StoreTaskForms — TaskFile; TaskPerformer — email и
+// active исполнителя; CheckObject — id/isSite; StoreTaskNotification, NotificationEmail — журнал
+// почтовых доставок (ответ на уведомление); StoreTaskTextUtils — plainFromHtml/htmlFromPlain/
+// dateTimeText; StoreTaskRights — права; StoreTaskRegulation, SystemEvents — регламент;
+// StoreTaskSettings — папка навигатора; StoreTaskAccess — openTask; Utils — regexpReplace/regexPatternMatch/strpos/trim/
+// length/fileToString; Time — currentDateTime (транзитивному REQUIRE не доверять)
+REQUIRE Email, TaskRequest, IntakeRule, TaskIntake, StoreTaskCore, StoreTaskForms, TaskPerformer, CheckObject,
+        StoreTaskNotification, NotificationEmail, StoreTaskTextUtils, StoreTaskRights, StoreTaskRegulation,
+        SystemEvents, StoreTaskSettings, StoreTaskAccess, Utils, Time;
+
+NAMESPACE StoreTask;
+
+// ===== Приём задач почтой: адаптер письма к заявке (TaskRequest). =====
+// Модуль вне пакетов: хост подключает его строкой REQUIRE, когда приём почты нужен. Своего
+// почтового кода нет — почту принимает и хранит платформа (модуль Email: учётные записи,
+// письма с оригиналом .eml, вложения). Здесь только то, что делает из письма заявку с
+// source = email; дальше она идёт общим путём (processRequest, карантин, разбор) — тем же, что
+// заявки из apiTaskRequest.
+//
+// Что проверено по исходникам платформы 6.2 (ReceiveEmailAccountAction, EmailReceiver,
+// ImportEMLAction) и на что опирается код ниже:
+//   - receiveEmailAction(Account) пишет каждую порцию своей новой сессией и применяет её сам;
+//     исключения глотает в лог. Поэтому приём ящика своего APPLY не требует, и упавший ящик не
+//     роняет остальные;
+//   - id письма — IMAP UID или POP3 UIDL; uid при приёме с сервера пустой (его ставит только
+//     importEML). Своим ключом здесь служит само письмо — ссылка заявки на него;
+//   - message у письма без HTML-части — простой текст, у письма с обеими частями — последняя
+//     (обычно HTML). Поэтому текст чистится по признаку разметки, а не всегда;
+//   - заголовков письма платформа не хранит: признаки служебного письма читаются из .eml;
+//   - первый приём по IMAP скачивает весь INBOX, и у каждого письма время получения — «сейчас».
+//     Поэтому история ящика отсекается двумя условиями: получено после установки признака и
+//     отправлено не раньше него.
+//
+// Регистр снимается явно (lowerText), а не lower() базы и не ~*: на кластере с локалью
+// Russian_Russia.1251 и базой в UTF-8 lower() и ~* кириллицу не трогают (проверено на
+// PostgreSQL 18 под Windows) — «ПРОТЕЧКА» не нашлась бы в «протечка».
+
+emailSource () = ISTRING[20](r'email');
+
+// ===== Текст для сравнения =====
+lowerText (TEXT t) = FORMULA TEXT PG 'lower(translate($1, \'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ\', \'абвгдеёжзийклмнопрстуфхцчшщъыьэюя\'))';
+
+// Слова текста: нижний регистр, пробелы и знаки препинания — одним пробелом, пробел по краям.
+// «Слово целиком» — вхождение ключа слова в ключ текста; ключ слова строится так же, поэтому код
+// с дефисом «СК-0101» находится в «Протечка СК-0101» и не находится в «СК-01015».
+wordKey (TEXT t) = ' ' + trim(regexpReplace(lowerText(t), r'[\s.,;:!?()<>\[\]{}"«»/\\|+=*&^%$#@~`№_-]+', ' ', 'g')) + ' ';
+hasWord (TEXT t, TEXT w) = TRUE IF strpos(wordKey(t), wordKey(w)) > 0;
+
+// ===== Ящик =====
+// Признак — на учётной записи платформы, а не своим списком ящиков: ящик уже заведён там вместе
+// с паролем и сервером, второй справочник разошёлся бы с ним.
+acceptsTasks 'Принимать задачи' = DATA BOOLEAN (Account);
+
+// Письма, полученные до установки признака, — история ящика, задачами не становятся. Момент
+// ставится сам и переставляется при повторном включении: письма за время, пока признак был
+// снят, тоже история. Снятие признака момент очищает: ящик писем не принимает, и дата «с» на
+// форме ящика вводила бы в заблуждение. Установка и снятие — одним событием: вычисляемое событие
+// у свойства одно, второе `<- WHEN` молча заменяет первое.
+intakeSince 'Принимает письма с' = DATA DATETIME (Account);
+intakeSince (Account a) <- currentDateTime() IF acceptsTasks(a) WHEN CHANGED(acceptsTasks(a));
+
+// Правило для письма, в теме которого не нашлось ни одного слова правила.
+defaultRule = DATA IntakeRule (Account);
+nameDefaultRule 'Правило по умолчанию' (Account a) = name(defaultRule(a));
+
+CONSTRAINT defaultRule(Account a) AND NOT source(defaultRule(a)) = emailSource()
+    CHECKED BY defaultRule[Account]
+    MESSAGE 'Правилом по умолчанию ящика может быть только правило приёма с источником email';
+
+// Признак решает, кто может завести задачу письмом, а правило по умолчанию — какую: обе
+// настройки у того, кто отвечает за обмен.
+CONSTRAINT (CHANGED(acceptsTasks(Account a)) OR CHANGED(defaultRule(a))) AND byPerson() AND NOT canAdminIntegrations()
+    MESSAGE 'Принимать ли задачи из ящика и по какому правилу, решает роль с правом «Администрировать интеграции»';
+
+EXTEND FORM account
+    PROPERTIES(a) acceptsTasks, nameDefaultRule, intakeSince READONLY
+;
+
+DESIGN account {
+    OBJECTS {
+        NEW taskIntake AFTER email {
+            caption = 'Приём задач';
+            horizontal = TRUE;
+            MOVE PROPERTY(acceptsTasks(a));
+            MOVE PROPERTY(nameDefaultRule(a));
+            MOVE PROPERTY(intakeSince(a));
+        }
+    }
+}
+
+EXTEND FORM accounts
+    PROPERTIES(a) READONLY acceptsTasks
+;
+
+// ===== Правило =====
+// Слово ищется в теме письма целым словом без учёта регистра. Подошло несколько правил —
+// побеждает самое длинное слово: «протечка кровли» точнее «протечки».
+word 'Слово или код' = DATA ISTRING[50] (IntakeRule) CHARWIDTH 15;
+
+CONSTRAINT CHANGED(word(IntakeRule r)) AND catalogsLocked()
+    MESSAGE 'Править справочники может роль с правом «Править шаблоны и справочники»';
+
+EXTEND FORM intakeRule
+    PROPERTIES(r) word SHOWIF source(r) = emailSource()
+;
+
+EXTEND FORM intakeRules
+    PROPERTIES(r) READONLY word
+;
+
+// ===== Письмо → заявка =====
+// Своя ссылка заявки на письмо — якорь идемпотентности: Message-ID в sourceId (ISTRING[50]) не
+// влезает и обрезался бы молча, а платформа его всё равно не хранит. GROUP AGGR и объявляет
+// уникальность, и находит заявку письма при повторе.
+email 'Письмо' = DATA Email (TaskRequest) INDEXED;
+taskRequest = GROUP AGGR TaskRequest r BY email(r);
+
+fromAddress 'Отправитель' (TaskRequest r) = fromAddress(email(r)) CHARWIDTH 20;
+subject 'Тема письма' (TaskRequest r) = subject(email(r)) CHARWIDTH 30;
+
+// Правило выбирается при каждом разборе, а не при приёме (см. TaskIntake.matchedRule): слово в
+// теме, иначе правило по умолчанию ящика, иначе — карантин noRule.
+matchedRule (TaskRequest r) += OVERRIDE
+    (GROUP LAST IntakeRule ir ORDER length(word(ir)), ir
+        WHERE source(ir) = emailSource() AND active(ir) AND hasWord(subject(email(r)), word(ir))),
+    (defaultRule(account(email(r))) IF active(defaultRule(account(email(r)))));
+
+// Автор — исполнитель, чей адрес совпал с адресом отправителя ровно у одного: двое с одним
+// адресом — не «свой», а неоднозначность, которую решает человек.
+soleSender (Email e) = (GROUP MAX TaskPerformer p IF active(p) AND lowerText(trim(email(p))) = lowerText(fromAddress(e)))
+    IF (GROUP SUM 1 IF active(TaskPerformer p) AND lowerText(trim(email(p))) = lowerText(fromAddress(e))) = 1;
+
+// Чужой отправитель — первая причина карантина, раньше кода площадки (см. TaskIntake.adapterReason):
+// спам приходит без кода, и «нет кода площадки» на нём отправило бы искать площадку.
+adapterReason (TaskRequest r) += 'unknownSender' IF email(r) AND NOT soleSender(email(r));
+
+// Текст письма без разметки. У HTML-письма переносы исходника — не переносы текста, поэтому
+// пробелы сначала схлопываются, затем уходят <head>, комментарии (условные блоки Outlook) и
+// <style>/<script> вместе с содержимым — plainFromHtml снимает только теги, и CSS иначе попал бы
+// в описание. Простой текст через plainFromHtml не идёт: «<ivan@mail.ru>» в цитате он принял бы
+// за тег. plainFromHtml переносит строку по закрывающим тегам, а Gmail с телефона вкладывает
+// следующую строку блоком в предыдущую: «Первая<div>Вторая</div>». Поэтому перед открывающим
+// блоком, если прямо перед ним текст, а не тег, ставится перенос — иначе строки склеились бы.
+// В конце — пробелы у переносов и пустые строки сверх одной.
+plainText 'Текст письма' (Email e) = regexpReplace(regexpReplace(regexpReplace(
+        IF regexPatternMatch(lowerText(STRING(message(e))), r'<(html|body|div|p|br|table|span|font)[\s/>]')
+        THEN plainFromHtml(regexpReplace(regexpReplace(regexpReplace(regexpReplace(regexpReplace(STRING(message(e)),
+                r'\s+', ' ', 'g'),
+                r'<head[\s>].*</head>', ' ', 'gi'),
+                r'<!--.*?-->', ' ', 'g'),
+                r'<(style|script)[^>]*?>.*?</(style|script)>', ' ', 'gi'),
+                r'(?<=[^>\s])\s*(?=<(div|p|li|tr|table|ul|ol|blockquote|h[1-6])[\s>])', '\n', 'gi'))
+        ELSE STRING(message(e)),
+    r'[ \t\r]*\n[ \t\r]*', '\n', 'g'),
+    r'\n{3,}', '\n\n', 'g'),
+    r'^\s+|\s+$', '', 'g');
+
+// --- служебные письма ---
+// Задачей не становятся, но в журнале видны с причиной. Код, а не текст: по нему отбирают.
+serviceReason 'Служебное' = DATA ISTRING[30] (Email);
+
+nameServiceReason 'Служебное' (Email e) = CASE
+    WHEN serviceReason(e) = 'ownMailbox' THEN 'Письмо с адреса нашей почтовой учётной записи'
+    WHEN serviceReason(e) = 'deliveryReport' THEN 'Отчёт о доставке'
+    WHEN serviceReason(e) = 'autoReply' THEN 'Автоответ'
+    WHEN serviceReason(e) = 'notificationReply' THEN 'Ответ на наше уведомление'
+    ELSE serviceReason(e);
+
+// Сбой разбора письма. Упавшее письмо само не повторяется — каждую минуту падало бы снова, —
+// его доигрывают кнопкой в журнале.
+intakeError 'Ошибка разбора' = DATA TEXT (Email);
+
+// --- разбор одного письма ---
+// Сессией не управляет и APPLY не делает — так же, как processRequest: применяет вызывающий.
+// Письмо с заявкой доигрывается её же разбором — повтор с журнала и прогон регламента не
+// заводят вторую заявку и не делают второй задачи.
+intakeEmail (Email e) {
+    intakeError(e) <- NULL;
+    IF taskRequest(e) THEN {
+        processRequest(taskRequest(e));
+        RETURN;
+    }
+
+    // Заголовки — до первой пустой строки оригинала. Порядок проверок: письмо с нашего адреса
+    // (петля), отчёт о доставке, автоответ, ответ на уведомление. Ответ на уведомление узнаётся по
+    // журналу доставок: тема без Re:/Fwd: совпала с заголовком почтовой доставки, ушедшей этому
+    // адресу.
+    LOCAL headers = TEXT ();
+    IF emlFile(e) THEN {
+        fileToString(emlFile(e), 'UTF-8');
+        headers() <- lowerText([FORMULA TEXT PG 'split_part(replace($1, chr(13), \'\'), chr(10) || chr(10), 1)'](resultString()));
+    }
+    serviceReason(e) <- CASE
+        WHEN (GROUP SUM 1 IF Account a IS Account
+                AND (lowerText(fromAddress(a)) = lowerText(fromAddress(e)) OR lowerText(name(a)) = lowerText(fromAddress(e))))
+            THEN 'ownMailbox'
+        WHEN regexPatternMatch(headers(), r'(?n)^(content-type:[ \t]*multipart/report|x-failed-recipients:)')
+                OR regexPatternMatch(lowerText(fromAddress(e)), r'^(mailer-daemon|postmaster)@')
+            THEN 'deliveryReport'
+        WHEN regexPatternMatch(headers(), r'(?n)^(auto-submitted:[ \t]*auto-|x-autoreply:|x-autorespond:|precedence:[ \t]*(auto_reply|bulk|junk))')
+                OR regexPatternMatch(lowerText(subject(e)), r'^(automatic reply|auto-?reply|out of office|автоматический ответ|автоответ)')
+            THEN 'autoReply'
+        WHEN (GROUP SUM 1 IF sent(Delivery d) AND channel(d) = emailChannel()
+                AND lowerText(recipientEmail(d)) = lowerText(fromAddress(e))
+                AND lowerText(title(notification(d))) =
+                    regexpReplace(lowerText(subject(e)), r'^\s*((re|fwd?|aw|wg|sv|отв|ответ|пересл)(\[\d+\])?\s*:\s*)+', '', 'g'))
+            THEN 'notificationReply';
+    IF serviceReason(e) THEN RETURN;
+
+    NEW r = TaskRequest {
+        source(r) <- emailSource();
+        sourceId(r) <- STRING[19](LONG(e));
+        email(r) <- e;
+        occurred(r) <- dateTimeSent(e);
+        text(r) <- ISTRING[500](subject(e));
+        body(r) <- CONCAT '\n', 'От: ' + fromAddress(e), 'Тема: ' + subject(e), plainText(e);
+        // Площадка — код расположения, встретившийся в теме ровно один раз; ни одного или
+        // несколько — карантин noSiteCode, площадку указывает человек.
+        siteCode(r) <- (GROUP MAX id(CheckObject o) IF isSite(o) AND hasWord(subject(e), id(o)))
+            IF (GROUP SUM 1 IF isSite(CheckObject o) AND hasWord(subject(e), id(o))) = 1;
+        processRequest(r);
+    }
+}
+
+// --- оформление задачи письмом (шов TaskIntake.fillTask) ---
+// Имя — тема; описание — очищенный текст, отправитель и время; вложения и оригинал письма —
+// файлами задачи; автор — отправитель (чужой сюда не доходит — adapterReason выше).
+fillTask (TaskRequest r) + {
+    IF email(r) THEN {
+        author(task(r)) <- soleSender(email(r));
+        IF subject(email(r)) THEN
+            name(task(r)) <- ISTRING(subject(email(r)));
+        description(task(r)) <- RICHTEXT(htmlFromPlain(CONCAT '\n\n', plainText(email(r)),
+            (CONCAT '\n', 'От: ' + fromAddress(email(r)), 'Отправлено: ' + dateTimeText(dateTimeSent(email(r))))));
+        FOR email(AttachmentEmail ae) = email(r) ORDER ae NEW f = TaskFile DO {
+            task(f) <- task(r);
+            file(f) <- RAWFILE(file(ae));
+            name(f) <- name(ae);
+            extension(f) <- extension(file(ae));
+        }
+        IF emlFile(email(r)) THEN
+            NEW f = TaskFile {
+                task(f) <- task(r);
+                file(f) <- RAWFILE(emlFile(email(r)));
+                name(f) <- 'Письмо';
+                extension(f) <- 'eml';
+            }
+    }
+}
+
+// --- своя сессия на письмо ---
+// Упавшее письмо получает причину в журнале и не утаскивает за собой остальные. TRY сам ничего
+// не откатывает: недоделанная заявка сбрасывается CANCEL, а NESTED LOCAL сохраняет текст ошибки,
+// который платформа держит в локальных свойствах.
+intakeInSession (Email e) {
+    NEWSESSION {
+        TRY {
+            intakeEmail(e);
+            APPLY;
+        } CATCH {
+            CANCEL NESTED LOCAL;
+            intakeError(e) <- OVERRIDE messageCaughtException(), 'Сбой разбора письма';
+            APPLY;
+        }
+        IF canceled() THEN {
+            CANCEL NESTED LOCAL;
+            intakeError(e) <- OVERRIDE applyMessage(), 'Изменения по письму не применились';
+            APPLY;
+        }
+    }
+}
+
+// Письмо в приёме: ящик с признаком, получено после установки признака и отправлено не раньше
+// него (у письма без даты отправки — по времени получения).
+inIntake (Email e) = acceptsTasks(account(e)) AND dateTimeReceived(e) >= intakeSince(account(e))
+    AND NOT dateTimeSent(e) < intakeSince(account(e));
+pendingEmail (Email e) = inIntake(e) AND NOT taskRequest(e) AND NOT serviceReason(e) AND NOT intakeError(e);
+
+// ===== Регламент =====
+// Приём — только по учёткам с признаком: receiveEmailAction() без параметра забрал бы почту всех
+// учёток, включая ту, с которой уходят уведомления. Условие на хост и отключение — то же, что у
+// платформенного приёма всех учёток: без хоста приём только ругается в лог.
+// Разбор — не больше 100 писем за прогон: ящик, впервые получивший признак, не должен занимать
+// регламент на час; остаток уходит следующими прогонами раз в минуту.
+receiveIntakeMail 'Принять задачи из почты' () {
+    FOR acceptsTasks(Account a) AND receiveHost(a) AND NOT disable(a) ORDER a DO
+        NEWSESSION { receiveEmailAction(a); }
+
+    LOCAL left = INTEGER ();
+    left() <- 100;
+    FOR pendingEmail(Email e) ORDER dateTimeReceived(e), e DO {
+        IF left() <= 0 THEN RETURN;
+        intakeInSession(e);
+        left() <- left() - 1;
+    }
+}
+
+onFinallyStarted () + { ensureFrequentRegulation('ESB:Задачи — приём почты', 'StoreTask.receiveIntakeMail[]', 60); }
+
+// ===== Ручной разбор =====
+// Тот же разбор письма, что у регламента, — повтор для упавшего письма и для заявки после
+// правки справочников.
+retryEmail 'Создать задачу по письму' (Email e) {
+    IF byPerson() AND NOT canAdminIntegrations() THEN {
+        MESSAGE 'Создавать задачу по письму может роль с правом «Администрировать интеграции»';
+        RETURN;
+    }
+    IF task(taskRequest(e)) THEN { MESSAGE 'По письму уже создана задача ' + idTask(taskRequest(e)); RETURN; }
+    intakeInSession(e);
+    IF task(taskRequest(e)) THEN MESSAGE 'Создана задача ' + idTask(taskRequest(e));
+    ELSE MESSAGE CONCAT ' ', 'Задача не создана.', nameReason(taskRequest(e)), nameServiceReason(e), intakeError(e);
+}
+
+// Заявка без кода площадки (у письма — нет кода в теме или их несколько): человек указывает
+// расположение. Код пишется только в саму заявку — в таблицу сопоставлений нечего учить, у
+// письма нет кода источника, — и только вместе с задачей: не получилась задача — откат, заявка
+// остаётся в карантине, как была.
+specifySite 'Указать площадку и создать задачу' (TaskRequest r, CheckObject o) {
+    IF byPerson() AND NOT canAdminIntegrations() THEN {
+        MESSAGE 'Разбирать карантин может роль с правом «Администрировать интеграции»';
+        RETURN;
+    }
+    IF NOT quarantined(r) THEN { MESSAGE 'Заявка не в карантине.'; RETURN; }
+    IF NOT reason(r) = 'noSiteCode' THEN { MESSAGE 'Площадку указывают заявке без кода площадки. ' + nameReason(r); RETURN; }
+    IF NOT isSite(o) THEN {
+        MESSAGE 'Задачу можно посадить только на расположение — объект с координатами.';
+        RETURN;
+    }
+    IF NOT id(o) THEN { MESSAGE 'У расположения нет кода — указать его заявке нельзя.'; RETURN; }
+    NEWSESSION {
+        siteCode(r) <- id(o);
+        processRequest(r);
+        IF task(r) THEN
+            APPLY;
+        ELSE {
+            MESSAGE 'Задача не создана, площадка в заявку не записана. ' + nameReason(r);
+            CANCEL;
+        }
+    }
+    IF task(r) THEN MESSAGE 'Создана задача ' + idTask(r);
+}
+
+// ===== Формы =====
+EXTEND FORM taskRequests
+    PROPERTIES(r) READONLY fromAddress, subject
+;
+
+EXTEND FORM intakeQuarantine
+    PROPERTIES(r) READONLY fromAddress, subject
+    PROPERTIES specifySite(r, o) DRAW o TOOLBAR SHOWIF reason(r) = 'noSiteCode'
+;
+
+// Журнал приёма: каждое письмо ящиков с признаком и его итог — задача, карантин, служебное
+// или ошибка. Ответ на «почему письмо не стало задачей» должен читаться отсюда, а не из логов.
+intakeStatus 'Итог' (Email e) = STRING[300](CASE
+    WHEN task(taskRequest(e)) THEN 'Задача ' + idTask(taskRequest(e))
+    WHEN taskRequest(e) THEN 'Карантин: ' + nameReason(taskRequest(e))
+    WHEN serviceReason(e) THEN 'Не задача: ' + nameServiceReason(e)
+    WHEN intakeError(e) THEN 'Ошибка: ' + intakeError(e)
+    ELSE 'Ожидает разбора') CHARWIDTH 40;
+
+// --- карточка письма ---
+// Открывается двойным кликом из «Приёма почты» — событием ON EDIT на колонках письма, а не
+// формой редактирования класса (EDIT Email): та подменила бы открытие письма везде, в том числе
+// в платформенной «Почте», где у писем вне приёма разбора нет. Текст — тот же очищенный, что
+// идёт в описание задачи, а не исходный HTML.
+// plainText собран regexpReplace'ом из строки — на форме он однострочный; для чтения нужен TEXT.
+messageText 'Текст письма' (Email e) = TEXT(plainText(e));
+countAttachments (Email e) = GROUP SUM 1 IF email(AttachmentEmail ae) = e;
+
+openEmailTask 'Открыть задачу' (Email e) {
+    IF task(taskRequest(e)) THEN openTask(task(taskRequest(e)));
+}
+
+FORM intakeEmail 'Письмо'
+    OBJECTS e = Email PANEL
+    PROPERTIES(e) READONLY subject, fromAddress, toAddress, ccAddress, dateTimeSent, dateTimeReceived,
+                  nameAccount, intakeStatus, messageText
+    PROPERTIES(e) openEmailTask SHOWIF task(taskRequest(e)), retryEmail SHOWIF NOT task(taskRequest(e)),
+                  openEMLFile
+
+    OBJECTS ae = AttachmentEmail
+    PROPERTIES(ae) READONLY filename
+    PROPERTIES(ae) openFile GRID
+    FILTERS email(ae) = e
+
+    // как и «Приём почты» — администратору интеграций (StoreTaskRights)
+    EVENTS ON INIT checkIntegrationsAccess()
+;
+
+DESIGN intakeEmail {
+    OBJECTS {
+        NEW header {
+            MOVE PROPERTY(subject(e));
+            MOVE PROPERTY(fromAddress(e));
+            MOVE PROPERTY(toAddress(e));
+            MOVE PROPERTY(ccAddress(e));
+            MOVE PROPERTY(dateTimeSent(e));
+            MOVE PROPERTY(dateTimeReceived(e));
+            MOVE PROPERTY(nameAccount(e));
+        }
+        NEW outcome {
+            horizontal = TRUE;
+            MOVE PROPERTY(intakeStatus(e));
+            MOVE PROPERTY(openEmailTask(e));
+            MOVE PROPERTY(retryEmail(e));
+            MOVE PROPERTY(openEMLFile(e));
+        }
+        NEW message {
+            fill = 2;
+            caption = 'Текст письма';
+            MOVE PROPERTY(messageText(e)) { caption = ''; fill = 1; }
+        }
+        MOVE BOX(ae) { caption = 'Вложения'; fill = 1; showIf = countAttachments(e); }
+    }
+}
+
+// NOWAIT: без него «Приём почты» ждёт закрытия карточки и стоит под заглушкой
+showIntakeEmail (Email e) { SHOW intakeEmail OBJECTS e = e DOCKED NOWAIT; }
+
+FORM intakeMail 'Приём почты'
+    OBJECTS a = Account
+    PROPERTIES(a) READONLY name, nameDefaultRule, intakeSince
+    FILTERS acceptsTasks(a)
+
+    OBJECTS e = Email
+    PROPERTIES(e) READONLY dateTimeReceived ON EDIT showIntakeEmail(e), fromAddress ON EDIT showIntakeEmail(e),
+                  subject ON EDIT showIntakeEmail(e), intakeStatus ON EDIT showIntakeEmail(e)
+    PROPERTIES(e) retryEmail TOOLBAR
+    FILTERS account(e) = a, inIntake(e)
+    FILTERGROUP outcome
+        FILTER 'Без задачи' NOT task(taskRequest(e)) 'F10'
+        FILTER 'Ожидают разбора' pendingEmail(e) 'F9'
+    ORDERS dateTimeReceived(e) DESC
+
+    // администратору интеграций (StoreTaskRights), как и список заявок
+    EVENTS ON INIT checkIntegrationsAccess()
+;
+
+DESIGN intakeMail {
+    OBJECTS {
+        NEW split {
+            horizontal = TRUE;
+            fill = 1;
+            MOVE BOX(a) { caption = 'Ящики, принимающие задачи'; fill = 1; }
+            MOVE BOX(e) { caption = 'Письма'; fill = 3; }
+        }
+    }
+}
+
+NAVIGATOR {
+    operations {
+        NEW intakeMail SHOWIF canAdminIntegrations() IMAGE 'fa-solid fa-envelope-open-text';
+    }
+}

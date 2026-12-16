@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,8 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:pulse_tasks/app_controllers.dart';
 import 'package:pulse_tasks/data/api_client.dart';
 import 'package:pulse_tasks/data/chat_controller.dart';
+import 'package:pulse_tasks/data/chat_file_cache.dart';
 import 'package:pulse_tasks/data/local_db.dart';
 import 'package:pulse_tasks/data/session.dart';
 import 'package:pulse_tasks/data/settings.dart';
@@ -33,11 +36,26 @@ class _Server {
   bool postDown = false; // чтение живо, запись рвётся
   final failWith = <String, int>{}; // действие → HTTP-статус отказа
 
+  /// Пока не null — apiChatMessages не отвечает: стенд думает дольше тика опроса.
+  Completer<void>? hold;
+
+  /// Параметры принятых запросов apiChatMessages (before, limit) — по порядку.
+  final pageQueries = <Map<String, String>>[];
+
   /// Чаты apiChats — как их собрал сервер (внутренние id, today).
   List<Map<String, Object?>> chats = [];
 
   /// Сообщения по чату, новые сверху — как отдаёт apiChatMessages.
   final messages = <int, List<Map<String, Object?>>>{};
+
+  /// Ответ apiChatInfo — что умеет чат этого сервера.
+  Map<String, Object?> info = {'enabled': true};
+
+  /// Что сервер делает с принятым POST — например, заводит группу (#38158).
+  void Function(String action, Map<String, dynamic> body)? onPost;
+
+  /// Следующий POST сервер выполнит, а ответ до телефона не дойдёт.
+  bool loseNextResponse = false;
 
   late final Session session;
   late final ApiClient api;
@@ -55,32 +73,47 @@ class _Server {
     api = ApiClient(settings, session, client: MockClient((request) async {
       final action = actionOf(request);
       calls.add(action);
+      if (down || (request.method == 'POST' && postDown)) {
+        throw const SocketException('нет сети');
+      }
+      final fail = failWith[action];
+      if (fail != null) {
+        // тело — байтами UTF-8, как у настоящего сервера (okJson): Response
+        // из строки кодирует latin1 и кириллица превратила бы отказ в
+        // «обрыв связи» ещё внутри мока
+        return http.Response.bytes(
+            utf8.encode(jsonEncode(
+                {'error': 'forbidden', 'message': 'Нет доступа к чату'})),
+            fail,
+            headers: {'content-type': 'application/json; charset=utf-8'});
+      }
       if (request.method == 'POST') {
-        if (down || postDown) throw const SocketException('нет сети');
-        final fail = failWith[action];
-        if (fail != null) {
-          // тело — байтами UTF-8, как у настоящего сервера (okJson): Response
-          // из строки кодирует latin1 и кириллица превратила бы отказ в
-          // «обрыв связи» ещё внутри мока
-          return http.Response.bytes(
-              utf8.encode(jsonEncode(
-                  {'error': 'forbidden', 'message': 'Нет доступа к чату'})),
-              fail,
-              headers: {'content-type': 'application/json; charset=utf-8'});
+        final body = (jsonDecode(request.body) as Map).cast<String, dynamic>();
+        bodies.add((action, body));
+        onPost?.call(action, body);
+        if (loseNextResponse) {
+          loseNextResponse = false;
+          throw const SocketException('ответ потерялся');
         }
-        bodies.add((action,
-            (jsonDecode(request.body) as Map).cast<String, dynamic>()));
         return http.Response('', 200); // мутации отвечают пустым телом
       }
-      if (down) throw const SocketException('нет сети');
       final q = request.url.queryParameters;
       switch (action) {
         case 'apiChatInfo':
-          return okJson(jsonEncode([{'enabled': true}]));
+          return okJson(jsonEncode([info]));
         case 'apiChats':
           return okJson(jsonEncode(chats));
         case 'apiChatMessages':
-          return okJson(jsonEncode(messages[int.parse(q['id']!)] ?? const []));
+          pageQueries.add(q);
+          if (hold != null) await hold!.future;
+          // как ChatApi.lsf: последние limit (50, не больше 200), с before — limit
+          // следующих старее него; неизвестный before — снова последние
+          final all = messages[int.parse(q['id']!)] ?? const [];
+          final limit = (int.tryParse(q['limit'] ?? '') ?? 50).clamp(1, 200);
+          final before = int.tryParse(q['before'] ?? '');
+          final at =
+              before == null ? -1 : all.indexWhere((m) => m['id'] == before);
+          return okJson(jsonEncode(all.skip(at + 1).take(limit).toList()));
         case 'apiChatContacts':
           return okJson(jsonEncode([
                 {'id': 42, 'name': 'Иванов И.И.', 'hint': 'Директор · Магазин 12'},
@@ -499,5 +532,332 @@ void main() {
     await c.search('');
     expect(await db.chats.getContacts(), hasLength(1));
     c.dispose();
+  });
+
+  test('история глубже кэша: чат из 300 сообщений листается до первого, каждая '
+      'страница запрашивается один раз, в кэш не пишется', () async {
+    final db = await openDb();
+    server.messages[7] = [
+      for (var id = 300; id >= 1; id--) _msgRow(id, 'сообщение $id'),
+    ];
+    final c = ChatConversationController(db: db, api: server.api, chatId: 7);
+    await c.load();
+    expect(c.items, hasLength(200), reason: 'первый заход — последние 200');
+    expect(c.items.first.id, 101);
+
+    for (var i = 0; i < 6; i++) {
+      await c.loadOlder(); // человек снова и снова доскролливает до верха
+    }
+    expect(c.items.map((m) => m.id), [for (var id = 1; id <= 300; id++) id],
+        reason: 'история открылась до первого сообщения, по порядку');
+    expect([for (final q in server.pageQueries) q['before']],
+        [null, '101', '51', '1'],
+        reason: 'каждая страница — один раз; пустая говорит «истории больше нет»');
+    expect(await db.chats.getMessages(7), hasLength(200),
+        reason: 'кэш — по-прежнему последние 200: старые страницы живут в памяти');
+
+    // новое сообщение выталкивает из кэша самое старое — с экрана оно не пропадает
+    server.messages[7]!.insert(0, _msgRow(301, 'новое'));
+    await c.refreshNow();
+    expect(c.items.map((m) => m.id), [for (var id = 1; id <= 301; id++) id]);
+    expect((await db.chats.getMessages(7)).first.id, 102);
+    c.dispose();
+  });
+
+  test('опрос: долгий ответ не накладывает второй запрос, тик без перемен экран '
+      'не будит, 403 останавливает опрос и при кэше', () async {
+    final db = await openDb();
+    server.messages[7] = [_msgRow(2, 'второе'), _msgRow(1, 'первое')];
+    final c = ChatConversationController(db: db, api: server.api, chatId: 7);
+    await c.load();
+    var notified = 0;
+    c.addListener(() => notified++);
+
+    await c.refreshNow();
+    expect(notified, 0, reason: 'ничего не изменилось — перерисовывать нечего');
+
+    // стенд думает дольше тика: следующий тик ждёт, а не шлёт второй запрос
+    final asked = server.pageQueries.length;
+    server.hold = Completer<void>();
+    final first = c.refreshNow();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await c.refreshNow();
+    await c.refreshNow();
+    server.messages[7]!.insert(0, _msgRow(3, 'третье'));
+    server.hold!.complete();
+    server.hold = null;
+    await first;
+    expect(server.pageQueries.length - asked, 1);
+    expect(notified, 1, reason: 'новое сообщение будит экран один раз');
+    expect(c.items.last.text, 'третье');
+
+    // доступ к чату пропал: кэш на экране, а опрос останавливается
+    server.failWith['apiChatMessages'] = 403;
+    final again = ChatConversationController(db: db, api: server.api, chatId: 7);
+    again.startPolling();
+    await again.load();
+    expect(again.items, hasLength(3), reason: 'кэш остаётся на экране');
+    expect(again.polling, isFalse, reason: 'отказ навсегда — опрос встал');
+    again.startPolling(); // приложение вернулось на экран
+    expect(again.polling, isFalse, reason: 'и не заводится снова');
+    final calls = server.calls.length;
+    await again.refreshNow(); // пуш этого чата
+    expect(server.calls.length, calls, reason: 'запросов больше нет');
+    again.dispose();
+    c.dispose();
+  });
+
+  test('отметка прочтения переживает ответ 500 и снимается только отказом в доступе',
+      () async {
+    final db = await openDb();
+    server.messages[7] = [_msgRow(50, 'примите накладную')];
+    final c = ChatConversationController(db: db, api: server.api, chatId: 7);
+    await c.load();
+
+    server.failWith['apiMarkChatRead'] = 500;
+    await c.markRead();
+    expect(await db.chats.getPendingReads(), hasLength(1),
+        reason: '5xx — временный отказ: отметка ждёт следующего прохода');
+
+    server.failWith.remove('apiMarkChatRead');
+    await ChatConversationController.drainAll(db, server.api);
+    expect(server.sent('apiMarkChatRead').single['upTo'], 50);
+    expect(await db.chats.getPendingReads(), isEmpty);
+
+    // доступа к чату больше нет — висеть отметке незачем
+    server.messages[7]!.insert(0, _msgRow(51, 'и ещё'));
+    await c.refreshNow();
+    server.failWith['apiMarkChatRead'] = 403;
+    await c.markRead();
+    expect(await db.chats.getPendingReads(), isEmpty);
+    c.dispose();
+  });
+
+  test('«доставлено», не дошедшее до сервера, догоняет следующая синхронизация',
+      () async {
+    await openDb();
+    final list = ChatListController(
+        api: server.api, session: server.session, settings: settings, base: base);
+    server.chats = [
+      {..._chatRow(7, 'Иванов И.И.', 42), 'last': _msgRow(10, 'привет')},
+    ];
+    server.failWith['apiMarkChatDelivered'] = 502;
+    await list.refresh(); // список и кэш обновились, отметка — нет
+    expect(server.sent('apiMarkChatDelivered'), isEmpty);
+
+    server.failWith.remove('apiMarkChatDelivered');
+    await list.refresh(); // нового нет, но отметка должна
+    expect(server.sent('apiMarkChatDelivered').single['upTo'], 10);
+
+    await list.refresh();
+    expect(server.sent('apiMarkChatDelivered'), hasLength(1),
+        reason: 'догнала — повторять нечего');
+  });
+
+  test('пакет чата и AI убраны с сервера (404) — пункты гаснут; офлайн и 5xx '
+      'их не трогают', () async {
+    // фоновая синхронизация входа тоже спрашивает — пусть ничего не меняет
+    server.failWith['apiChatInfo'] = 500;
+    server.failWith['apiAiInfo'] = 500;
+    final app = AppControllers(
+        api: server.api, settings: settings, session: server.session);
+    await app.account.updateSettings(settings);
+    server.session.chatEnabled = true;
+    server.session.aiEnabled = true;
+
+    await app.home.refreshChatInfo();
+    await app.home.refreshAi();
+    expect(server.session.chatEnabled, isTrue, reason: '5xx — временное');
+    expect(server.session.aiEnabled, isTrue);
+
+    server.down = true;
+    await app.home.refreshChatInfo();
+    await app.home.refreshAi();
+    expect(server.session.chatEnabled, isTrue, reason: 'офлайн — тем более');
+    expect(server.session.aiEnabled, isTrue);
+
+    server.down = false;
+    server.failWith['apiChatInfo'] = 404;
+    server.failWith['apiAiInfo'] = 404;
+    await app.home.refreshChatInfo();
+    await app.home.refreshAi();
+    expect(server.session.chatEnabled, isFalse,
+        reason: 'ручки нет — пакета на сервере нет, иконке «Чаты» не место');
+    expect(server.session.aiEnabled, isFalse);
+    app.dispose();
+  });
+
+  // --- групповые чаты с телефона (#38158) ---
+
+  test('группы: ключ телефона в строке списка и в кэше, «О группе» и «своя» '
+      'по виду и ключу; groupCreate сервера доходит до сессии', () async {
+    final own = ChatSummary.fromJson({
+      'id': 9,
+      'kind': 'group',
+      'name': 'Ночная смена',
+      'members': 4,
+      'clientId': 'k-1',
+    });
+    expect(own.clientId, 'k-1');
+    expect(own.ownGroup, isTrue);
+    expect(own.hasGroupInfo, isTrue);
+    expect(ChatSummary.fromMap(own.toMap()).clientId, 'k-1',
+        reason: 'ключ переживает кэш списка');
+
+    final web = ChatSummary.fromJson({'id': 10, 'kind': 'group'});
+    expect(web.ownGroup, isFalse, reason: 'группа из веба — без ключа');
+    expect(web.hasGroupInfo, isTrue, reason: 'состав смотреть можно');
+    // своя группа, из которой вышли, и в ней осталось двое — по платформе диалог
+    final shrunk = ChatSummary.fromJson(
+        {'id': 11, 'kind': 'dialog', 'peerId': 42, 'clientId': 'k-2'});
+    expect(shrunk.hasGroupInfo, isTrue);
+    expect(shrunk.ownGroup, isTrue);
+    expect(ChatSummary.fromJson(_chatRow(7, 'Иванов И.И.', 42)).hasGroupInfo,
+        isFalse,
+        reason: 'у обычного диалога «О группе» нет');
+    expect(ChatSummary.fromJson({'id': 12, 'kind': 'role'}).hasGroupInfo,
+        isFalse);
+
+    final app = AppControllers(
+        api: server.api, settings: settings, session: server.session);
+    await app.account.updateSettings(settings);
+    server.info = {'enabled': true, 'groupCreate': true};
+    await app.home.refreshChatInfo();
+    expect(server.session.chatEnabled, isTrue);
+    expect(server.session.chatGroupCreate, isTrue);
+    server.info = {'enabled': true};
+    await app.home.refreshChatInfo();
+    expect(server.session.chatGroupCreate, isFalse,
+        reason: 'сервер без ключа — пункта «Новая группа» нет');
+    expect(server.session.chatEnabled, isTrue);
+    app.dispose();
+  });
+
+  test('новая группа: ответ потерялся — повтор с тем же ключом находит ту же '
+      'группу, второй не заводит', () async {
+    await openDb();
+    // сервер как ChatApi.apiCreateGroupChat: повтор ключа — пустой ответ
+    server.onPost = (action, body) {
+      if (action != 'apiCreateGroupChat') return;
+      if (server.chats.any((c) => c['clientId'] == body['clientId'])) return;
+      server.chats.add({
+        'id': 90 + server.chats.length,
+        'kind': 'group',
+        'name': body['name'],
+        'members': (body['userIds'] as List).length + 1,
+        'clientId': body['clientId'],
+        'today': '2026-11-02',
+        'last': [
+          {'id': 500, 'mine': true, 'text': body['text']}
+        ],
+      });
+    };
+    final list = ChatListController(
+        api: server.api,
+        session: server.session,
+        settings: settings,
+        base: base);
+    final photo = File('${docs.path}/shot.jpg')..writeAsBytesSync([1, 2, 3]);
+
+    server.loseNextResponse = true;
+    await expectLater(
+        list.createGroup(
+            clientId: 'k-night',
+            userIds: [42, 43],
+            name: 'Ночная смена',
+            text: 'смена принята',
+            photoPath: photo.path),
+        throwsA(isA<Object>()),
+        reason: 'группа создана, но ответ до телефона не дошёл');
+    final id = await list.createGroup(
+        clientId: 'k-night',
+        userIds: [42, 43],
+        name: 'Ночная смена',
+        text: 'смена принята',
+        photoPath: photo.path);
+
+    expect(server.chats.where((c) => c['clientId'] == 'k-night'), hasLength(1),
+        reason: 'повтор тем же ключом второй группы не заводит');
+    expect(id, server.chats.single['id'], reason: 'группа найдена по ключу');
+    final posts = server.sent('apiCreateGroupChat');
+    expect(posts, hasLength(2));
+    expect(posts.map((b) => b['clientId']).toSet(), {'k-night'});
+    expect(posts.first['userIds'], [42, 43]);
+    expect(posts.first['name'], 'Ночная смена');
+    expect(posts.first['text'], 'смена принята');
+    expect(posts.first['photo'], base64Encode([1, 2, 3]));
+    expect(list.chats.single.clientId, 'k-night',
+        reason: 'список обновлён, ключ в строке');
+
+    // отказ сервера — исключением с его словами, список не трогается
+    server.failWith['apiCreateGroupChat'] = 422;
+    await expectLater(
+        list.createGroup(clientId: 'k-2', userIds: [42], text: 'т'),
+        throwsA(isA<ApiException>()
+            .having((e) => e.refusal, 'отказ по существу', isTrue)));
+  });
+
+  test('выход из группы: телефон забывает чат — строку списка, кэш, отметку, '
+      'неотправленное и вложения; соседний чат цел', () async {
+    final db = await openDb();
+    server.chats = [
+      {
+        'id': 9,
+        'kind': 'group',
+        'name': 'Ночная смена',
+        'members': 3,
+        'clientId': 'k-9',
+        'today': '2026-11-02',
+      },
+      {..._chatRow(7, 'Иванов И.И.', 42)},
+    ];
+    final list = ChatListController(
+        api: server.api,
+        session: server.session,
+        settings: settings,
+        base: base);
+    await list.refresh();
+    await db.chats.replaceMessageRange(9, [
+      ChatMessage.fromJson({
+        ..._msgRow(51, 'фото'),
+        'file': {'name': 'Фото', 'image': true}
+      }),
+      ChatMessage.fromJson(_msgRow(50, 'привет')),
+    ]);
+    await db.chats.replaceMessageRange(7, [
+      ChatMessage.fromJson(_msgRow(60, 'другой чат')),
+    ]);
+    await db.chats.markRead(9, 51);
+    final dir = await ChatFileCache.directory(db.userKey);
+    dir.createSync(recursive: true);
+    final thumb = File('${dir.path}/m_51_t.jpg')..writeAsBytesSync([1]);
+    final outgoing = File('${dir.path}/out.jpg')..writeAsBytesSync([2]);
+    await db.chats.enqueueMessage('q-1',
+        chatId: 9,
+        text: 'не ушло',
+        photoPath: outgoing.path,
+        createdAtIso: '2026-11-02T10:00:00');
+    await db.chats.enqueueMessage('q-2',
+        chatId: 7, text: 'ждёт связи', createdAtIso: '2026-11-02T10:00:00');
+
+    server.down = true; // экран открыт без связи — забывать это не мешает
+    final c = ChatConversationController(db: db, api: server.api, chatId: 9);
+    await c.load();
+    await c.forget();
+    c.dispose();
+
+    expect(await db.chats.getChat(9), isNull);
+    expect(await db.chats.getMessages(9), isEmpty);
+    expect(await db.chats.getReadMark(9), isNull);
+    expect(await db.chats.getOutbox(chatId: 9), isEmpty);
+    expect(thumb.existsSync(), isFalse, reason: 'скачанное вложение стёрто');
+    expect(outgoing.existsSync(), isFalse, reason: 'фото неотправленного стёрто');
+    expect(await db.chats.getChat(7), isNotNull);
+    expect(await db.chats.getMessages(7), hasLength(1));
+    expect(await db.chats.getOutbox(chatId: 7), hasLength(1));
+    final ops = await loadUnsentOps(db);
+    expect(ops.where((o) => o.kind == UnsentKind.chat).map((o) => o.taskId),
+        ['7'],
+        reason: 'в «Не отправлено» строк вышедшего чата нет');
   });
 }

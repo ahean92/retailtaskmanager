@@ -5,8 +5,9 @@ MODULE StoreTaskAccess;
 // UserRole, userRoleSID; Authentication — currentUser; StoreTaskForms — формы tasks и task, которые
 // модуль расширяет, и canDownload(TaskFile); StoreTaskSettings — seedRequiredData и папки навигатора; DefaultData —
 // loadDefaultData; SystemEvents — onStarted (транзитивному REQUIRE не доверять)
+// StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
 REQUIRE StoreTaskCore, StoreTaskRights, TaskPerformer, StoreTaskForms, Security, Authentication, StoreTaskSettings, DefaultData,
-        SystemEvents;
+        SystemEvents, StoreTaskRefusal;
 
 NAMESPACE StoreTask;
 
@@ -62,7 +63,7 @@ EXTEND FORM task
                                      AND canCloseForeign()
     EVENTS ON INIT {
         IF t IS Task AND NOT newTask(t) AND NOT taskVisible(t) THEN
-            throwException('Нет доступа к задаче');
+            refuse('Нет доступа к задаче');
     }
 ;
 
@@ -74,11 +75,17 @@ DESIGN task {
     }
 }
 
+// Супервайзер смотрит сеть: его сводка (SupervisorMetrics) считается по видимым задачам
+// (taskVisible), и без «Видеть все задачи» свежий супервайзер видел «Просрочено 0» при
+// тысяче просроченных. Выдаётся там же, где остальные права роли: при её создании, первым
+// стартом и «Загрузить данные по умолчанию»; на развёрнутой базе старт право не трогает.
 grantSupervisorRights (UserRole r) {
+    seeAllTasks(r) <- TRUE;
     assignExecutor(r) <- TRUE;
     closeForeignTask(r) <- TRUE;
     seeCoordinates(r) <- TRUE;
     createTaskBatch(r) <- TRUE;
+    seePastChecks(r) <- TRUE;
 }
 
 grantAdminRights (UserRole r) {
@@ -86,14 +93,20 @@ grantAdminRights (UserRole r) {
     assignExecutor(r) <- TRUE;
     closeForeignTask(r) <- TRUE;
     createTaskBatch(r) <- TRUE;
+    adminIntegrations(r) <- TRUE;
     editTemplates(r) <- TRUE;
     editSettings(r) <- TRUE;
     seeCoordinates(r) <- TRUE;
+    seePastChecks(r) <- TRUE;
+}
+
+grantExecutorRights (UserRole r) {
+    seePastChecks(r) <- TRUE;
 }
 
 seedRequiredData () + {
     IF NOT userRoleSID('executor') THEN
-        NEW r = UserRole { sid(r) <- 'executor'; name(r) <- 'Исполнитель'; }
+        NEW r = UserRole { sid(r) <- 'executor'; name(r) <- 'Исполнитель'; grantExecutorRights(r); }
     IF NOT userRoleSID('supervisor') THEN
         NEW r = UserRole {
             sid(r) <- 'supervisor';
@@ -103,6 +116,8 @@ seedRequiredData () + {
 }
 
 grantDefaultRights () {
+    FOR UserRole r = userRoleSID('executor') DO
+        grantExecutorRights(r);
     FOR UserRole r = userRoleSID('supervisor') DO
         grantSupervisorRights(r);
     FOR UserRole r = systemAdminRole() DO

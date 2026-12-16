@@ -10,21 +10,27 @@ REQUIRE CorrectiveRecheck, ReportPeriod, Time, Utils, Corrective, StoreTaskCore,
 NAMESPACE StoreTask;
 
 unresolved 'Не устранено' (Task t) = TRUE IF isCorrective(t) AND opened(t) AND NOT resolved(t);
-overdue 'Просрочено' (Task t) = TRUE IF unresolved(t) AND deadline(t) < currentDate();
-daysOverdue 'Дней просрочки' (Task t) = daysBetweenDates(currentDate(), deadline(t)) IF overdue(t);
+// своё правило просрочки, а не общее overdueTask: корректирующая просрочена, пока не устранена,
+// сдана она на приёмку или нет
+overdueUnresolved 'Просрочено' (Task t) = TRUE IF unresolved(t) AND deadline(t) < currentDate();
+daysOverdue 'Дней просрочки' (Task t) = daysBetweenDates(currentDate(), deadline(t)) IF overdueUnresolved(t);
 
-inPeriod (Task t, DATE dFrom, DATE dTo) =
+// период — по дате исходной проверки, а не по дате выполнения, как у ReportPeriod.inPeriod
+sourceInPeriod (Task t, DATE dFrom, DATE dTo) =
     (NOT dFrom OR NOT dateSource(t) OR dateSource(t) >= dFrom)
     AND (NOT dTo OR NOT dateSource(t) OR dateSource(t) <= dTo);
 
 filterAssignee = DATA LOCAL TaskPerformer ();
 nameFilterAssignee 'Исполнитель' () = name(filterAssignee());
 
+// Шаблон — по чек-листу (семейству), а не по редакции, как в остальных сводах: отчёт о том,
+// что не устранено, и после публикации новой редакции (#37174) открытые корректирующие по
+// прежней не должны из него пропадать
 matchScope (Task t) =
     taskVisible(t)
     AND (NOT filterObject() OR checkObject(t) = filterObject())
     AND (NOT filterAssignee() OR assignedTo(t) = filterAssignee())
-    AND (NOT filterTemplate() OR template(sourceField(t)) = filterTemplate());
+    AND (NOT filterTemplate() OR family(template(sourceField(t))) = family(filterTemplate()));
 
 exportCorrectives 'Экспорт в XLSX' (DATE dFrom, DATE dTo) {
     LOCAL exported = FILE ();
@@ -42,7 +48,7 @@ exportCorrectives 'Экспорт в XLSX' (DATE dFrom, DATE dTo) {
         'Повторная' = repeated(t),
         'Перепроверено' = recheckDate(t),
         'Подтверждено перепроверкой' = recheckFailed(t)
-        WHERE unresolved(t) AND matchScope(t) AND inPeriod(t, dFrom, dTo)
+        WHERE unresolved(t) AND matchScope(t) AND sourceInPeriod(t, dFrom, dTo)
         ORDER deadline(t), t
         TO exported;
     open(exported());
@@ -53,7 +59,9 @@ FORM openCorrectives 'Незакрытые корректирующие дейс
     OBJECTS dTo = DATE PANEL NULL
     PROPERTIES periodFrom 'Проверки с' = VALUE(dFrom), periodTo 'по' = VALUE(dTo)
 
-    PROPERTIES nameFilterTemplate() SELECT 'dropdown'
+    // диалог шаблонов, а не выпадающий список: тот перечислял все редакции, черновики и
+    // архив подряд, а диалог по умолчанию показывает текущие (архив — отдельным пунктом)
+    PROPERTIES nameFilterTemplate() ON CHANGE { DIALOG templates OBJECTS t = filterTemplate() INPUT NULL DO { filterTemplate() <- t; } }
     
     PROPERTIES nameFilterObject() ON CHANGE { DIALOG checkObjects OBJECTS o = filterObject() INPUT NULL DO { filterObject() <- o; } }
     PROPERTIES nameFilterAssignee() ON CHANGE { DIALOG taskPerformers OBJECTS p = filterAssignee() INPUT NULL DO { filterAssignee() <- p; } }
@@ -66,11 +74,11 @@ FORM openCorrectives 'Незакрытые корректирующие дейс
                             dateSource, deadline, daysOverdue, repeated,
                             recheckDate, recheckFailed
     PROPERTIES(ct) TOOLBAR openSourceFilling, openTask
-    FILTERS unresolved(ct), matchScope(ct), inPeriod(ct, dFrom, dTo)
+    FILTERS unresolved(ct), matchScope(ct), sourceInPeriod(ct, dFrom, dTo)
     ORDERS deadline(ct)
 
     FILTERGROUP due
-        FILTER 'Просроченные' overdue(ct) 'F8'
+        FILTER 'Просроченные' overdueUnresolved(ct) 'F8'
 
     FILTERGROUP recheck
         FILTER 'Подтверждены перепроверкой' recheckFailed(ct) 'F7'

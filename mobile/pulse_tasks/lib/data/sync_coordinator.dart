@@ -3,11 +3,13 @@ import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import 'account_controller.dart';
 import 'api_client.dart';
 import 'chat_controller.dart';
 import 'comment_controller.dart';
+import 'error_journal.dart';
 import 'fill_controller.dart';
 import 'home_controller.dart';
 import 'local_db.dart';
@@ -210,6 +212,8 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     // решения по сданным задачам (#37158) — по той же причине
     await repo.syncDecisions();
     await repo.syncOutbox();
+    // журнал ошибок — последним: очереди человека важнее, а запись подождёт
+    await ErrorJournal.upload(api);
   }
 
   /// Паузы автоповтора (#36916), секунды: очередь, не ушедшая с попытки, пробуется
@@ -218,9 +222,12 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
   /// отсчёт ([syncAndRefresh]).
   static const _retryPauses = [30, 60, 120, 300];
 
+  /// Лежащий сервер ([TaskRepository.serverDown]) пробуется по тем же паузам и при пустой
+  /// очереди: возврат сети будит слушатель сети, а о том, что поднялся сервер, сказать
+  /// некому, и плашка «Сервер недоступен» висела бы до ручного обновления.
   Future<void> _retryTick() async {
     if (!session.isActive || base.db == null || repo.syncing || repo.loading) return;
-    if (repo.unsentOps.isEmpty) {
+    if (repo.unsentOps.isEmpty && !repo.serverDown) {
       // очередь ушла (этим повтором или любым другим путём) — отсчёт пауз заново
       _nextRetryAt = null;
       _retryStep = 0;
@@ -230,7 +237,8 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     if (_nextRetryAt != null && now.isBefore(_nextRetryAt!)) return;
     final before = repo.unsentOps.length;
     await pushPending();
-    if (repo.unsentOps.isEmpty) {
+    if (repo.serverDown) await repo.refresh();
+    if (repo.unsentOps.isEmpty && !repo.serverDown) {
       _nextRetryAt = null;
       _retryStep = 0;
       return;
@@ -254,8 +262,12 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     try {
       await TaskCommentsController.drainAll(db, api,
           skip: await db.queues.getCreateTaskIds());
-    } catch (_) {
+    } on DatabaseException {
       // база закрылась под дренажем (выход из аккаунта) — очередь цела в sqlite
+    } catch (e, stack) {
+      // не закрытая база, а ошибка — молча её не глотаем
+      ErrorJournal.record(e, stack,
+          kind: ErrorJournal.sync, where: 'drainComments');
     }
     await repo.reloadLocal();
   }
@@ -268,8 +280,10 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     if (!session.isActive || db == null) return;
     try {
       await ChatConversationController.drainAll(db, api);
-    } catch (_) {
+    } on DatabaseException {
       // база закрылась под дренажем (выход из аккаунта) — очередь цела в sqlite
+    } catch (e, stack) {
+      ErrorJournal.record(e, stack, kind: ErrorJournal.sync, where: 'drainChats');
     }
     await chat.loadLocal();
   }
@@ -374,7 +388,7 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
         }
       }
       final obj = home.objectId;
-      if (obj != null) {
+      if (obj != null && home.layout.canSeePastChecks) {
         await PastFillController.prefetch(db, api, objectId: obj);
       }
       await home.refreshObjectPastLine(); // notifies
@@ -444,18 +458,22 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     if (!session.isActive || db == null) return;
     final Set<String> ids;
     final List<Map<String, Object?>> photos;
+    final Set<String> simple;
     try {
       ids = await db.queues.getLifecycleTaskIds();
       // снимки задач (#36914) — своя очередь и свой повод проснуться: фото, досланное
       // к задаче, которая давно на сервере, никаких шагов жизненного цикла не заводит
       photos = await db.queues.getAllTaskFileOutbox();
+      // отчёты поручений — тоже: без них отчёт, снятый без связи, ждал бы, пока экран
+      // поручения откроют снова, — ни возврат связи, ни «Отправить сейчас» его не везли
+      simple = await db.simple.getSimpleQueueTaskIds();
     } catch (_) {
       // база закрылась под чтением очередей (выход из аккаунта, конец работы
       // приложения) — они целы в sqlite и дожмутся следующим входом
       if (identical(base.db, db)) rethrow;
       return;
     }
-    if (ids.isEmpty && photos.isEmpty) {
+    if (ids.isEmpty && photos.isEmpty && simple.isEmpty) {
       // Очередь пуста — плашке «Не синхронизировано» показывать нечего. Без этого
       // сброса она жила до конца сессии: единственная точка сброса — конец прохода
       // дренажа ниже, до которого пустая очередь не доходит, а хвост мог дожать и
@@ -466,29 +484,26 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
       }
       return;
     }
+    // взятия — раньше выполнений: завершение закрывает задачу, а на закрытой сервер
+    // взятие не пишет и отвечает 200 — «взял и выполнил без сети» осталось бы без
+    // «Взял на себя». Создания они не ждут: взять можно только задачу из выдачи сервера
+    if (ids.isNotEmpty || simple.isNotEmpty) await repo.syncTakes();
     String? firstError;
     for (final id in ids) {
-      var dropped = false;
-      final c = FillController(
-          db: db,
-          api: api,
-          taskId: id,
-          onCreateDropped: (reason) {
-            dropped = true;
-            repo.noticeCreateRefusal(reason);
-          });
+      final c = FillController(db: db, api: api, taskId: id);
       try {
         await c.syncAll(refreshSummary: false);
         // интересен именно отказ сервера (online остался true): обрыв связи и так
         // виден офлайн-баннером, дублировать его текстом ошибки незачем
-        if (firstError == null && c.online && !dropped) {
-          firstError = c.lastSyncError;
-        }
-      } catch (_) {
+        if (firstError == null && c.online) firstError = c.lastSyncError;
+      } on DatabaseException {
         // база могла закрыться прямо под дрейном (выход из аккаунта, смена сервера,
         // 401 → onSessionLost): очереди целы в sqlite и дожмутся следующим входом —
         // тихо прерваться лучше, чем уронить unawaited-цепочку unhandled-исключением
         break;
+      } catch (e, stack) {
+        // ошибка в очереди одной задачи — в журнал; остальные задачи едут дальше
+        ErrorJournal.record(e, stack, kind: ErrorJournal.sync, where: 'fill:$id');
       } finally {
         c.dispose();
       }
@@ -497,10 +512,11 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     // «уедет при связи» обещано и снимку поручения, а не только ответу бланка. После
     // цикла выше: создание задачи — общий барьер, и дренаж бланка его уже дожал.
     try {
-      await SimpleExecutionController.drainAll(db, api,
-          onCreateDropped: repo.noticeCreateRefusal);
-    } catch (_) {
+      await SimpleExecutionController.drainAll(db, api);
+    } on DatabaseException {
       // база закрылась под дренажем (выход из аккаунта) — очереди целы в sqlite
+    } catch (e, stack) {
+      ErrorJournal.record(e, stack, kind: ErrorJournal.sync, where: 'simple');
     }
     // снимки задач (#36914) — последними: создание им барьер (файл к задаче, которой
     // сервер не знает, ехать не может), а цикл выше его только что дожал
@@ -508,8 +524,10 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
       final photoError =
           await TaskFilesController.drainAll(db, api, skip: await db.queues.getCreateTaskIds());
       firstError ??= photoError;
-    } catch (_) {
+    } on DatabaseException {
       // база закрылась под дренажем — очередь цела в sqlite
+    } catch (e, stack) {
+      ErrorJournal.record(e, stack, kind: ErrorJournal.sync, where: 'file');
     }
     // отказ сервера (например, отвергнутое создание) без этого не всплывал бы нигде:
     // у поручения нет экрана бланка, где виден lastSyncError

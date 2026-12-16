@@ -15,9 +15,10 @@ import 'json.dart';
 class HomeLayout {
   final List<HomeBlock> blocks;
 
-  /// Objects the metrics can be broken down by. Sent with every layout so switching the
-  /// shop on the phone is instant and works offline — the values for all of them are
-  /// already here.
+  /// Objects this answer breaks the metrics down by: the ones near the phone and the
+  /// chosen one, or, without coordinates, every place the person may pick. Switching
+  /// among them is instant and works offline — their values are already here; the rest
+  /// of the downloaded catalog has no values in this answer.
   final List<HomeObject> objects;
 
   /// «Сегодня сделано N из M» (#37411, стр. 2) — полоса дня над списком задач.
@@ -26,14 +27,18 @@ class HomeLayout {
   /// при нуле задач на сегодня строка не рисуется.
   final int? todayDone;
   final int? todayTotal;
+  final int? pastCheck;
 
   const HomeLayout(
       {this.blocks = const [],
       this.objects = const [],
       this.todayDone,
-      this.todayTotal});
+      this.todayTotal,
+      this.pastCheck});
 
   bool get isEmpty => blocks.isEmpty;
+
+  bool get canSeePastChecks => pastCheck != 0;
 
   /// True when at least one visible block is broken down by object — that is what makes
   /// the store selector worth showing.
@@ -50,6 +55,7 @@ class HomeLayout {
         objects: jsonList(j['objects'], HomeObject.fromJson),
         todayDone: jsonNum(j['todayDone'])?.toInt(),
         todayTotal: jsonNum(j['todayTotal'])?.toInt(),
+        pastCheck: jsonNum(j['pastCheck'])?.toInt(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -58,6 +64,7 @@ class HomeLayout {
           'objects': objects.map((o) => o.toJson()).toList(),
         if (todayDone != null) 'todayDone': todayDone,
         if (todayTotal != null) 'todayTotal': todayTotal,
+        if (pastCheck != null) 'pastCheck': pastCheck,
       };
 }
 
@@ -149,27 +156,10 @@ class HomeBlock {
     this.news = const [],
   });
 
-  /// Legacy layouts (cached by an older build, or an older server) used one block type
-  /// per drawing style. Map them onto the view so a stale cache still renders.
-  static String _type(Object? raw) {
-    final t = jsonStr(raw) ?? '';
-    return (t == 'kpi' || t == 'chart') ? 'metrics' : t;
-  }
-
-  static String? _view(Map<String, dynamic> j) {
-    final v = jsonStr(j['view']);
-    if (v != null) return v;
-    return switch (jsonStr(j['type'])) {
-      'kpi' => 'tiles',
-      'chart' => 'bars',
-      _ => null,
-    };
-  }
-
   factory HomeBlock.fromJson(Map<String, dynamic> j) => HomeBlock(
         code: jsonStr(j['code']) ?? '',
-        type: _type(j['type']),
-        view: _view(j),
+        type: jsonStr(j['type']) ?? '',
+        view: jsonStr(j['view']),
         byObject: j['byObject'] == true,
         title: jsonStr(j['title']) ?? '',
         subtitle: jsonStr(j['subtitle']),
@@ -192,6 +182,18 @@ class HomeBlock {
           'metrics': metrics.map((m) => m.toJson()).toList(),
         if (news.isNotEmpty) 'news': news.map((n) => n.toJson()).toList(),
       };
+
+  /// When the block's numbers last arrived from outside, for the caption «обновлено …»:
+  /// the oldest among its metrics, because one stalled feed is enough to make the block
+  /// stale. Computed metrics carry no time and do not count; null — nothing to say.
+  DateTime? updatedFor(String? objectId) {
+    DateTime? oldest;
+    for (final m in metrics) {
+      final t = m.timeFor(objectId);
+      if (t != null && (oldest == null || t.isBefore(oldest))) oldest = t;
+    }
+    return oldest;
+  }
 }
 
 /// One number on the home screen. The same entity backs a KPI tile, a column, a point of
@@ -201,8 +203,9 @@ class HomeMetric {
   final String code;
   final String name;
 
-  /// Network-wide value; for a per-object block it is the fallback when the selected
-  /// object has none of its own.
+  /// Network-wide value. A per-object tile does not fall back on it: with an object
+  /// selected the tile shows that object's figure or a dash, and the network number
+  /// rides along only as the labelled «всего» (see [valueFor], [totalFor]).
   final double? value;
 
   /// What the value was before the last update. 1284 чека is neither much nor little on
@@ -225,12 +228,17 @@ class HomeMetric {
   /// `#RRGGBB` from the config, when this particular number should stand out.
   final String? color;
 
-  /// Which task list a tap opens: `open` | `today` | `overdue` | `done`. Null means the
+  /// Which task list a tap opens: `open` | `today` | `overdue` | `acceptance`. Null means the
   /// number leads nowhere — a dashboard figure with no list behind it.
   final String? filter;
 
   /// Per-object values, keyed by object id.
   final Map<String, HomeMetricValue> values;
+
+  /// When an external system last sent the network value (`dataTime` on the server), as
+  /// the server wrote it. Null for a computed metric — the system counts it itself, and
+  /// it is always fresh.
+  final String? time;
 
   const HomeMetric({
     required this.code,
@@ -244,6 +252,7 @@ class HomeMetric {
     this.color,
     this.filter,
     this.values = const {},
+    this.time,
   });
 
   factory HomeMetric.fromJson(Map<String, dynamic> j) {
@@ -258,6 +267,7 @@ class HomeMetric {
             value: jsonNum(m['value']),
             previous: jsonNum(m['previous']),
             target: jsonNum(m['target']),
+            time: jsonStr(m['time']),
           );
         }
       }
@@ -274,6 +284,7 @@ class HomeMetric {
       color: jsonStr(j['color']),
       filter: jsonStr(j['filter']),
       values: byObject,
+      time: jsonStr(j['time']),
     );
   }
 
@@ -288,6 +299,7 @@ class HomeMetric {
         if (unit != null) 'unit': unit,
         if (color != null) 'color': color,
         if (filter != null) 'filter': filter,
+        if (time != null) 'time': time,
         if (values.isNotEmpty)
           'values': [
             for (final e in values.entries)
@@ -296,31 +308,44 @@ class HomeMetric {
                 if (e.value.value != null) 'value': e.value.value,
                 if (e.value.previous != null) 'previous': e.value.previous,
                 if (e.value.target != null) 'target': e.value.target,
+                if (e.value.time != null) 'time': e.value.time,
               }
           ],
       };
 
-  /// The value to show for [objectId]. Falls back to the network figure so a shop with no
-  /// data of its own shows the company number rather than a blank tile.
+  /// The value to show for [objectId]: the object's own figure when an object is
+  /// selected (per-object block), the network one otherwise. An object with no figure of
+  /// its own gets a dash, not the network number — «1.3K» on a shop's tile read as that
+  /// shop's, and its change and plan were then counted against the network as well.
   double? valueFor(String? objectId) =>
-      (objectId == null ? null : values[objectId]?.value) ?? value;
+      objectId == null ? value : values[objectId]?.value;
 
   /// The network-wide figure when it disagrees with the local one — the second half of
-  /// «1 здесь · 6 всего». Null when there is nothing to add: no object selected, no
-  /// network figure, or the two numbers coincide — an executor whose every task is in
-  /// this one shop would otherwise read the same number twice on every tile.
+  /// «1 здесь · 6 всего», and «— здесь · всего 1.3K» for an object with no figure of its
+  /// own. Null when there is nothing to add: no object selected, no network figure, or
+  /// the two numbers coincide — an executor whose every task is in this one shop would
+  /// otherwise read the same number twice on every tile.
   double? totalFor(String? objectId) {
-    if (objectId == null) return null;
-    final here = valueFor(objectId);
-    if (here == null || value == null || here == value) return null;
+    if (objectId == null || value == null) return null;
+    if (valueFor(objectId) == value) return null;
     return value;
   }
 
+  /// Previous value and plan come from the same level as [valueFor]: an object's own
+  /// figure measured against the network's previous or plan gave «−100%» and «0,25% плана»
+  /// for a shop that simply had no history yet.
   double? previousFor(String? objectId) =>
-      (objectId == null ? null : values[objectId]?.previous) ?? previous;
+      objectId == null ? previous : values[objectId]?.previous;
 
   double? targetFor(String? objectId) =>
-      (objectId == null ? null : values[objectId]?.target) ?? target;
+      objectId == null ? target : values[objectId]?.target;
+
+  /// When the shown figure arrived — from the same level as [valueFor]: a write for one
+  /// shop says nothing about how fresh the network number is, and the other way round.
+  DateTime? timeFor(String? objectId) {
+    final raw = objectId == null ? time : values[objectId]?.time;
+    return raw == null ? null : DateTime.tryParse(raw);
+  }
 
   /// The change since the previous value, ready to draw, or null when there is nothing
   /// to say: no setting, no history, or a previous zero that no percentage can describe.
@@ -403,7 +428,10 @@ class HomeMetricValue {
   final double? value;
   final double? previous;
   final double? target;
-  const HomeMetricValue({this.value, this.previous, this.target});
+
+  /// When the external system sent this object's value — see [HomeMetric.time].
+  final String? time;
+  const HomeMetricValue({this.value, this.previous, this.target, this.time});
 }
 
 /// The change of a metric since its previous value, in the form the tile should show it.

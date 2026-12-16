@@ -76,26 +76,15 @@ generate (HypothesisVersion v, HypothesisJob j) {
         zaiApiKey = aiZaiApiKey()
     TO genBody;
 
-    // Ключ доступа — тем же заголовком, что у черновиков задач (AiSettings.aiAuthorization)
-    LOCAL headers = STRING (STRING);
-    headers('Authorization') <- aiAuthorization();
-
-    timeoutHttp() <- codegenTimeoutOrDefault();
-    // Ответ вне 2xx — исключение со статусом, записанным до него; обрыв связи — без статуса
-    statusHttp() <- NULL;
-    TRY {
-        EXTERNAL HTTP POST hypothesisCodeUrl() HEADERS headers PARAMS genBody() TO genResponse;
-    } CATCH {
-        IF statusHttp() = 401 THEN {
-            error(j) <- 'Генератор кода отклонил ключ доступа (HTTP 401): проверьте «Ключ AI-сервиса» в настройках';
-            errorCode(j) <- 'unauthorized';
-        } ELSE {
-            error(j) <- ISTRING[500]('Генератор кода не отвечает по адресу '
-                                     + hypothesisCodeUrl() + ': ' + messageCaughtException());
-            errorCode(j) <- 'unavailable';
-        }
+    // Тем же вызовом, что черновики задач (AiSettings.callAiService): ключ, разбор отказа и
+    // его коды общие — в том числе 504, «модель не уложилась в таймаут сервиса»
+    callAiService(hypothesisCodeUrl(), genBody(), LONG(codegenTimeoutOrDefault()));
+    IF aiCallCode() THEN {
+        error(j) <- aiCallError();
+        errorCode(j) <- aiCallCode();
         RETURN;
     }
+    genResponse() <- aiCallResponse();
 
     TRY {
         IMPORT FROM JSONFILE(genResponse()) TO()
@@ -140,6 +129,13 @@ generate (HypothesisVersion v, HypothesisJob j) {
 //
 // Строка журнала заводится ЗДЕСЬ, до потока: только тут известно, кто нажал. Поток
 // находит её обратно через lastJob — по записанным данным, а не через локаль.
+//
+// «И проверить» — после того как обращение закрыто и применено: проверка (execute)
+// применяет сессию сама, а прогон ведёт своей, — внутри открытого обращения она погасила
+// бы его локали, и строка осталась бы «идёт генерация». Решение «проверять ли» снимается до
+// APPLY в NESTED-локаль: обычная до проверки не доживёт.
+checkAfterGenerate = DATA LOCAL NESTED BOOLEAN ();
+
 runGenerate (HypothesisVersion v, BOOLEAN andRun) {
     // Здесь, у кнопки: иначе отказал бы только констрейнт на коде — в потоке, через минуты
     // и после оплаченного обращения к генератору, строкой ошибки в журнале обращений
@@ -172,13 +168,15 @@ runGenerate (HypothesisVersion v, BOOLEAN andRun) {
             j() <- lastJob(v);
             TRY {
                 generate(v, j());
-                IF andRun AND succeeded(j()) THEN execute(v);
             } CATCH {
                 error(j()) <- ISTRING[500](messageCaughtException());
                 errorCode(j()) <- 'failed';
             }
             finished(j()) <- currentDateTime();
+            checkAfterGenerate() <- TRUE IF andRun AND NOT error(j());
             APPLY;
+            IF checkAfterGenerate() AND NOT canceled() THEN execute(v);
+            checkAfterGenerate() <- NULL;
         }
     }
 

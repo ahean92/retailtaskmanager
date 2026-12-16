@@ -26,7 +26,9 @@ class QuickPreset {
   /// Код шаблона для бланочных типов; у поручения его нет.
   final String? templateCode;
 
-  /// self | pick | byRole — кому назначается создаваемая задача.
+  /// self | pick | byRole | byRule — кому назначается создаваемая задача. byRule —
+  /// исполнителя выбирает сервер по правилам назначения: телефон их не знает и шлёт
+  /// в apiCreateTask признак assignByRule.
   final String assign;
 
   /// Роль на объекте для byRole.
@@ -36,12 +38,17 @@ class QuickPreset {
   final String? priorityId;
 
   /// Чем задача этого пресета будет выполняться (#36872): `fill` — бланк, `simple` —
-  /// фотоотчёт, null — старый сервер признака не шлёт. Кладётся в локальную строку
+  /// фотоотчёт, `none` — открывать нечем. Кладётся в локальную строку
   /// задачи при создании, поэтому поручение, созданное без связи, открывается своим
   /// экраном сразу — не дожидаясь, пока сервер подтвердит создание и вернёт задачу.
   final String? executionKind;
   final bool requirePhoto;
   final bool requireComment;
+
+  /// Приёмка задачи из пресета — код AcceptancePolicy (byType | required | notRequired),
+  /// уезжает в apiCreateTask как есть. null — переопределения нет, и задача идёт
+  /// «как у типа».
+  final String? acceptance;
 
   const QuickPreset({
     required this.code,
@@ -56,6 +63,7 @@ class QuickPreset {
     this.executionKind,
     this.requirePhoto = false,
     this.requireComment = false,
+    this.acceptance,
   });
 
   factory QuickPreset.fromJson(Map<String, dynamic> j) => QuickPreset(
@@ -71,6 +79,7 @@ class QuickPreset {
         executionKind: jsonStr(j['executionKind']),
         requirePhoto: j['requirePhoto'] == true,
         requireComment: j['requireComment'] == true,
+        acceptance: jsonStr(j['acceptance']),
       );
 
   /// Одной строкой под названием: кому уйдёт задача и нужно ли фото — те же два
@@ -81,6 +90,7 @@ class QuickPreset {
           'self' => 'себе',
           'pick' => 'исполнитель из списка',
           'byRole' => 'по роли на объекте',
+          'byRule' => 'по правилу назначения',
           _ => assign,
         },
         if (requirePhoto) 'нужно фото',
@@ -88,7 +98,7 @@ class QuickPreset {
 }
 
 /// Шаблон целиком, как его отдаёт apiTemplates: поля с уже разложенными по ним
-/// вариантами и колонками. Состав полей — тот же, что в apiExecutionFields, поэтому
+/// вариантами и колонками. Состав полей — тот же, что в агрегате бланка, поэтому
 /// модели бланка (FillField и компания) переиспользованы как есть.
 class PresetTemplate {
   final String code;
@@ -104,7 +114,7 @@ class PresetTemplate {
   final List<FillField> fields;
 
   /// Сырые куски ответа apiTemplates — ими сеется fill_cache проверки, создаваемой на
-  /// месте (#36716). Состав ключей у apiTemplates и apiExecutionFields/Options/Columns
+  /// месте (#36716). Состав ключей у apiTemplates и fields/options/columns агрегата
   /// совпадает намеренно, поэтому FillController читает посеянный кэш тем же парсером,
   /// что и обычный, — «взять шаблон не от задачи» сводится к другому источнику JSON.
   final List<Map<String, dynamic>> fieldsRaw;
@@ -128,23 +138,8 @@ class PresetTemplate {
     final fieldsRaw = jsonMaps(j['fields']);
     final optionsRaw = jsonMaps(j['options']);
     final columnsRaw = jsonMaps(j['columns']);
-    final fields = fieldsRaw.map(FillField.fromJson).toList();
-    final options = optionsRaw.map(FillOption.fromJson).toList();
-    final columns = columnsRaw.map(FillColumn.fromJson).toList();
-    // та же раскладка, что в FillController.load: варианты и колонки — по коду поля
-    final byOpt = <String, List<FillOption>>{};
-    for (final o in options) {
-      (byOpt[o.fieldCode] ??= []).add(o);
-    }
-    final byCol = <String, List<FillColumn>>{};
-    for (final c in columns) {
-      (byCol[c.fieldCode] ??= []).add(c);
-    }
-    for (final f in fields) {
-      f.options = byOpt[f.code] ?? const [];
-      final cols = byCol[f.code] ?? const <FillColumn>[];
-      f.columns = [...cols]..sort((a, b) => a.colIndex.compareTo(b.colIndex));
-    }
+    // та же сборка, что у бланка задачи (assembleFillFields): строк у шаблона нет
+    final fields = assembleFillFields(fieldsRaw, optionsRaw, columnsRaw, const []);
     return PresetTemplate(
       code: j['code']?.toString() ?? '',
       version: jsonInt(j['version']),
@@ -236,7 +231,8 @@ class PresetDraft {
   });
 
   /// Кому уйдёт задача. NULL при политике self — сервер сам назначит на создателя,
-  /// и это надёжнее, чем пересылать ему его же идентификатор.
+  /// и это надёжнее, чем пересылать ему его же идентификатор; при byRule — исполнителя
+  /// выберет сервер по правилам назначения.
   Performer? assignee(QuickCreateData data) {
     switch (preset.assign) {
       case 'pick':
@@ -273,6 +269,7 @@ class PresetDraft {
     if (name.trim().isEmpty) return 'Укажите название';
     switch (preset.assign) {
       case 'self':
+      case 'byRule':
         break;
       case 'pick':
         if (assignee(data) == null) return 'Выберите исполнителя';

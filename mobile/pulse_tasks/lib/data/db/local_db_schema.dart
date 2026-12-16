@@ -14,7 +14,7 @@ class LocalDbSchema {
         id TEXT PRIMARY KEY,
         clientId TEXT,
         name TEXT, description TEXT, object TEXT, objectId TEXT, address TEXT,
-        type TEXT, typeId TEXT,
+        placeId TEXT, type TEXT, typeId TEXT,
         status TEXT, statusId TEXT, nextStatusesJson TEXT,
         closedAt TEXT, closedScope INTEGER,
         executionKind TEXT, requirePhoto INTEGER,
@@ -45,8 +45,6 @@ class LocalDbSchema {
         statusName TEXT,
         createdAt TEXT NOT NULL
       )''');
-    await _createChecklistTables(db);
-    await _createPhotoTable(db);
     await _createFillTables(db);
     await _createHomeTable(db);
     await _createPlaceTable(db);
@@ -65,6 +63,7 @@ class LocalDbSchema {
     await _createCatalogTable(db);
     await _createChatTables(db);
     await _createRouteTable(db);
+    await _createClientErrorsTable(db);
   }
 
   /// Текущая версия схемы — версия последней миграции: одно место с номером, и
@@ -116,6 +115,11 @@ class LocalDbSchema {
     _Migration(36, _v36),
     _Migration(37, _createChatTables),
     _Migration(38, _createRouteTable),
+    _Migration(39, _v39),
+    _Migration(40, _v40),
+    _Migration(41, _createClientErrorsTable),
+    _Migration(42, _dropChecklistTables),
+    _Migration(43, _v43),
   ];
 
   static Future<void> onUpgrade(Database db, int oldV, int newV) async {
@@ -458,6 +462,24 @@ class LocalDbSchema {
       )''');
   }
 
+  /// v41: журнал ошибок приложения, ждущих отправки на сервер (ErrorJournal).
+  /// sig — подпись для склейки одинаковых ошибок (ErrorsDao.add).
+  static Future<void> _createClientErrorsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS client_errors (
+        id TEXT PRIMARY KEY,
+        sig TEXT NOT NULL,
+        at TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        place TEXT,
+        message TEXT NOT NULL,
+        stack TEXT,
+        count INTEGER NOT NULL DEFAULT 1
+      )''');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS client_errors_sig ON client_errors(sig)');
+  }
+
   /// v18: фото задачи — очередью и во множественном числе (#36914).
   ///
   /// Кадр, снятый при создании, и кадр, досланный к готовой задаче, — одно и то же
@@ -546,6 +568,9 @@ class LocalDbSchema {
     await db.execute('ALTER TABLE fill_photos_v6 RENAME TO fill_photos');
   }
 
+  /// v2 и v3 — таблицы прежнего движка чек-листов. Их заменили fill_*, и ни чтения, ни
+  /// записи в них больше нет: новая база их не создаёт, у старой они уходят в v42.
+  /// Сами миграции остаются — цепочка с v1 проходит через них.
   static Future<void> _createChecklistTables(Database db) async {
     await db.execute('''
       CREATE TABLE checklist_cache (
@@ -572,6 +597,27 @@ class LocalDbSchema {
         createdAt TEXT NOT NULL,
         PRIMARY KEY (taskId, si, ii)
       )''');
+  }
+
+  /// v43: ключ телефона у группы, созданной с телефона (`clientId` из apiChats, #38158).
+  /// NULL у прежних строк честен до следующей синхронизации списка. Гвард — как у v40:
+  /// v37 этим же обновлением создаёт таблицу уже с колонкой.
+  static Future<void> _v43(Database db) async {
+    if (await _hasTable(db, 'chat_cache') &&
+        !await _hasColumn(db, 'chat_cache', 'clientId')) {
+      await db.execute('ALTER TABLE chat_cache ADD COLUMN clientId TEXT');
+    }
+  }
+
+  /// v42: убрать таблицы прежнего движка чек-листов вместе с тем, что в них осталось.
+  static Future<void> _dropChecklistTables(Database db) async {
+    for (final t in const [
+      'checklist_cache',
+      'checklist_outbox',
+      'checklist_photos'
+    ]) {
+      await db.execute('DROP TABLE IF EXISTS $t');
+    }
   }
 
   static Future<void> _createFillTables(Database db) async {
@@ -837,7 +883,7 @@ class LocalDbSchema {
   /// у двух сообщений одной секунды время одинаковое, а id разный (см. ChatApi).
   /// Цитата ответа и вложение лежат в строке сообщения развёрнуто: replyTo{id,
   /// author, text} и file{name, image} приходят из ответа целиком и отдельно не
-  /// запрашиваются.
+  /// запрашиваются. chat_cache.clientId (v43) — ключ группы, созданной с телефона.
   static Future<void> _createChatTables(Database db) async {
     await db.execute('''
       CREATE TABLE chat_cache (
@@ -855,7 +901,8 @@ class LocalDbSchema {
         lastAt TEXT,
         lastText TEXT,
         lastPhoto INTEGER NOT NULL DEFAULT 0,
-        today TEXT
+        today TEXT,
+        clientId TEXT
       )''');
     await db.execute('''
       CREATE TABLE chat_message_cache (
@@ -902,7 +949,9 @@ class LocalDbSchema {
   /// simple_photos повторяет fill_photos: idx в ключе, path = NULL — намерение
   /// «стереть все на сервере», uploaded — снимок уже там (файл остаётся на диске,
   /// это единственная копия до следующей синхронизации списка), clientId (#37348) —
-  /// ключ идемпотентности, тем же приёмом, что у fill_photos.
+  /// ключ идемпотентности, serverIdx (v39) — под каким индексом снимок лежит на
+  /// сервере; тем же приёмом, что у fill_photos. simple_photo_deletes — удаления
+  /// отдельных кадров по серверному индексу, как fill_photo_deletes.
   static Future<void> _createSimpleTables(Database db) async {
     await db.execute('''
       CREATE TABLE simple_cache (
@@ -912,9 +961,10 @@ class LocalDbSchema {
       CREATE TABLE simple_photos (
         taskId TEXT NOT NULL, idx INTEGER NOT NULL,
         path TEXT, uploaded INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL,
-        clientId TEXT,
+        clientId TEXT, serverIdx INTEGER,
         PRIMARY KEY (taskId, idx)
       )''');
+    await _createSimplePhotoDeletes(db);
     // комментарий на выполнении один — одна строка на задачу, последняя правка
     // затирает предыдущую (REPLACE): отправлять промежуточные редакции незачем
     await db.execute('''
@@ -929,6 +979,40 @@ class LocalDbSchema {
       CREATE TABLE simple_finish_outbox (
         taskId TEXT PRIMARY KEY, createdAt TEXT NOT NULL, lat REAL, lon REAL
       )''');
+  }
+
+  static Future<void> _createSimplePhotoDeletes(Database db) async {
+    await db.execute('''
+      CREATE TABLE simple_photo_deletes (
+        taskId TEXT NOT NULL, serverIdx INTEGER NOT NULL, createdAt TEXT NOT NULL,
+        PRIMARY KEY (taskId, serverIdx)
+      )''');
+  }
+
+  /// v39: удаление одного снимка фотоотчёта — то, что у пункта бланка есть с v24:
+  /// серверный индекс своего кадра и очередь удалений по нему. Снимки, уехавшие до
+  /// этой версии, индекса не знают (NULL) — его раздаст сверка с `photoIndexes`.
+  /// Гварды — по прецеденту v30: v17 этим же обновлением создаёт таблицы уже в новой
+  /// форме, а база тестовых сценариев может жить без них.
+  static Future<void> _v39(Database db) async {
+    if (!await _hasTable(db, 'simple_photos')) return;
+    if (!await _hasColumn(db, 'simple_photos', 'serverIdx')) {
+      await db.execute('ALTER TABLE simple_photos ADD COLUMN serverIdx INTEGER');
+    }
+    if (!await _hasTable(db, 'simple_photo_deletes')) {
+      await _createSimplePhotoDeletes(db);
+    }
+  }
+
+  /// v40: место задачи (`placeId` из apiTasks) — магазин для задачи на его оборудовании.
+  /// Список, открытый с плитки главной, сужается по месту, как плитка считает «здесь».
+  /// NULL у прежних строк честен: до следующей синхронизации фильтр сравнивает objectId,
+  /// как раньше.
+  static Future<void> _v40(Database db) async {
+    if (await _hasTable(db, 'tasks') &&
+        !await _hasColumn(db, 'tasks', 'placeId')) {
+      await db.execute('ALTER TABLE tasks ADD COLUMN placeId TEXT');
+    }
   }
 
   // pending, not-yet-synced table cell edits, keyed by (task, field, row, column)

@@ -5,6 +5,7 @@ LOCAL gExecutor = STRING ();
 
 gSupervisor() <- r'';
 gAdmin() <- r'';
+gExecutor() <- r'';
 
 IF StoreTask.rightsGrantedOnStart() THEN gGranted() <- r'1'; ELSE gGranted() <- r'0';
 FOR UserRole r = userRoleSID(r'supervisor') DO {
@@ -15,6 +16,7 @@ FOR UserRole r = userRoleSID(r'supervisor') DO {
     IF StoreTask.editTemplates(r) THEN gSupervisor() <- gSupervisor() + r'T';
     IF StoreTask.editSettings(r) THEN gSupervisor() <- gSupervisor() + r'S';
     IF StoreTask.seeAllTasks(r) THEN gSupervisor() <- gSupervisor() + r'V';
+    IF StoreTask.seePastChecks(r) THEN gSupervisor() <- gSupervisor() + r'P';
 }
 FOR UserRole r = systemAdminRole() DO {
     IF StoreTask.seeAllTasks(r) THEN gAdmin() <- gAdmin() + r'V';
@@ -24,8 +26,10 @@ FOR UserRole r = systemAdminRole() DO {
     IF StoreTask.editTemplates(r) THEN gAdmin() <- gAdmin() + r'T';
     IF StoreTask.editSettings(r) THEN gAdmin() <- gAdmin() + r'S';
     IF StoreTask.seeCoordinates(r) THEN gAdmin() <- gAdmin() + r'G';
+    IF StoreTask.seePastChecks(r) THEN gAdmin() <- gAdmin() + r'P';
 }
 FOR UserRole r = userRoleSID(r'executor') DO {
+    IF StoreTask.seePastChecks(r) THEN gExecutor() <- gExecutor() + r'P';
     IF StoreTask.seeAllTasks(r) OR StoreTask.assignExecutor(r) OR StoreTask.closeForeignTask(r)
         OR StoreTask.createTaskBatch(r) OR StoreTask.editTemplates(r)
         OR StoreTask.editSettings(r) OR StoreTask.seeCoordinates(r)

@@ -335,6 +335,15 @@ void main() {
         ));
         await _settle(tester);
         expect(find.text('Маршрут на сегодня: пройдено 0 из 3'), findsOneWidget);
+        // шапка главной уезжает с прокруткой, а не режет блоки своим краем
+        for (final head in [
+          find.text('Сегодня'),
+          find.byKey(const Key('home-route')),
+        ]) {
+          expect(find.descendant(of: find.byType(Scrollable), matching: head),
+              findsOneWidget,
+              reason: '$head — в прокрутке вместе с блоками');
+        }
         await tester.tap(find.byKey(const Key('home-route')));
         await _settle(tester);
         expect(find.text('Мой маршрут'), findsOneWidget);

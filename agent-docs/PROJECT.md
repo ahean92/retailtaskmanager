@@ -69,7 +69,7 @@ MITE (телеметрия оборудования живёт там, сюда 
 | Роль на объекте | `ObjectRole` | `task/ObjectRole` | «директор магазина», «региональный»: кто отвечает за объект |
 | Тип, статус, приоритет, метка | `TaskType`, `TaskStatus`, `TaskPriority`, `TaskTag` | `task/StoreTask*` | справочники; тип определяет, чем задача выполняется |
 | Выполнение | `Execution` | `task/Execution` | одна попытка выполнить задачу; у задачи их может быть несколько |
-| Заполнение | `Filling : Execution` | `fillable/Filling` | выполнение по бланку: ответы на поля шаблона |
+| Заполнение | `Filling : Execution` | `fillable/FillingValue` | выполнение по бланку: ответы на поля шаблона |
 | Фотоотчёт | `SimpleExecution : Execution` | `corrective/SimpleExecution` | выполнение без бланка: снимки и комментарий |
 | Шаблон, раздел, поле, колонка | `Template`, `Section`, `Field`, `Column` | `fillable/` | бланк: что спрашивать и как оценивать |
 | Строка | `FillRow` | `fillable/FillRow` | строка табличного поля внутри заполнения |
@@ -93,7 +93,8 @@ MITE (телеметрия оборудования живёт там, сюда 
 1. **Создание** — руками в бэк-офисе, с телефона (`apiCreateTask`, в том числе офлайн),
    по графику (`SchedulePlan`), из внешней заявки, из черновика AI, корректирующей по
    замечанию проверки. Телефон адресует задачу своим UUID (`clientId`), сервер — номером
-   `ST000123`; обе формы принимает `taskByAnyId`.
+   `ST00000123` (выданные до расширения счётчика — `ST000123`); обе формы принимает
+   `taskByAnyId`.
 2. **Назначение и взятие.** `assignedTo` — на человека или подразделение; видимость
    считается с учётом иерархии. `takenBy` — отдельный факт «кто взял на себя»: это
    координация, а не замок, и переназначение его сбрасывает (`task/StoreTaskTakeover`).
@@ -130,6 +131,12 @@ MITE (телеметрия оборудования живёт там, сюда 
   критичное поле делает проверку непройденной при любом проценте.
 - **Несоответствие** — вариант с отметкой либо число вне нормы. По нему требуются фото и
   комментарий, если так настроено поле, и заводится корректирующая задача.
+- **Корректирующая: кому и к какому сроку.** Исполнитель — тот, у кого на объекте роль
+  «Роль для устранения» из шаблона: так устранение отдают магазину. Без роли в шаблоне —
+  исполнитель исходной задачи, то есть проверяющий, нашедший замечание. Срок — «Срок
+  устранения, дн.» шаблона от дня создания самой корректирующей (не от начала проверки:
+  заведённая из реестра в конце месяца иначе рождалась бы просроченной); без него —
+  норматив типа «Корректирующее действие», тоже от сегодня (`Corrective.createCorrective`).
 - **Итог фиксируется.** При завершении результат записывается снимком (`resultRecorded`),
   и дальнейшие правки шаблона, весов и справочников прошлое не меняют. У каждого узла
   расчёта две ветки: `live*` считает по текущим настройкам, публичное имя отдаёт записанное.
@@ -150,7 +157,7 @@ MITE (телеметрия оборудования живёт там, сюда 
 |---|---|---|
 | Участие | `participant(Task, User)` в `StoreTaskCore` | назначенный с учётом иерархии, автор, наблюдатель, принимающий |
 | Видимость в бэк-офисе | `taskVisible` в `StoreTaskAccess` | администратор, право «видеть все», участник |
-| Права роли | `StoreTaskAccess`, `GeoPolicy` | видеть все задачи, назначать, закрывать чужую, править шаблоны и настройки, видеть координаты, работать без геолокации |
+| Права роли | `StoreTaskRights`, `StoreTaskAccess`, `GeoPolicy` | видеть все задачи, назначать, закрывать чужую, править шаблоны и настройки, видеть координаты, массовое создание задач, администрировать интеграции (заявки, карантин, устройства, ручки подбора для AI), работать без геолокации |
 | Переходы статуса | `StoreTaskWorkflow` | матрица «роль × тип × из статуса × в статус» |
 | Гварды ручек API | `api/ApiCommon` | `canTouch` — назначенный, `canView` — ещё и принимающий, участник — для переписки и файлов |
 | Геолокация | `GeoPolicy`, `Execution` | обязан ли исполнитель работать по координатам; признаки «не на объекте» |
@@ -172,19 +179,28 @@ MITE (телеметрия оборудования живёт там, сюда 
 - отказ чтения — код и тело `{"error", "message"}`: 401 `locked`, 403 `notPerformer` /
   `forbidden`, 404 `notFound`; мутация отказывает исключением;
 - повтор запроса безопасен: у задачи, файла, комментария, снимка и строки есть ключ
-  клиента, уникальность которого и есть идемпотентность.
+  клиента, уникальность которого и есть идемпотентность;
+- действие из очереди телефона несёт `delay` — сколько секунд назад оно сделано: история и
+  лента задачи хранят «сделано на телефоне» рядом с временем сервера (`task/ActionTime`).
 
 | Группа | Модуль | Ручки |
 |---|---|---|
-| Задачи | `StoreTaskApi` | `apiCurrentUser`, `apiTasks`, `apiStatuses`, `apiSetStatus`, `apiCreateTask`, `apiTakeTask`, `apiReleaseTask`, `apiNearbyObjects` |
-| Бланк, чтение | `FillReadApi`, `RowSubjectsApi` | `apiExecutionInfo`, `…Fields`, `…Options`, `…Columns`, `…Rows`, `apiRowSubjects` |
+| Задачи | `StoreTaskApi` | `apiCurrentUser`, `apiNearbyObjects`, `apiStatuses`, `apiSetStatus` |
+| Список задач | `TaskListApi` | `apiTasks` |
+| Создание задачи | `TaskCreateApi` | `apiCreateTask` |
+| Взятие задачи | `TaskTakeApi` | `apiTakeTask`, `apiReleaseTask` |
+| Бланк, чтение | `FillReadApi`, `RowSubjectsApi` | `apiExecutionInfo`, `apiExecutionBundle`, `apiFieldPhoto`, `apiRowSubjects` |
 | Бланк, запись | `FillWriteApi` | `apiStartExecution`, `apiSetField`, `apiSetCell`, `apiAddRow`, `apiDeleteRow`, `apiSetFieldPhoto`, `apiDeleteFieldPhoto`, `apiSetResolution`, `apiFinishExecution` |
-| Фотоотчёт | `SimpleApi` | `apiStartSimple`, `apiSimpleInfo`, `apiSetSimplePhoto`, `apiSetSimpleComment`, `apiFinishSimple` |
+| Фотоотчёт | `SimpleApi` | `apiStartSimple`, `apiSimpleInfo`, `apiSetSimplePhoto`, `apiDeleteSimplePhoto`, `apiSimplePhoto`, `apiSetSimpleComment`, `apiFinishSimple` |
 | Приёмка | `AcceptanceApi` | `apiAcceptTask`, `apiReturnTask` |
+| Оспаривание итога | `DisputeApi` | `apiDisputeExecution` — телефон пока не зовёт |
 | Переписка и файлы | `TaskCommentApi`, `TaskFileApi`, `TaskWatcherApi` | лента комментариев, файлы задачи, подписка |
+| Чат | `ChatApi` | `apiChatInfo`, `apiChats`, `apiChatMessages`, `apiAddChatMessage`, `apiMarkChatRead`, `apiMarkChatDelivered`, `apiChatFile`, `apiChatContacts`, `apiSetChatMuted`, `apiCreateGroupChat`, `apiAddChatMember`, `apiLeaveChat`, `apiChatMembers`, `apiCreateTaskFromMessage` |
+| Маршрут | `RouteApi` | `apiRoute`, `apiBuildRoute`, `apiRouteOrder` |
 | Главная и создание | `HomeApi`, `QuickActionApi`, `BrandingApi` | блоки главной, объекты, пресеты, шаблоны, исполнители, оформление |
 | Уведомления | `NotificationApi`, `DeviceApi` | лента, отметка прочтения, регистрация устройства |
-| AI | `AiTaskApi`, `AiSearchApi` | черновик задачи по тексту и поиск для него |
+| Журнал ошибок телефона | `ClientErrorApi` | `apiClientErrors` |
+| AI | `AiTaskApi`, `AiSearchApi` | черновик задачи по тексту; ручки подбора — отладка выбора модели, с правом «Администрировать интеграции» |
 | Внешние системы | `intake/TaskIntakeApi` | `apiTaskRequest` |
 
 Ручка — общий код для телефона и для всех, кто его повторяет: изменение её ответа
@@ -220,8 +236,8 @@ MITE (телеметрия оборудования живёт там, сюда 
 | Задание | Действие | Когда |
 |---|---|---|
 | «ESB:Задачи — задачи по графику» | `generateAll` | раз в сутки, 00:30 |
-| «ESB:Задачи — очистка журналов» | `cleanLogs` | раз в сутки, 02:30 |
-| «ESB:Задачи — уведомления по срокам» | `processNotifications` | раз в сутки, 07:00 |
+| «ESB:Задачи — очистка журналов» | `cleanLogs` | раз в сутки, 02:30: журналы координат, AI-запросов и уведомлений, прогоны гипотез |
+| «ESB:Задачи — уведомления по срокам» | `processNotifications` | раз в сутки, 07:00; четыре части (срок завтра, просрочки, подписчики, эскалация) — каждая своей транзакцией |
 | «ESB:Задачи — отправка уведомлений» | `processDeliveries` | каждые 15 секунд |
 | «ESB:Задачи — гипотезы по расписанию» | `runDue` | каждые 15 минут, если хост подключил гипотезы |
 
@@ -237,8 +253,9 @@ OpenAI-совместимому протоколу, поэтому движок 
 **`mobile/pulse_tasks/`** — Flutter-клиент, работающий без связи. Локальная база SQLite,
 очереди отправки, синхронизация при появлении сети; форму бланка клиент рисует по схеме
 из API, поэтому новый шаблон не требует пересборки. Слои: `lib/data` (клиент API,
-локальная база, очереди, контроллеры), `lib/models`, `lib/ui`. Модульные тесты — `test/`,
-сквозные — `integration_test/`.
+локальная база, очереди, контроллеры), `lib/models`, `lib/ui`. Модульные тесты — `test/`
+(ответы сервера — записанные с 6.2, `test/fixtures`), сквозные с сервером — `test_e2e/`,
+на устройстве — `integration_test/`.
 
 Оба сателлита меняются только по своей задаче.
 
@@ -292,7 +309,8 @@ OpenAI-совместимому протоколу, поэтому движок 
   стенд в `POST /eval/action`, ответ — JSON `ok` / `checks` / `failures`. Обёртки
   `run-*.ps1` возвращают код 0 или 1. Синтетические данные тестов носят префикс `ZZZ`.
 - **Ручные сценарии приёмки** — `docs/mvp/test-scenarios.md`.
-- **Клиент** — `flutter test` и `integration_test/` в `mobile/pulse_tasks`.
+- **Клиент** — `flutter test`, `test_e2e/` (`scripts/e2e62.ps1`) и `integration_test/` в
+  `mobile/pulse_tasks`, см. его README.
 - **Сервис** — `pytest` в `ai-service/tests`; согласованность настроек — `scripts/tests/ai_env_check.py`.
 - **Бандлы** — `scripts/check-bundle-keys.sh`: ключи кода против файлов подписей.
 - **Редакции шаблона** — `scripts/check-template-copy.sh`: у каждого `DATA`-свойства шаблона,
@@ -305,7 +323,7 @@ OpenAI-совместимому протоколу, поэтому движок 
 | Вопрос | Куда |
 |---|---|
 | Как устроена задача | `task/StoreTaskCore.lsf`, затем `task/Execution.lsf` |
-| Как считается оценка | `fillable/Filling.lsf`, `fillable/ScoreBy*.lsf`, `scripts/tests/scoring_check.lsf` |
+| Как считается оценка | `fillable/FillingScore.lsf` (живой расчёт), `fillable/FillingResult.lsf` (записанный итог), `fillable/ScoreBy*.lsf`, `scripts/tests/scoring_check.lsf` |
 | Что отдаёт телефону ручка | `api/ApiCommon.lsf`, затем модуль ручки; на стороне клиента — `mobile/pulse_tasks/lib/data/api/` |
 | Какие модули входят в сборку | `StoreTaskStandalone.lsf` → `storeTasks/StoreTaskLib.lsf` → `StoreTask*Lib.lsf` |
 | Почему решено так | шапка модуля, затем `docs/mvp/<тема>-design.md` |

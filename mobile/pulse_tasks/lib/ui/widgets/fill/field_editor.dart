@@ -11,11 +11,15 @@ import '../../theme.dart';
 /// ([readOnly], #36778) их нет: экран просмотра отдаёт плитке только поле, и редактор
 /// рисует значение, а не контрол. Собирает их FillFieldTile из своих параметров.
 class FieldActions {
-  final void Function(String optionCode)? onOption;
+  /// null — ответ снят (повторное нажатие выбранного варианта).
+  final void Function(String? optionCode)? onOption;
   final void Function(double? value)? onNumber;
   final void Function(String? text)? onText;
   final void Function(bool? value)? onBool;
   final VoidCallback? onDatePick;
+
+  /// Стереть дату поля. null — кнопки «очистить» нет (просмотр).
+  final VoidCallback? onDateClear;
   final VoidCallback? onScan;
   final VoidCallback? onPhoto;
 
@@ -45,6 +49,10 @@ class FieldActions {
   /// Снимок поля с сервера (просмотр прошлой проверки): миниатюра для галереи,
   /// полный размер по тапу. null — сетевых фото у этого экрана нет.
   final Future<File?> Function(int index, {required bool thumb})? photoLoader;
+
+  /// Байты снимка с сервера не декодировались — стереть его из кэша экрана, чтобы
+  /// следующий показ скачал заново. null — стирать нечего.
+  final void Function(int index)? onPhotoBroken;
   final bool readOnly;
 
   const FieldActions({
@@ -53,6 +61,7 @@ class FieldActions {
     this.onText,
     this.onBool,
     this.onDatePick,
+    this.onDateClear,
     this.onScan,
     this.onPhoto,
     this.onPhotoSource,
@@ -67,6 +76,7 @@ class FieldActions {
     this.onRef,
     this.onRefSearch,
     this.photoLoader,
+    this.onPhotoBroken,
     this.readOnly = false,
   });
 }
@@ -85,9 +95,18 @@ abstract class FillFieldEditor {
   Widget input(BuildContext context, FillField f, FieldActions actions);
 }
 
-/// Число без хвоста «.0»: «6», но «6.5».
-String trimNum(double v) =>
-    v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+/// Число без хвоста «.0»: «6», но «6.5». Бесконечность, NaN и огромное — как есть:
+/// toInt на них бросает или врёт, а вставить «1e999» в ячейку можно.
+String trimNum(double v) => v.abs() < 1e15 && v == v.roundToDouble()
+    ? v.toInt().toString()
+    : v.toString();
+
+/// Запас докрутки к курсору у поля ввода бланка. Пока идёт набор, страница идёт
+/// под кнопкой «Готово» над клавиатурой (FillScreen), и Scaffold отдаёт высоту
+/// кнопки телу нижним отступом MediaQuery. Без него докрутка останавливает поле у
+/// самой клавиатуры, за кнопкой. В остальное время отступ нулевой, запас обычный.
+EdgeInsets fillScrollPadding(BuildContext context) => EdgeInsets.fromLTRB(
+    20, 20, 20, 20 + MediaQuery.paddingOf(context).bottom);
 
 /// Значение в просмотре — крупно; [warn] — замечание, красным.
 Widget fieldValue(String text, {bool warn = false}) => Text(

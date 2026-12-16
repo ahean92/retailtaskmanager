@@ -42,7 +42,7 @@ class _Server {
   /// и даты добавляет свои.
   List<Map<String, Object?>> columns = _columns;
 
-  /// Строки плоским ответом apiExecutionRows — и им же внутри агрегата открытия.
+  /// Строки плоским списком, как их отдаёт агрегат открытия (rows).
   List<Map<String, dynamic>> get rowsOut {
     final out = <Map<String, dynamic>>[];
     var i = 0;
@@ -173,12 +173,6 @@ class _Server {
                 'finished': false,
               }
             ]));
-          // columns/rows отдельными ручками остаются: тест проверяет сервер
-          // именно ими (итоги и ячейки), а не только через агрегат открытия
-          case 'apiExecutionColumns':
-            return okJson(jsonEncode(columns));
-          case 'apiExecutionRows':
-            return okJson(jsonEncode(rowsOut));
           case 'apiExecutionBundle':
             return okJson(bundleJson(
               info: {
@@ -517,7 +511,7 @@ void main() {
       ],
     );
     final f = fields.single;
-    expect(f.cellValue(f.rows.single, f.columns.last), 50);
+    expect(f.rows.single.cellValue(f.columns.last), 50);
   });
 
   // ===== очередь строк =====
@@ -827,22 +821,24 @@ void main() {
             field: _tableField(cols, [
               _row({'fact': 1})
             ], allowManual: allowManual),
-            onOption: (_) {},
-            onNumber: (_) {},
-            onText: (_) {},
-            onBool: (_) {},
-            onDatePick: () {},
-            onScan: () {},
             onComment: (_) {},
-            onPhoto: () {},
-            onRemovePhoto: () {},
-            onDeleteShot: (_) {},
-            onCell: (_, __, ___) {},
-            onAddRow: (_, __, {code}) async => null,
-            onDeleteRow: (_) {},
-            onRowSubjectSearch: (_, {allItems = false}) async => const [],
-            onRef: (_, __) {},
-            onRefSearch: (_) async => const [],
+            actions: FieldActions(
+              onOption: (_) {},
+              onNumber: (_) {},
+              onText: (_) {},
+              onBool: (_) {},
+              onDatePick: () {},
+              onScan: () {},
+              onPhoto: () {},
+              onRemovePhoto: () {},
+              onDeleteShot: (_) {},
+              onCell: (_, __, ___) {},
+              onAddRow: (_, __, {code}) async => null,
+              onDeleteRow: (_) {},
+              onRowSubjectSearch: (_, {allItems = false}) async => const [],
+              onRef: (_, __) {},
+              onRefSearch: (_) async => const [],
+            ),
           ),
         ),
       ));
@@ -874,22 +870,24 @@ void main() {
       home: Scaffold(
         body: FillFieldTile(
           field: _tableField(cols, [_row({})], allowManual: true),
-          onOption: (_) {},
-          onNumber: (_) {},
-          onText: (_) {},
-          onBool: (_) {},
-          onDatePick: () {},
-          onScan: () {},
           onComment: (_) {},
-          onPhoto: () {},
-          onRemovePhoto: () {},
-          onDeleteShot: (_) {},
-          onCell: (_, __, ___) {},
-          onAddRow: (_, __, {code}) async => null,
-          onDeleteRow: (_) {},
-          onRowSubjectSearch: (_, {allItems = false}) async => const [],
-          onRef: (_, __) {},
-          onRefSearch: (_) async => const [],
+          actions: FieldActions(
+            onOption: (_) {},
+            onNumber: (_) {},
+            onText: (_) {},
+            onBool: (_) {},
+            onDatePick: () {},
+            onScan: () {},
+            onPhoto: () {},
+            onRemovePhoto: () {},
+            onDeleteShot: (_) {},
+            onCell: (_, __, ___) {},
+            onAddRow: (_, __, {code}) async => null,
+            onDeleteRow: (_) {},
+            onRowSubjectSearch: (_, {allItems = false}) async => const [],
+            onRef: (_, __) {},
+            onRefSearch: (_) async => const [],
+          ),
         ),
       ),
     ));
@@ -913,22 +911,24 @@ void main() {
       home: Scaffold(
         body: FillFieldTile(
           field: _tableField(cols, [_row({})], allowManual: true),
-          onOption: (_) {},
-          onNumber: (_) {},
-          onText: (_) {},
-          onBool: (_) {},
-          onDatePick: () {},
-          onScan: () {},
           onComment: (_) {},
-          onPhoto: () {},
-          onRemovePhoto: () {},
-          onDeleteShot: (_) {},
-          onCell: (_, __, v) => sent.add(v),
-          onAddRow: (_, __, {code}) async => null,
-          onDeleteRow: (_) {},
-          onRowSubjectSearch: (_, {allItems = false}) async => const [],
-          onRef: (_, __) {},
-          onRefSearch: (_) async => const [],
+          actions: FieldActions(
+            onOption: (_) {},
+            onNumber: (_) {},
+            onText: (_) {},
+            onBool: (_) {},
+            onDatePick: () {},
+            onScan: () {},
+            onPhoto: () {},
+            onRemovePhoto: () {},
+            onDeleteShot: (_) {},
+            onCell: (_, __, v) => sent.add(v),
+            onAddRow: (_, __, {code}) async => null,
+            onDeleteRow: (_) {},
+            onRowSubjectSearch: (_, {allItems = false}) async => const [],
+            onRef: (_, __) {},
+            onRefSearch: (_) async => const [],
+          ),
         ),
       ),
     ));

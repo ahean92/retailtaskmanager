@@ -77,21 +77,6 @@
     padding: 0.22em 0.5em;
 }
 
-/* + button: quiet ghost button that lights up on hover */
-.kanban-status-new.btn {
-    --bs-btn-color: var(--bs-secondary-color);
-    --bs-btn-bg: transparent;
-    --bs-btn-border-color: transparent;
-    --bs-btn-hover-color: var(--bs-body-color);
-    --bs-btn-hover-bg: var(--bs-tertiary-bg, rgba(128, 128, 128, 0.2));
-    --bs-btn-hover-border-color: transparent;
-    --bs-btn-active-bg: var(--bs-tertiary-bg, rgba(128, 128, 128, 0.25));
-    --bs-btn-active-border-color: transparent;
-    padding: 0.05rem 0.4rem;
-    border-radius: 0.5rem;
-    line-height: 1.2;
-}
-
 /* ---- column body (scrollable drop area) ---- */
 .kanban-status-body {
     flex: 1 1 auto;
@@ -188,6 +173,7 @@
     padding: 0 0.75rem 0.55rem;
 }
 .kanban-card-tag.badge { margin: 0; font-weight: 600; }
+.kanban-card-inactive.badge { flex: 0 0 auto; }
 
 /* Subtle tag/priority colours — paired with kanbanBadgeClasses() in kanban.js. The web client's
    Bootstrap bundle has no .text-bg-*-subtle utility (and ships neither .text-*-emphasis nor

@@ -67,6 +67,21 @@ warning 'Замечание' = DATA ISTRING[500] (AiRequest) CHARWIDTH 30;
 errorCode 'Код ошибки' = DATA STRING[30] (AiRequest) CHARWIDTH 12;
 error 'Ошибка' = DATA ISTRING[500] (AiRequest) CHARWIDTH 30;
 
+// Что из ошибки показать на телефоне. Полный текст — адрес сервиса, HTTP-статус, текст
+// исключения — остаётся здесь, в журнале (error), для администратора: исполнителю он ничего
+// не говорит, а адрес внутреннего сервиса и стек ему ни к чему. Свой текст на телефон
+// уходит только там, где его заранее пишут для человека: AI выключен, запрос не про задачи,
+// нет типов задач. Остальное — короткая фраза по коду; код уходит рядом (errorCode), по нему
+// телефон даёт совет.
+phoneMessage (AiRequest r) = CASE
+    WHEN errorCode(r) = 'disabled' OR errorCode(r) = 'unsupported' OR errorCode(r) = 'noTaskType' THEN error(r)
+    WHEN errorCode(r) = 'unauthorized' THEN 'AI-сервис не принял ключ доступа'
+    WHEN errorCode(r) = 'unavailable' OR errorCode(r) = 'llmUnavailable' THEN 'AI-сервис не отвечает'
+    WHEN errorCode(r) = 'timeout' OR errorCode(r) = 'llmTimeout' THEN 'Модель не успела ответить'
+    WHEN errorCode(r) = 'badJson' OR errorCode(r) = 'emptyResponse' OR errorCode(r) = 'llmBadResponse'
+        THEN 'AI-сервис ответил непонятно'
+    WHEN error(r) THEN 'AI-сервис ответил ошибкой';
+
 // --- что модель предложила, уже разобранное в сущности системы ---
 // Ссылки, а не строки: черновик, из которого нельзя создать задачу, бесполезен, а
 // строка «магазин на Ленина» — именно такой черновик. Разбор делает AiDraftDecision.
@@ -129,7 +144,7 @@ countBatchTask 'Создано задач' (AiRequest r) = countBatchTask(batch(
 // создаёт задачу с clientId = dialogId — с телефона обычной ручкой apiCreateTask, из веба
 // тем же примитивом doCreateTask, — и отдельной ручки «черновик подтверждён» не нужно вовсе.
 task (AiRequest r) = taskByClientId(dialogId(r));
-idTask 'Задача' (AiRequest r) = id(task(r)) CHARWIDTH 10;
+idTask 'Задача' (AiRequest r) = id(task(r)) CHARWIDTH 11;
 nameTask 'Название задачи' (AiRequest r) = name(task(r)) CHARWIDTH 25;
 
 // --- разговор ---
@@ -139,11 +154,10 @@ nameTask 'Название задачи' (AiRequest r) = name(task(r)) CHARWIDTH
 lastStep (STRING[36] d) = GROUP MAX step(AiRequest r) IF dialogId(r) = d;
 nextStep (STRING[36] d) = (OVERRIDE lastStep(d), 0) + 1;
 
-// Последний шаг разговора — он же черновик, который ручка отдаёт телефону. Читать
-// ответ из записи журнала, а не из локалей, приходится не из красоты: APPLY (а он тут
-// есть — журнал пишется своей сессией) обнуляет ВСЕ локали вызывающей сессии, включая
-// записанные до него. Тот же урок, что в apiTakeTask, где после примитива тело запроса
-// перечитывают заново. Заодно ответ и журнал не могут разъехаться: это одна запись.
+// Последний шаг разговора — он же черновик, который ручка отдаёт телефону. Ответ читается
+// из записи журнала, а не из локалей: ответ и журнал — одна запись и разъехаться не могут.
+// (На 7.0 иначе было и нельзя: APPLY журнала гасил локали вызывающей сессии; на 6.2 и
+// master они целы — host62_check, сценарий C.)
 lastRequest (STRING[36] d) = GROUP LAST AiRequest r ORDER step(r), r WHERE dialogId(r) = d;
 
 // Последний шаг, на котором черновик собрался, — это память разговора, которую сервис

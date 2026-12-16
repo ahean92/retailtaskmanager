@@ -1,7 +1,8 @@
 MODULE StoreTaskTextUtils;
 
-// Utils — regexpReplace/replace/regexPatternMatch (транзитивному REQUIRE не доверять)
-REQUIRE Utils;
+// Utils — regexpReplace/replace/regexPatternMatch; Time — extractDOWNumber (транзитивному REQUIRE
+// не доверять)
+REQUIRE Utils, Time;
 
 NAMESPACE StoreTask;
 
@@ -13,28 +14,35 @@ NAMESPACE StoreTask;
 // на стенде). regexpReplace — платформенная обёртка над PostgreSQL REGEXP_REPLACE;
 // шаблоны — сырыми строками, чтобы \s дошёл до базы как есть.
 //
-// Формула живёт отдельным модулем, потому что нужна двоим: описанию задачи
-// (StoreTaskCore.plainDescription, #36842) и тексту сообщения ленты (TaskComment.plainText,
-// #36844) — второй экземпляр той же выжимки означал бы два места, где чинить одну и ту же
-// ошибку разбора.
+// Формула живёт отдельным модулем, потому что нужна многим: описанию задачи
+// (StoreTaskCore.plainDescription), тексту сообщения ленты (TaskComment.plainText), сообщениям
+// чата (ChatApi, StoreTaskChatWeb), текстам push-уведомлений и тексту письма (EmailIntake) —
+// второй экземпляр той же выжимки означал бы ещё одно место, где чинить одну и ту же ошибку
+// разбора.
+// Пустая строка у Quill — абзац `<p><br></p>`: <br> перед закрывающим </p> снимается заранее,
+// иначе пустая строка дала бы два переноса, а не один.
 plainFromHtml (STRING html) = regexpReplace(
     replace(replace(replace(replace(replace(replace(replace(
         regexpReplace(
-            regexpReplace(html, r'<br\s*/?>|</p>|</div>|</li>|</tr>|</h[1-6]>', '\n', 'gi'),
+            regexpReplace(regexpReplace(html, r'<br\s*/?>\s*</p>', '</p>', 'gi'),
+                r'<br\s*/?>|</p>|</div>|</li>|</tr>|</h[1-6]>', '\n', 'gi'),
             r'<[^>]*>', '', 'g'),
         '&nbsp;', ' '), '&quot;', '"'), '&#39;', '\''), '&apos;', '\''), '&lt;', '<'), '&gt;', '>'), '&amp;', '&'),
     r'^\s+|\s+$', '', 'g');
 
 // === текст с разметкой ===
 // Обратная к plainFromHtml: телефон присылает простой текст, а поле сообщения — RICHTEXT,
-// то есть HTML редактора. Простой текст заворачивается в абзац, переносы становятся <br>,
-// спецсимволы экранируются: иначе набранное с устройства «<проверить>» уехало бы в ленту
+// то есть HTML редактора. Каждая строка становится своим абзацем, пустая — `<p><br></p>`, как
+// хранит текст сам Quill: веб-клиент 6.3 кладёт сохранённый HTML в редактор как есть, и Quill
+// 2.0 выбрасывает <br> внутри абзаца — строки склеиваются.
+// Спецсимволы экранируются: иначе набранное с устройства «<проверить>» уехало бы в ленту
 // как невалидный тег, и разбираять его пришлось бы и десктопу, и телефону. Потребителей
-// у формулы два — сообщение ленты задачи (TaskCommentApi.apiAddTaskComment, #36844) и
-// сообщение чата (ChatApi.apiAddChatMessage, #37366), — поэтому она живёт здесь, а не
-// в каждом из них: два экземпляра означали бы два места, где чинить одну и ту же ошибку
-// экранирования.
-htmlFromPlain (TEXT t) = '<p>' + replace(replace(escapeXMLValue(t), '\r', ''), '\n', '<br>') + '</p>';
+// у формулы несколько — сообщение ленты задачи (TaskCommentApi.apiAddTaskComment), сообщение
+// чата (StoreTaskChat), описание новой задачи (StoreTaskCreate) и задачи из письма
+// (EmailIntake), — поэтому она живёт здесь, а не в каждом из них: несколько экземпляров
+// означали бы несколько мест, где чинить одну и ту же ошибку.
+htmlFromPlain (TEXT t) = replace('<p>' + replace(replace(escapeXMLValue(t), '\r', ''), '\n', '</p><p>') + '</p>',
+    '<p></p>', '<p><br></p>');
 
 // === цвет текстом ===
 // Цвета оформления и показателей хранятся строкой `#RRGGBB` — так их вставляют из
@@ -52,3 +60,15 @@ invalidColor (STRING s) = TRUE IF s AND NOT regexPatternMatch(s, r'^#?[0-9A-Fa-f
 // ответах API даты остаются ISO — это контракт с телефоном.
 dateText (DATE d) = STRING[10](toChar(d, 'DD.MM.YYYY'));
 dateTimeText (DATETIME d) = STRING[16](toChar(d, 'DD.MM.YYYY HH24:MI'));
+
+// День недели сокращением — шапки дней в графике проверок и в сводах по дням. Номер — платформенный
+// extractDOWNumber (ISO: 1 — понедельник). Сокращения заданы списком, а не первыми буквами
+// названия: «суббота» и «воскресенье» дали бы «су» и «во» вместо привычных «сб» и «вс».
+dowShort (DATE d) = CASE
+    WHEN extractDOWNumber(d) = 1 THEN 'пн'
+    WHEN extractDOWNumber(d) = 2 THEN 'вт'
+    WHEN extractDOWNumber(d) = 3 THEN 'ср'
+    WHEN extractDOWNumber(d) = 4 THEN 'чт'
+    WHEN extractDOWNumber(d) = 5 THEN 'пт'
+    WHEN extractDOWNumber(d) = 6 THEN 'сб'
+    ELSE 'вс';

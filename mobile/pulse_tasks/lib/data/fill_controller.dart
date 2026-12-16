@@ -9,16 +9,20 @@ import 'package:path_provider/path_provider.dart';
 import '../models/fill.dart';
 import 'api_client.dart';
 import 'client_id.dart';
+import 'execution_finish.dart';
+import 'fill_cache_store.dart';
+import 'fill_shots.dart';
 import 'geo.dart';
 import 'local_db.dart';
+import 'sync/create_sync.dart';
 import 'sync/outbox_drain.dart';
-import 'task_file_controller.dart';
 import 'unsent.dart';
 
 /// Drives the fill state for one fillable execution (checklist or procedure).
 /// Offline-first over the unified engine: typed fields addressed by code, a
 /// per-field outbox, a photo outbox and a pending resolution, all synced together.
-class FillController extends ChangeNotifier with SyncCoalescer {
+class FillController extends ChangeNotifier
+    with SyncCoalescer, FinishCoalescer {
   final LocalDb db;
   final ApiClient api;
   final String taskId;
@@ -47,10 +51,7 @@ class FillController extends ChangeNotifier with SyncCoalescer {
       required this.taskId,
       this.geo,
       this.restartHint = false,
-      this.performerId = '',
-      this.onCreateDropped});
-
-  final void Function(String reason)? onCreateDropped;
+      this.performerId = ''});
 
   List<FillField> fields = [];
 
@@ -73,6 +74,8 @@ class FillController extends ChangeNotifier with SyncCoalescer {
       OutboxDrain(() => db, kind: UnsentKind.fill, taskId: taskId);
 
   bool get online => _sync.online;
+
+  bool get serverDown => _sync.serverDown;
   set online(bool v) => _sync.online = v;
   String? get lastSyncError => _sync.lastError;
   set lastSyncError(String? v) => _sync.lastError = v;
@@ -104,7 +107,7 @@ class FillController extends ChangeNotifier with SyncCoalescer {
   /// Бланк заполняет другой сотрудник (#37349): сервер его записям отвечает 409, и
   /// экран обязан не предлагать правок, а показать, кто держит бланк. По слову
   /// сервера (summary или его кэш) — как confirmedFinished; пустой executorId
-  /// (старый сервер, заполнение без исполнителя) бланк не запирает. Офлайн-правки
+  /// (заполнение без исполнителя) бланк не запирает. Офлайн-правки
   /// такого бланка не теряются: очередь дойдёт — и останется в «Не отправлено»
   /// с причиной «Бланк заполняет …».
   bool get filledByOther =>
@@ -119,15 +122,14 @@ class FillController extends ChangeNotifier with SyncCoalescer {
 
   int get answeredCount => fields.where((f) => f.answered).length;
   int get totalCount => fields.length;
-  int get missingRequired =>
-      fields.where((f) => f.required && !f.answered).length;
+  int get missingRequired => fields.where((f) => f.missingRequiredValue).length;
   int get missingEvidence => fields.where((f) => f.needsEvidence).length;
 
   /// Незаполненные обязательные в порядке бланка — маршрут прыжков после отказа
   /// «Завершить». Предикат тот же, что у первого отказа в finish(), поэтому
   /// маршрут не может привести к полю, за которое отказ не приходит.
   List<FillField> get missingRequiredFields =>
-      fields.where((f) => f.required && !f.answered).toList(growable: false);
+      fields.where((f) => f.missingRequiredValue).toList(growable: false);
 
   /// Страница раздела, где живёт поле, — прыжок листает пейджер к ней.
   int pageOfField(String fieldCode) => fields.pageOfField(fieldCode);
@@ -175,7 +177,7 @@ class FillController extends ChangeNotifier with SyncCoalescer {
         // и ждала фикса ради значений, которые всё равно не запишутся. Один пустой
         // вызов с замером — у задачи, созданной на телефоне: её засеянный кэш без
         // даты, а старт мог уехать фоном; ответ ниже кладёт кэш уже с датой.
-        final stamp = await _stamp();
+        final stamp = await stampNow(geo);
         await api.startExecution(
             taskId, lat: stamp.lat, lon: stamp.lon, at: stamp.at);
       }
@@ -222,21 +224,18 @@ class FillController extends ChangeNotifier with SyncCoalescer {
         if (cachedDate != null &&
             summary.date != null &&
             summary.date != cachedDate) {
-          await _dropSentShots();
+          await _shots.dropSent();
         }
         object = summary.object;
         template = summary.template;
         resolution = summary.resolution;
-        await db.fill.saveFillCache(
-          taskId,
-          jsonEncode(fieldsRaw),
-          jsonEncode(optionsRaw),
-          jsonEncode(info),
-          DateTime.now().toIso8601String(),
-          columnsJson: jsonEncode(columnsRaw),
-          rowsJson: jsonEncode(rowsRaw),
-          subjectsJson: jsonEncode(subjectsRaw),
-        );
+        await FillCacheStore(db).saveBundle(taskId,
+            fields: fieldsRaw,
+            options: optionsRaw,
+            info: info,
+            columns: columnsRaw,
+            rows: rowsRaw,
+            subjects: subjectsRaw);
         fields = assembleFillFields(fieldsRaw, optionsRaw, columnsRaw, rowsRaw);
         subjectsByField = {
           for (final e in subjectsRaw.entries)
@@ -247,31 +246,15 @@ class FillController extends ChangeNotifier with SyncCoalescer {
       await _overlayOutbox();
     });
     if (failure != null && fields.isEmpty) {
-      // отказ сервера — его словами (сеть жива); обрыв связи — про кэш, которого нет
-      error = failure is ApiException
-          ? '$failure'
-          : 'Нет данных офлайн — откройте задачу один раз при связи';
+      // отказ сервера — его словами (сеть жива); обрыв связи — про кэш, которого нет;
+      // ответ, который бланк не разобрал, — ни то ни другое (loadFailureText)
+      error = loadFailureText(failure,
+          offline: 'Нет данных офлайн — откройте задачу один раз при связи');
     }
     loading = false;
     // экран мог закрыться, не дождавшись загрузки, — как в syncAll: уведомлять
     // уже некого, а notifyListeners по disposed роняет приложение
     if (!disposed) notifyListeners();
-  }
-
-  /// Снимки прежнего выполнения, уже уехавшие с этого телефона (#37158): на сервере они
-  /// остаются при сданном бланке, а строки и файлы здесь больше ничего не держат.
-  /// Неотправленные не трогаются — стереть их значило бы потерять работу.
-  Future<void> _dropSentShots() async {
-    for (final r in await db.fill.getFillPhotos(taskId)) {
-      if ((r['uploaded'] as int? ?? 0) == 0) continue;
-      await db.fill
-          .deleteFillPhoto(taskId, r['fieldCode'] as String, r['idx'] as int);
-      final path = r['path'] as String?;
-      if (path == null) continue;
-      try {
-        await File(path).delete();
-      } catch (_) {}
-    }
   }
 
   /// Возвращает, доказывает ли кэш, что заполнение на сервере уже заведено:
@@ -312,7 +295,7 @@ class FillController extends ChangeNotifier with SyncCoalescer {
       await _overlayOutbox();
       return fields.isNotEmpty && summary.date != null;
     } catch (_) {
-      // Нечитаемый кэш — считаем, что его нет (как _forgetPhotoInCache):
+      // Нечитаемый кэш — считаем, что его нет (как FillShots._forgetInCache):
       // загрузка пойдёт на сервер и перепишет строку целиком, а не роняет
       // экран вечной загрузкой.
       fields = const [];
@@ -321,31 +304,10 @@ class FillController extends ChangeNotifier with SyncCoalescer {
     }
   }
 
-  /// Координаты и время «прямо сейчас» — момент действия (#36838). Время устройства
-  /// есть всегда; координат может не быть — отказ в разрешении, подвал, склад без
-  /// неба над головой — и тогда их честно нет (ни нулей, ни ожидания сверх таймаута
-  /// [Geo.fixTimeout]): отсутствие координат работу не останавливает.
-  Future<({double? lat, double? lon, String at})> _stamp() async {
-    final at = wireAt(DateTime.now().toIso8601String());
-    final fix = geo == null ? null : await geo!.locate();
-    return fix is GeoFix
-        ? (lat: fix.latitude, lon: fix.longitude, at: at)
-        : (lat: null, lon: null, at: at);
-  }
-
-  /// ISO-времена очередей и [DateTime.toIso8601String] → провод `yyyy-MM-ddTHH:mm:ss`:
-  /// ровно та форма, которую серверный DATETIME-парсер принимает без таймзонных
-  /// сюрпризов. Дробная часть отрезается, недостающие секунды дописываются.
-  static String wireAt(String iso) {
-    var s = iso.split('.').first;
-    if (RegExp(r'T\d{1,2}:\d{2}$').hasMatch(s)) s = '$s:00';
-    return s;
-  }
-
   Future<void> _overlayOutbox() async {
     // Значения — общим наложением с карточкой задачи (overlayOutbox): один код
     // на оба экрана, чтобы счётчик «Заполнение N из M» не разъехался с бланком.
-    // Снимки сюда не входят — их собирает ниже _rebuildShots по своей логике
+    // Снимки сюда не входят — их собирает ниже [FillShots.rebuild] по своей логике
     // (сверка серверных индексов), а не простым списком очереди.
     overlayOutbox(
       fields,
@@ -353,7 +315,7 @@ class FillController extends ChangeNotifier with SyncCoalescer {
       rowOutbox: await db.fill.getRowOutbox(taskId),
       cellOutbox: await db.fill.getCellOutbox(taskId),
     );
-    await _rebuildShots();
+    await _shots.rebuild();
     final pendingRes = await db.fill.getResolutionOutbox(taskId);
     if (pendingRes != null) resolution = pendingRes;
     // завершение, сделанное офлайн, живёт в очереди, а не в кэше сервера: без этого
@@ -422,7 +384,8 @@ class FillController extends ChangeNotifier with SyncCoalescer {
         unawaited(syncAll());
       });
 
-  Future<void> setOption(FillField f, String code) async {
+  /// null — ответ снят (повторное нажатие выбранного варианта).
+  Future<void> setOption(FillField f, String? code) async {
     f.optionCode = code;
     await _commit(f);
   }
@@ -597,266 +560,50 @@ class FillController extends ChangeNotifier with SyncCoalescer {
     unawaited(syncAll());
   }
 
-  // --- photos (0..N per field) ---
-  /// Appends a shot. Each one gets its own local index and its own queue entry, so a
-  /// second photo never overwrites the first — on the device or on the server — and
-  /// its own client key, by which the server recognizes a retried send (#37348).
+  // --- photos (0..N per field) — галерея в [FillShots] ---
+
+  late final FillShots _shots = FillShots(
+      db: db,
+      api: api,
+      taskId: taskId,
+      fields: () => fields,
+      photoDirectory: () => photoDirectory(db.userKey),
+      serverPhotoDirectory: () => serverPhotoDirectory(db.userKey));
+
+  /// Appends a shot — see [FillShots.add].
   Future<void> addPhoto(FillField f, String sourcePath) async {
-    final idx = await db.fill.nextPhotoIndex(taskId, f.code);
-    final saved = await _persistPhoto(sourcePath, f, idx);
-    await db.fill.saveFillPhoto(taskId, f.code, idx, saved,
-        DateTime.now().toIso8601String(),
-        clientId: newClientId());
-    await _rebuildShots();
+    await _shots.add(f, sourcePath);
     await _refreshPending();
     notifyListeners();
     unawaited(syncAll());
   }
 
-  /// Убрать ОДИН кадр пункта (#36946).
-  ///
-  /// Снятый и ещё не отправленный уходит из очереди и с устройства — на сервере он не
-  /// появляется вовсе. Уехавший удаляется на сервере по своему индексу, обычной
-  /// офлайн-очередью: индексы там не уплотняются, так что соседние кадры остаются на
-  /// своих местах и переснимать их не нужно. Файл стирается сразу — он свой, а не
-  /// серверный, и держать его после удаления значило бы занимать место снимком,
-  /// которого в проверке уже нет.
+  /// Убрать ОДИН кадр пункта (#36946) — см. [FillShots.delete].
   Future<void> deleteShot(FillField f, FillShot shot) async {
     if (!shot.canDelete) return;
-    if (shot.serverIndex != null && (shot.uploaded || shot.path == null)) {
-      await db.fill.enqueuePhotoDelete(
-          taskId, f.code, shot.serverIndex!, DateTime.now().toIso8601String());
-      // скачанная миниатюра этого кадра больше ничего не показывает
-      _photoDownloads.remove((f.code, shot.serverIndex!, true));
-      _photoDownloads.remove((f.code, shot.serverIndex!, false));
-    }
-    if (shot.localIdx != null) {
-      await db.fill.deleteFillPhoto(taskId, f.code, shot.localIdx!);
-      if (shot.path != null) {
-        try {
-          await File(shot.path!).delete();
-        } catch (_) {}
-      }
-    }
-    if (shot.serverIndex != null) {
-      await _forgetPhotoInCache(f.code, shot.serverIndex!);
-    }
-    await _rebuildShots();
+    await _shots.delete(f, shot);
     await _refreshPending();
     notifyListeners();
     unawaited(syncAll());
   }
 
-  /// Removes every photo of a field — одним пустым `photo`, а не N удалениями по
-  /// индексам: сервер стирает набор целиком, и поштучные удаления после него уже не о
-  /// чем (очередь их и снимает).
+  /// Removes every photo of a field — see [FillShots.clear].
   Future<void> clearPhotos(FillField f) async {
-    final old = [for (final s in f.shots) if (s.path != null) s.path!];
-    // на сервере есть что стирать, если туда уехал хоть один кадр — в том числе
-    // только что, ответом, в котором сервер своих индексов назвать ещё не успел
-    final wasOnServer =
-        f.serverPhotoCount > 0 || f.shots.any((s) => s.uploaded);
-    f.photoPaths = [];
-    f.serverPhotoCount = 0;
-    f.serverPhotoIndexes = [];
-    f.shots = [];
-
-    final rows = await db.fill.getFillPhotos(taskId);
-    for (final e in rows) {
-      if (e['fieldCode'] == f.code) {
-        await db.fill.deleteFillPhoto(taskId, f.code, e['idx'] as int);
-      }
-    }
-    await db.fill.clearPhotoDeletes(taskId, f.code);
-    if (wasOnServer) {
-      // an empty photo tells the server to drop the whole set for this field
-      await db.fill.saveFillPhoto(
-          taskId, f.code, 0, null, DateTime.now().toIso8601String());
-      // и кэш бланка больше не называет этих снимков — иначе офлайн они вернутся
-      // плитками «фото недоступно офлайн» (см. [_forgetPhotoInCache])
-      await _forgetPhotoInCache(f.code, null);
-    }
-    for (final path in old) {
-      try {
-        await File(path).delete();
-      } catch (_) {}
-    }
+    await _shots.clear(f);
     await _refreshPending();
     notifyListeners();
     unawaited(syncAll());
   }
 
-  /// Вычеркнуть удалённый кадр из КЭША бланка. Очередь удалений держит его вне
-  /// галереи, пока не уедет, — а потом строка уходит, и кэш (снятый до удаления) снова
-  /// называет этот индекс. Офлайн бланк, открытый после успешного удаления, показывал
-  /// бы призрак: плитку «фото недоступно офлайн» вместо удалённого кадра. Кэш чинится
-  /// сразу при удалении: следующая онлайн-загрузка всё равно перепишет его ответом
-  /// сервера.
-  /// [index] = null — из кэша уходят все снимки пункта («Удалить все»).
-  Future<void> _forgetPhotoInCache(String fieldCode, int? index) async {
-    final c = await db.fill.getFillCache(taskId);
-    if (c == null) return;
-    try {
-      final fieldsRaw =
-          (jsonDecode(c['fieldsJson'] as String) as List).cast<dynamic>();
-      var touched = false;
-      for (final j in fieldsRaw) {
-        if (j is! Map || j['code'] != fieldCode) continue;
-        final left = index == null
-            ? const <int>[]
-            : [
-                for (final s in '${j['photoIndexes'] ?? ''}'.split(','))
-                  if (int.tryParse(s.trim()) != null &&
-                      int.parse(s.trim()) != index)
-                    int.parse(s.trim())
-              ];
-        j['photoIndexes'] = left.join(',');
-        j['photoCount'] = left.length;
-        j['hasPhoto'] = left.isNotEmpty;
-        touched = true;
-      }
-      if (!touched) return;
-      await db.fill.saveFillCache(
-        taskId,
-        jsonEncode(fieldsRaw),
-        c['optionsJson'] as String,
-        c['infoJson'] as String,
-        DateTime.now().toIso8601String(),
-        columnsJson: (c['columnsJson'] as String?) ?? '[]',
-        rowsJson: (c['rowsJson'] as String?) ?? '[]',
-        subjectsJson: (c['subjectsJson'] as String?) ?? '{}',
-      );
-    } catch (_) {
-      // кэш — оптимизация: испорченный или неожиданной формы он чинится загрузкой
-    }
-  }
-
-  /// Собрать покадровую галерею каждого пункта из очереди снимков и серверных
-  /// индексов — и заодно сверить, под каким индексом на сервере лежит локальный файл.
-  ///
-  /// Сверка (а не догадка) — это то, чем `photoIndexes` тут и ценен: снимки, уехавшие
-  /// прошлой версией приложения, своего индекса не знают, и раздать им свободные
-  /// серверные индексы по порядку отправки — единственный способ научиться удалять их
-  /// поштучно. Назначенные индексы не отбираются, даже если сервер их сейчас не
-  /// называет: список полей мог быть прочитан ДО того, как этот кадр уехал, а лишнее
-  /// удаление по несуществующему индексу сервер и так проглотит.
-  Future<void> _rebuildShots() async {
-    final rows = await db.fill.getFillPhotos(taskId);
-    final deletes = await db.fill.getPhotoDeletes(taskId);
-    final rowsByField = <String, List<Map<String, Object?>>>{};
-    for (final r in rows) {
-      rowsByField.putIfAbsent(r['fieldCode'] as String, () => []).add(r);
-    }
-    final deletedByField = <String, Set<int>>{};
-    for (final d in deletes) {
-      deletedByField
-          .putIfAbsent(d['fieldCode'] as String, () => {})
-          .add(d['serverIdx'] as int);
-    }
-
-    for (final f in fields) {
-      final own = rowsByField[f.code] ?? const <Map<String, Object?>>[];
-      final deleted = deletedByField[f.code] ?? const <int>{};
-      // кадры с файлом; строка без пути — это намерение «стереть весь набор».
-      // Строки sqflite только для чтения, поэтому назначенные индексы копятся рядом
-      final files = [for (final r in own) if (r['path'] != null) r];
-      final serverIdxOf = <int, int>{
-        for (final r in files)
-          if (r['serverIdx'] != null) r['idx'] as int: r['serverIdx'] as int
-      };
-      final claimed = {
-        for (final r in files)
-          if (serverIdxOf[r['idx'] as int] != null)
-            serverIdxOf[r['idx'] as int]!: r
-      };
-      // снимки, которые сервер называет сам, минус уже поставленные в очередь удаления
-      final serverIdxs = [
-        for (final i in f.photoGalleryIndexes)
-          if (!deleted.contains(i)) i
-      ];
-      // свободные серверные индексы достаются отправленным кадрам без индекса — в
-      // порядке отправки, ведь сервер дописывает снимки в конец
-      final unclaimed = [
-        for (final i in serverIdxs)
-          if (!claimed.containsKey(i)) i
-      ];
-      var next = 0;
-      for (final r in files) {
-        final local = r['idx'] as int;
-        if (serverIdxOf[local] != null || (r['uploaded'] as int? ?? 0) == 0) {
-          continue;
-        }
-        if (next >= unclaimed.length) break;
-        final idx = unclaimed[next++];
-        serverIdxOf[local] = idx;
-        claimed[idx] = r;
-        await db.fill.setFillPhotoServerIdx(taskId, f.code, local, idx);
-      }
-
-      final shots = <FillShot>[];
-      final used = <int>{};
-      for (final i in serverIdxs) {
-        final r = claimed[i];
-        if (r == null) {
-          shots.add(FillShot(serverIndex: i, uploaded: true));
-        } else {
-          used.add(r['idx'] as int);
-          shots.add(FillShot(
-              path: r['path'] as String,
-              localIdx: r['idx'] as int,
-              serverIndex: i,
-              uploaded: true));
-        }
-      }
-      // кадры очереди, которых сервер ещё не называет: снятые офлайн и только что
-      // отправленные (список полей старше отправки)
-      for (final r in files) {
-        final local = r['idx'] as int;
-        if (used.contains(local)) continue;
-        shots.add(FillShot(
-          path: r['path'] as String,
-          localIdx: local,
-          serverIndex: serverIdxOf[local],
-          uploaded: (r['uploaded'] as int? ?? 0) != 0,
-        ));
-      }
-      f.shots = shots;
-      f.photoPaths = [for (final s in shots) if (s.path != null) s.path!];
-      f.serverPhotoIndexes = serverIdxs;
-      // «сколько снимков у пункта на сервере»: названные им самим плюс только что
-      // отправленные, которых он в прошлом ответе назвать ещё не мог. Без вторых
-      // «Удалить все» сразу после съёмки не отправил бы пустое фото — на сервере
-      // остался бы набор, которого на экране уже нет
-      f.serverPhotoCount = shots.where((s) => s.uploaded).length;
-    }
-  }
-
-  /// Миниатюра или полный размер кадра, которого на этом устройстве нет, — снят на
-  /// другом телефоне или в веб-АРМ. Дисковый кэш тут не нужен и вреден: индекс
-  /// освобождается вместе с последним снимком и может достаться следующему, так что
-  /// файл живёт ровно столько, сколько открыт экран, и не переживает ни удаления, ни
-  /// новой съёмки. Офлайн — null, галерея показывает «фото недоступно офлайн».
-  final Map<(String, int, bool), Future<File?>> _photoDownloads = {};
-
+  /// Кадр, которого на этом устройстве нет, — с сервера, на время экрана
+  /// ([FillShots.serverFile]).
   Future<File?> serverPhotoFile(FillField f, int index,
-      {required bool thumb}) {
-    return _photoDownloads.putIfAbsent((f.code, index, thumb), () async {
-      try {
-        final bytes =
-            await api.fetchFieldPhoto(taskId, f.code, index, thumb: thumb);
-        final dir = await photoDirectory(db.userKey);
-        if (!await dir.exists()) await dir.create(recursive: true);
-        final file = File(p.join(dir.path,
-            'srv_${taskId}_${f.code}_$index${thumb ? '_t' : ''}.jpg'));
-        await file.writeAsBytes(bytes);
-        return file;
-      } catch (_) {
-        // неудача не должна запомниться до конца экрана
-        _photoDownloads.remove((f.code, index, thumb));
-        return null;
-      }
-    });
-  }
+          {required bool thumb}) =>
+      _shots.serverFile(f, index, thumb: thumb);
+
+  /// Кадр удалён или его байты не декодировались — оба размера с диска долой.
+  Future<void> evictServerPhoto(FillField f, int index) =>
+      _shots.evictServer(f, index);
 
   /// Where one person's evidence photos live: a subdirectory per user, keyed exactly as
   /// their base is (see [LocalDb.keyFor]). The file name inside is made of the task and
@@ -870,66 +617,24 @@ class FillController extends ChangeNotifier with SyncCoalescer {
     return Directory(p.join(dir.path, 'fill_photos', userKey));
   }
 
+  /// Скачанные на время экрана снимки с сервера — бланка и поручения: временный
+  /// каталог, который система вправе чистить сама. Свой на пользователя, как и
+  /// [photoDirectory].
+  static Future<Directory> serverPhotoDirectory(String userKey) async {
+    final dir = await getTemporaryDirectory();
+    return Directory(p.join(dir.path, 'srv_photos', userKey));
+  }
+
   /// Remove one person's photos — the file half of «выйти и удалить данные»; the rows that
   /// point at these files go with the base itself. Nothing outside their own directory is
   /// touched.
   static Future<void> deletePhotos(String userKey) async {
-    final dir = await photoDirectory(userKey);
-    if (await dir.exists()) await dir.delete(recursive: true);
-  }
-
-  Future<String> _persistPhoto(String sourcePath, FillField f, int idx) async {
-    final photoDir = await photoDirectory(db.userKey);
-    if (!await photoDir.exists()) await photoDir.create(recursive: true);
-    final dest = p.join(photoDir.path, '${taskId}_${f.code}_$idx.jpg');
-    await File(sourcePath).copy(dest);
-    return dest;
-  }
-
-  FillField? _fieldByCode(String code) {
-    for (final f in fields) {
-      if (f.code == code) return f;
+    for (final dir in [
+      await photoDirectory(userKey),
+      await serverPhotoDirectory(userKey),
+    ]) {
+      if (await dir.exists()) await dir.delete(recursive: true);
     }
-    return null;
-  }
-
-  /// Индекс, который сервер даст только что отправленному кадру: он нумерует их как
-  /// «максимум существующего + 1» (`lastPhotoIndex`, Filling.lsf), а максимум
-  /// отправитель знает — из `photoIndexes` последней загрузки, из индексов, уже
-  /// назначенных своим кадрам, и из тех, что стоят в очереди на удаление (они на
-  /// сервере ещё живы: удаления уходят ПОСЛЕ загрузок).
-  ///
-  /// Догадка нужна ровно затем, чтобы снятый кадр можно было удалить сразу, не
-  /// переоткрывая бланк; при следующей загрузке её проверяет сверка с `photoIndexes`.
-  Future<int> _nextServerIndex(String code) async {
-    var max = 0;
-    final f = _fieldByCode(code);
-    if (f != null) {
-      for (final i in f.photoGalleryIndexes) {
-        if (i > max) max = i;
-      }
-      for (final s in f.shots) {
-        final i = s.serverIndex;
-        if (i != null && i > max) max = i;
-      }
-    }
-    for (final d in await db.fill.getPhotoDeletes(taskId)) {
-      if (d['fieldCode'] != code) continue;
-      final i = d['serverIdx'] as int;
-      if (i > max) max = i;
-    }
-    return max + 1;
-  }
-
-  /// Пустое фото доехало — на сервере у пункта не осталось ни одного снимка, и
-  /// нумерация начнётся заново с единицы.
-  void _clearedOnServer(String code) {
-    final f = _fieldByCode(code);
-    if (f == null) return;
-    f.serverPhotoIndexes = [];
-    f.serverPhotoCount = 0;
-    f.shots = [];
-    f.photoPaths = [];
   }
 
   /// Re-reads `apiExecutionInfo` and the cache behind it. The score, verdict and
@@ -945,7 +650,7 @@ class FillController extends ChangeNotifier with SyncCoalescer {
       template = summary.template;
       resolution = summary.resolution;
       finished = summary.finished;
-      await db.fill.saveFillInfo(taskId, jsonEncode(info));
+      await FillCacheStore(db).saveInfo(taskId, info);
     } catch (_) {}
   }
 
@@ -972,14 +677,11 @@ class FillController extends ChangeNotifier with SyncCoalescer {
   @override
   Future<void> drainPass() async {
     // 0) the task itself (#36716). An offline-born task goes up FIRST, and nothing
-    // else of it goes until it is through: a field sent ahead of its task answers
-    // «Filling not found» — so the order is written here, not hoped for. The server
+    // else of it goes until it is through: a field sent ahead of its task is refused
+    // by the server — so the order is written here, not hoped for. The server
     // refusing the task (an ApiException, not a lost network) blocks the chain the
     // same way: fields of a task that does not exist have nowhere to go.
-    if (!await pushCreate(db, api, taskId,
-        via: _sync, onDropped: onCreateDropped)) {
-      return;
-    }
+    if (!await TaskCreateSync.push(db, api, taskId, via: _sync)) return;
 
     // 0b) the queued start — right behind creation, ahead of every answer: the
     // answers land in the Filling this start creates. Its lat/lon/createdAt travel
@@ -991,7 +693,8 @@ class FillController extends ChangeNotifier with SyncCoalescer {
         await api.startExecution(taskId,
             lat: (startEntry['lat'] as num?)?.toDouble(),
             lon: (startEntry['lon'] as num?)?.toDouble(),
-            at: wireAt(startEntry['createdAt'] as String));
+            at: wireAt(startEntry['createdAt'] as String),
+            madeAt: startEntry['createdAt'] as String);
         await db.queues.dequeueStart(taskId);
       });
       if (started != SendOutcome.sent) return;
@@ -1105,9 +808,9 @@ class FillController extends ChangeNotifier with SyncCoalescer {
           clientId: e['clientId'] as String?);
       if (path == null) {
         await db.fill.deleteFillPhoto(taskId, code, idx);
-        _clearedOnServer(code);
+        _shots.clearedOnServer(code);
       } else {
-        final serverIdx = await _nextServerIndex(code);
+        final serverIdx = await _shots.nextIndexOnServer(code);
         if (await db.fill.markFillPhotoUploaded(taskId, code, idx,
                 serverIdx: serverIdx) ==
             0) {
@@ -1116,7 +819,7 @@ class FillController extends ChangeNotifier with SyncCoalescer {
           await db.fill.enqueuePhotoDelete(
               taskId, code, serverIdx, DateTime.now().toIso8601String());
         }
-        await _rebuildShots();
+        await _shots.rebuild();
       }
     }, onFileError: (e, ex) async {
       // файл честно пропал (очищенное хранилище) — держать строку вечно незачем
@@ -1152,81 +855,17 @@ class FillController extends ChangeNotifier with SyncCoalescer {
         await api.finishExecution(taskId,
             lat: (finishEntry['lat'] as num?)?.toDouble(),
             lon: (finishEntry['lon'] as num?)?.toDouble(),
-            at: wireAt(finishEntry['createdAt'] as String));
+            at: wireAt(finishEntry['createdAt'] as String),
+            madeAt: finishEntry['createdAt'] as String);
         await db.queues.dequeueFinish(taskId);
         finished = true;
       });
     }
   }
 
-  /// Протолкнуть создание задачи, рождённой на телефоне, — общий барьер обоих видов
-  /// выполнения (#36872). Пока сервер не знает задачу, ехать не может ничего по ней:
-  /// ни ответ бланка, ни фото отчёта («Filling not found» / «Execution not found»).
-  /// Живёт здесь, где написана вся цепочка, и вызывается отсюда (шаг 0) и из
-  /// SimpleExecutionController — вторая копия этой отправки разошлась бы с первой на
-  /// первом же изменении тела запроса.
-  ///
-  /// Возвращает, известна ли задача серверу: true — очереди создания не было или она
-  /// только что ушла; false — отказ или обрыв связи, и вердикт о сети с причиной
-  /// учтены в [via] — дренаже того, кто спрашивает. Без него (дренаж без экрана)
-  /// причина всё равно ложится в sync_errors под `create:задача`.
-  static Future<bool> pushCreate(LocalDb db, ApiClient api, String taskId,
-      {OutboxDrain? via, void Function(String reason)? onDropped}) async {
-    final entry = await db.queues.getCreateEntry(taskId);
-    if (entry == null) return true;
-    final sync = via ?? OutboxDrain(() => db);
-    final outcome = await sync.one(() async {
-      // Задача из сообщения чата (#37441) уезжает своей ручкой: messageId в теле —
-      // и сервер собирает ту же задачу плюс sourceMessage и ответ в чат. Тело одно,
-      // очередь одна, идемпотентность одна (clientId).
-      final body = _createBody(entry);
-      if (body.containsKey('messageId')) {
-        await api.createTaskFromMessage(body);
-      } else {
-        await api.createTask(body);
-      }
-      await db.queues.dequeueCreate(taskId);
-    }, kind: UnsentKind.create, task: taskId, onRefused: (e) async {
-      if (e.status != 403 || e.code != 'forbidden') return;
-      for (final path in await db.queues.forgetTask(taskId)) {
-        await TaskFilesController.deleteFile(path);
-      }
-      onDropped?.call(e.message);
-    });
-    return outcome == SendOutcome.sent;
-  }
-
-  /// The queued apiCreateTask body as it was written. Фото автора внутри этого POST
-  /// больше не едет (#36914): кадров стало 0..N, и все они уходят своей очередью
-  /// (TaskFilesController) сразу после создания — одной ручкой с дозагрузкой к готовой
-  /// задаче, каждый со своим ключом идемпотентности.
-  static Map<String, dynamic> _createBody(Map<String, Object?> entry) =>
-      (jsonDecode(entry['payload'] as String) as Map).cast<String, dynamic>();
-
-  /// Завершение в полёте: повторные нажатия сливаются в один запрос. Сервер
-  /// отвечает на «Завершить» небыстро, и человек успевает тапнуть ещё — каждый
-  /// лишний вызов шёл бы на сервер вторым apiFinishExecution. Кнопку на время
-  /// полёта гасит [finishing]; гонку «два тапа до перерисовки» закрывает это
-  /// слияние: второй тап получает то же будущее, а не новый проход.
-  Future<bool>? _finishInFlight;
-
-  /// «Завершить» в полёте — кнопка гасится до ответа сервера, а не на секунды.
-  bool get finishing => _finishInFlight != null;
-
-  Future<bool> finish() {
-    final running = _finishInFlight;
-    if (running != null) return running;
-    // гасим кнопку сразу, не дожидаясь первого await внутри прохода
-    notifyListeners();
-    final f = _finishOnce();
-    _finishInFlight = f;
-    unawaited(f.whenComplete(() {
-      if (identical(_finishInFlight, f)) _finishInFlight = null;
-    }));
-    return f;
-  }
-
-  Future<bool> _finishOnce() async {
+  /// «Завершить»: повторные нажатия сливает [FinishCoalescer].
+  @override
+  Future<bool> finishOnce() async {
     error = null;
     // ответ, отданный полем этим же нажатием, ещё пишется в очередь: сначала он,
     // потом проверки и отправка (см. [_writes])
@@ -1251,7 +890,9 @@ class FillController extends ChangeNotifier with SyncCoalescer {
     // Момент нажатия «Завершить» — момент завершения работы: точка снимается здесь,
     // до всякой отправки, и дальше едет с завершением — очередью или прямым вызовом
     // (#36838). После валидаций: отказ «заполните обязательные» GPS не трогает.
-    final stamp = await _stamp();
+    final stamp = await stampNow(geo);
+    Future<void> enqueue() =>
+        db.queues.enqueueFinish(taskId, stamp.at, lat: stamp.lat, lon: stamp.lon);
     // A task born on this phone whose creation or start is still queued cannot be
     // finished directly: the server must see create → start → answers → finish in
     // that order, whatever the network does. The finish is queued as the chain's last
@@ -1266,31 +907,29 @@ class FillController extends ChangeNotifier with SyncCoalescer {
     if (await db.queues.lifecyclePending(taskId) ||
         await db.queues.hasFinish(taskId) ||
         pendingCount > 0) {
-      await db.queues.enqueueFinish(taskId, stamp.at, lat: stamp.lat, lon: stamp.lon);
-      await syncAll(refreshSummary: false);
-      if (!await db.queues.hasFinish(taskId)) {
-        // the whole chain went through — the server holds the finished check
-        finished = true;
-        online = true;
-        await _refreshSummary();
-        notifyListeners();
-        return true;
+      switch (await finishViaQueue(
+          drain: _sync,
+          enqueue: enqueue,
+          sync: () => syncAll(refreshSummary: false),
+          stillQueued: () => db.queues.hasFinish(taskId),
+          dequeue: () => db.queues.dequeueFinish(taskId))) {
+        case FinishOutcome.accepted:
+          finished = true;
+          await _refreshSummary();
+          notifyListeners();
+          return true;
+        case FinishOutcome.queuedOffline:
+          finished = true;
+          notifyListeners();
+          return true;
+        case FinishOutcome.refused:
+          await _refreshPending();
+          error = lastSyncError != null
+              ? 'Не синхронизировано: $lastSyncError'
+              : 'Не удалось завершить';
+          notifyListeners();
+          return false;
       }
-      if (!online) {
-        // the promised offline behaviour: finished locally, goes up with the network
-        finished = true;
-        notifyListeners();
-        return true;
-      }
-      // online, yet something up the chain was refused — undo the queued finish and
-      // say why; leaving it queued would contradict the «не удалось» on the screen
-      await db.queues.dequeueFinish(taskId);
-      await _refreshPending();
-      error = lastSyncError != null
-          ? 'Не синхронизировано: $lastSyncError'
-          : 'Не удалось завершить';
-      notifyListeners();
-      return false;
     }
     await syncAll(refreshSummary: false);
     if (pendingCount > 0) {
@@ -1304,24 +943,32 @@ class FillController extends ChangeNotifier with SyncCoalescer {
       notifyListeners();
       return false;
     }
-    try {
-      await api.finishExecution(taskId,
-          lat: stamp.lat, lon: stamp.lon, at: stamp.at);
-      finished = true;
-      online = true;
-      // Finishing is what the verdict and the outcome are computed from, so the
-      // completed screen shows the server's word on them, not the pre-finish one.
-      await _refreshSummary();
-      notifyListeners();
-      return true;
-    } catch (e) {
-      // отказ сервера — его причиной; обрыв связи на самом вызове — словами, а не
-      // «TimeoutException after 0:00:20…»
-      error = e is ApiException
-          ? '$e'
-          : 'Не удалось завершить: ${syncFailureText(e)}';
-      notifyListeners();
-      return false;
+    final direct = await finishDirect(
+        drain: _sync,
+        call: () => api.finishExecution(taskId,
+            lat: stamp.lat, lon: stamp.lon, at: stamp.at),
+        enqueue: enqueue);
+    switch (direct.outcome) {
+      case FinishOutcome.refused:
+        // сервер ответил отказом или сбоем — показать причину, а не «завершено»
+        error = failureReason(direct.refusal!);
+        notifyListeners();
+        return false;
+      case FinishOutcome.queuedOffline:
+        // Связи не стало на самом вызове — завершение ушло в очередь, бланк закрыт на
+        // телефоне: без связи он закрывается одинаково при пустой и непустой очереди
+        // тела, как и поручение. Точка и время — момента нажатия.
+        finished = true;
+        await _refreshPending();
+        notifyListeners();
+        return true;
+      case FinishOutcome.accepted:
+        finished = true;
+        // Finishing is what the verdict and the outcome are computed from, so the
+        // completed screen shows the server's word on them, not the pre-finish one.
+        await _refreshSummary();
+        notifyListeners();
+        return true;
     }
   }
 }
