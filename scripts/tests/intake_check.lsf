@@ -16,6 +16,7 @@
 // Скрипт гонится под учёткой, у которой есть роль администратора (под eval это admin).
 // Прежнее состояние права запоминается и восстанавливается в уборке, поэтому проверка не
 // зависит от того, загружали ли на базе данные по умолчанию.
+// Проверка шаблона подзадач требует хост с опциональным мостом TaskIntakeBoard.
 //
 // Ожидание:
 //   noSite              отсутствует — в каталоге есть расположение, есть куда приземлиться
@@ -39,6 +40,7 @@
 //   quarantineLong      'objectCodeTooLong' — ключ с префиксом длиннее 30 не обрезан молча
 //   resolvedTask        непусто — ручное сопоставление доиграло заявку до задачи
 //   resolvedMapping     код площадки — выбор человека записан в таблицу исключений
+//   subtaskCount        2 после повторного processRequest; связь, сроки и оба пути назначения верны
 //   deleteCanceled, left* отсутствуют — уборка прошла
 
 LOCAL noSite = TEXT ();
@@ -72,15 +74,31 @@ LOCAL leftAssets = INTEGER ();
 LOCAL leftTasks = INTEGER ();
 LOCAL leftRules = INTEGER ();
 LOCAL leftMappings = INTEGER ();
+LOCAL leftSubtasks = INTEGER ();
+LOCAL leftAssignRules = INTEGER ();
+LOCAL leftDimensions = INTEGER ();
 
 LOCAL site = StoreTask.CheckObject ();
 LOCAL who = StoreTask.TaskPerformer ();
+LOCAL generalWho = StoreTask.TaskPerformer ();
 LOCAL req = StoreTask.TaskRequest ();
+LOCAL intakeDimension = StoreTask.ObjectDimension ();
+LOCAL child1 = StoreTask.Task ();
+LOCAL child2 = StoreTask.Task ();
+LOCAL subtaskCount = INTEGER ();
+LOCAL subtaskRelations = BOOLEAN ();
+LOCAL subtaskDates = BOOLEAN ();
+LOCAL subtaskAssignee1 = TEXT ();
+LOCAL subtaskAssignee2 = TEXT ();
+LOCAL subtaskLink = BOOLEAN ();
 
 site() <- GROUP LAST StoreTask.CheckObject o ORDER DESC StoreTask.id(o), o
     WHERE StoreTask.isSite(o) AND StoreTask.id(o);
 who() <- GROUP LAST StoreTask.TaskPerformer p ORDER DESC StoreTask.id(p), p
     WHERE StoreTask.active(p) AND StoreTask.id(p);
+// Разные исполнители позволяют отличить назначение из строки от общего правила.
+generalWho() <- GROUP LAST StoreTask.TaskPerformer p ORDER DESC StoreTask.id(p), p
+    WHERE StoreTask.id(p) AND StoreTask.active(p) AND NOT p IS StoreTask.TaskUnit AND NOT p = who();
 
 IF NOT site() THEN
     noSite() <- 'В каталоге нет ни одного расположения с координатами — проверять приём не на чем.';
@@ -108,6 +126,34 @@ NEW ru2 = StoreTask.IntakeRule {
     StoreTask.type(ru2) <- StoreTask.issueTaskType();
     StoreTask.deadlineDays(ru2) <- 1;
     StoreTask.assignByRole(ru2) <- StoreTask.objectRole('zzzIntakeRole');
+    NEW s1 = StoreTask.IntakeSubtask {
+        StoreTask.rule(s1) <- ru2;
+        StoreTask.index(s1) <- 1;
+        StoreTask.name(s1) <- 'ZZZ пропала связь — диагностика';
+        StoreTask.type(s1) <- StoreTask.issueTaskType();
+        StoreTask.deadlineDays(s1) <- 1;
+        StoreTask.assignedTo(s1) <- who();
+        NEW s2 = StoreTask.IntakeSubtask {
+            StoreTask.rule(s2) <- ru2;
+            StoreTask.index(s2) <- 2;
+            StoreTask.name(s2) <- 'ZZZ пропала связь — устранение';
+            StoreTask.type(s2) <- StoreTask.issueTaskType();
+            StoreTask.deadlineDays(s2) <- 3;
+            StoreTask.dependsOn(s2) <- s1;
+        }
+    }
+}
+NEW dim = StoreTask.ObjectDimension {
+    intakeDimension() <- dim;
+    StoreTask.id(dim) <- 'zzzIntake';
+    StoreTask.name(dim) <- 'ZZZ приём';
+}
+StoreTask.dimensionData(site(), intakeDimension()) <- 'zzz';
+NEW assignmentRule = StoreTask.AssignRule {
+    StoreTask.dimension(assignmentRule) <- intakeDimension();
+    StoreTask.value(assignmentRule) <- 'zzz';
+    StoreTask.type(assignmentRule) <- StoreTask.issueTaskType();
+    StoreTask.performer(assignmentRule) <- generalWho();
 }
 APPLY NESTED LOCAL;
 
@@ -186,6 +232,28 @@ NEW q2 = StoreTask.TaskRequest {
 APPLY NESTED LOCAL;
 
 req() <- StoreTask.taskRequest('zzzsrc', 'zzz-2');
+StoreTask.processRequest(req());
+subtaskCount() <- GROUP SUM 1 IF StoreTask.parentTask(StoreTask.Task c) = StoreTask.task(req());
+child1() <- GROUP MAX StoreTask.Task c
+    IF StoreTask.parentTask(c) = StoreTask.task(req())
+        AND StoreTask.name(c) = 'ZZZ пропала связь — диагностика';
+child2() <- GROUP MAX StoreTask.Task c
+    IF StoreTask.parentTask(c) = StoreTask.task(req())
+        AND StoreTask.name(c) = 'ZZZ пропала связь — устранение';
+subtaskRelations() <- TRUE IF child1() AND child2()
+    AND StoreTask.parentTask(child1()) = StoreTask.task(req())
+    AND StoreTask.parentTask(child2()) = StoreTask.task(req())
+    AND StoreTask.board(child1()) = StoreTask.board(StoreTask.task(req()))
+    AND StoreTask.board(child2()) = StoreTask.board(StoreTask.task(req()));
+subtaskDates() <- TRUE IF StoreTask.start(child2()) = sum(currentDate(), 2)
+    AND StoreTask.deadline(child1()) = sum(currentDate(), 1)
+    AND StoreTask.deadline(child2()) = sum(currentDate(), 3);
+subtaskAssignee1() <- StoreTask.id(StoreTask.assignedTo(child1()));
+subtaskAssignee2() <- StoreTask.id(StoreTask.assignedTo(child2()));
+subtaskLink() <- TRUE IF
+    (GROUP SUM 1 IF StoreTask.predecessor(StoreTask.TaskLink l) = child1()
+        AND StoreTask.successor(l) = child2()
+        AND StoreTask.type(l) = StoreTask.TaskLinkType.fs) = 1;
 noObjDescr() <- StoreTask.plainDescription(StoreTask.task(req()));
 noObjTaskObject() <- StoreTask.id(StoreTask.checkObject(StoreTask.task(req())));
 
@@ -232,9 +300,12 @@ resolvedMapping() <- StoreTask.id(StoreTask.checkObject(StoreTask.siteMapping('z
 DELETE StoreTask.Task t WHERE StoreTask.name(t) LIKE 'ZZZ отклонение температуры%' OR StoreTask.name(t) LIKE 'ZZZ пропала связь%';
 DELETE StoreTask.TaskRequest tr WHERE StoreTask.source(tr) = 'zzzsrc';
 DELETE StoreTask.CheckAsset a WHERE StoreTask.assetId(a) LIKE 'zzzsrc:%';
+DELETE StoreTask.AssignRule ar WHERE StoreTask.dimension(ar) = intakeDimension();
+StoreTask.dimensionData(site(), intakeDimension()) <- NULL;
 DELETE StoreTask.IntakeRule ir WHERE StoreTask.source(ir) = 'zzzsrc';
 DELETE StoreTask.SiteMapping sm WHERE StoreTask.source(sm) = 'zzzsrc';
 DELETE StoreTask.ObjectRole orl WHERE StoreTask.id(orl) = 'zzzIntakeRole';
+DELETE StoreTask.ObjectDimension d WHERE StoreTask.id(d) = 'zzzIntake';
 StoreTask.allowTaskRequestImport(StoreTask.systemAdminRole()) <- hadRight();
 APPLY NESTED LOCAL;
 deleteCanceled() <- System.applyMessage() IF System.canceled();
@@ -244,11 +315,14 @@ leftAssets() <- GROUP SUM 1 IF StoreTask.assetId(StoreTask.CheckAsset a) LIKE 'z
 leftTasks() <- GROUP SUM 1 IF StoreTask.name(StoreTask.Task t) LIKE 'ZZZ отклонение температуры%' OR StoreTask.name(t) LIKE 'ZZZ пропала связь%';
 leftRules() <- GROUP SUM 1 IF StoreTask.source(StoreTask.IntakeRule ir) = 'zzzsrc';
 leftMappings() <- GROUP SUM 1 IF StoreTask.source(StoreTask.SiteMapping sm) = 'zzzsrc';
+leftSubtasks() <- GROUP SUM 1 IF StoreTask.name(StoreTask.IntakeSubtask s) LIKE 'ZZZ пропала связь%';
+leftAssignRules() <- GROUP SUM 1 IF StoreTask.dimension(StoreTask.AssignRule ar) = intakeDimension();
+leftDimensions() <- GROUP SUM 1 IF StoreTask.id(StoreTask.ObjectDimension d) = 'zzzIntake';
 
 // --- вердикт: ожидания из шапки ---
 LOCAL fails = STRING ();
 LOCAL n = INTEGER ();
-n() <- 22;
+n() <- 28;
 IF noSite() THEN fails() <- CONCAT '\n', fails(), 'noSite: ' + noSite();
 IF NOT integrationRole() THEN fails() <- CONCAT '\n', fails(), 'integrationRole: служебная роль без права приёма заявок';
 IF NOT noRightError() LIKE '%not permitted%' THEN
@@ -286,7 +360,20 @@ IF NOT quarantineLong() = 'objectCodeTooLong' THEN
 IF NOT resolvedTask() THEN fails() <- CONCAT '\n', fails(), 'resolvedTask: ручное сопоставление не доиграло заявку';
 IF NOT resolvedMapping() = StoreTask.id(site()) THEN
     fails() <- CONCAT '\n', fails(), 'resolvedMapping: ' + (OVERRIDE resolvedMapping(), 'NULL');
-IF deleteCanceled() OR leftRequests() OR leftAssets() OR leftTasks() OR leftRules() OR leftMappings() THEN
+IF NOT subtaskCount() = 2 THEN
+    fails() <- CONCAT '\n', fails(), 'subtaskCount: после повторной обработки ожидалось 2, получено ' + STRING(subtaskCount());
+IF NOT subtaskRelations() THEN
+    fails() <- CONCAT '\n', fails(), 'subtaskRelations: подзадачи должны быть прямыми детьми на доске корневой задачи';
+IF NOT subtaskDates() THEN
+    fails() <- CONCAT '\n', fails(), 'subtaskDates: срок считается от сегодня, зависимое начало — после срока предшественника';
+IF NOT subtaskAssignee1() = StoreTask.id(who()) THEN
+    fails() <- CONCAT '\n', fails(), 'subtaskAssignee1: не применилось назначение из строки';
+IF NOT subtaskAssignee2() = StoreTask.id(generalWho()) THEN
+    fails() <- CONCAT '\n', fails(), 'subtaskAssignee2: не применилось общее правило назначения';
+IF NOT subtaskLink() THEN
+    fails() <- CONCAT '\n', fails(), 'subtaskLink: не создана связь FS между подзадачами';
+IF deleteCanceled() OR leftRequests() OR leftAssets() OR leftTasks() OR leftRules() OR leftMappings()
+        OR leftSubtasks() OR leftAssignRules() OR leftDimensions() THEN
     fails() <- CONCAT '\n', fails(), 'уборка: ' + (OVERRIDE deleteCanceled(), 'синтетика осталась');
 
 EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails(),
@@ -305,4 +392,9 @@ EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails(),
     resolvedTask = resolvedTask(), resolvedMapping = resolvedMapping(),
     deleteCanceled = deleteCanceled(),
     leftRequests = leftRequests(), leftAssets = leftAssets(), leftTasks = leftTasks(),
-    leftRules = leftRules(), leftMappings = leftMappings();
+    leftRules = leftRules(), leftMappings = leftMappings(),
+    subtaskCount = subtaskCount(), subtaskRelations = subtaskRelations(),
+    subtaskDates = subtaskDates(), subtaskAssignee1 = subtaskAssignee1(),
+    subtaskAssignee2 = subtaskAssignee2(), subtaskLink = subtaskLink(),
+    leftSubtasks = leftSubtasks(), leftAssignRules = leftAssignRules(),
+    leftDimensions = leftDimensions();

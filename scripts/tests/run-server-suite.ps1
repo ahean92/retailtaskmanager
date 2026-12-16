@@ -65,7 +65,9 @@ $suite = @(
     @{ Name = 'fb36779_check';              Host = '62' }
     @{ Name = 'fb36781_check';              Host = '62' }
     @{ Name = 'familiarize_check';          Host = '62' }
-    @{ Name = 'intake_check';               Host = '62' }
+    @{ Name = 'intake_check';               Host = '62'; ServiceDesk = $true }
+    @{ Name = 'assignrule_subtask_check';   Host = '62'; ServiceDesk = $true }
+    @{ Name = 'board_check';                Host = '62'; ServiceDesk = $true }
     @{ Name = 'ticket36835_return_check';   Host = '62' }
     @{ Name = 'ticket36987_check';          Host = '62' }
     @{ Name = 'ticket37018_check';          Host = '62' }
@@ -118,9 +120,10 @@ function Invoke-Eval([byte[]]$body) {
 # годится и Start-Process -Wait: в Windows PowerShell он ждёт и потомков, то есть сервер.
 # ---------------------------------------------------------------------------------------
 $host62 = Join-Path $tests 'run-62-host.ps1'
-# ExternalApp StoreTaskStandalone не берёт (хост подключает его сам), а настройку внешних
-# приложений проверяет ticket37184_check
-$topModules = 'StoreTaskStandalone,ExternalApp'
+# Приём заявок с подзадачами, автоназначение и доски требуют расширенного хоста.
+# При выборочном прогоне только ядра сохраняем исходный состав модулей.
+$needsServiceDesk = $suite | Where-Object { $_.ServiceDesk -and (-not $Only -or $Only -contains $_.Name) }
+$topModules = if ($needsServiceDesk) { 'StoreTaskServiceDesk,ExternalApp' } else { 'StoreTaskStandalone,ExternalApp' }
 $workDir = Join-Path ([IO.Path]::GetTempPath()) ('suite62_' + $DbName)
 
 function Invoke-Host62([string[]]$hostArgs) {

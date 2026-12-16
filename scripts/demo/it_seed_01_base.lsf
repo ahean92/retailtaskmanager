@@ -1,0 +1,210 @@
+// ===== Демо-база «ИТ-поддержка»: пользователи, команды, проект и доски, метки =====
+// Первый шаг цепочки (затем it_seed_02_templates.lsf, it_seed_03_objects_rules.lsf,
+// it_seed_04_tasks.lsf, sd_demo_numbers.lsf). Целиком прогоняет scripts/demo/run-it-demo.ps1.
+// Сервер — на чистой базе: powershell -File scripts/tests/run-62-host.ps1 -DbName esbtasks_it
+// -KeepRunning (порты 7681/7682/8889) либо обычный локальный старт с db.name=esbtasks_it;
+// стандартные данные (нумераторы, блоки главной) загружает run-62-host или кнопка
+// «Загрузить стандартные данные». Только для локального демо-стенда.
+//
+// Что заводит:
+//   роль «ИТ-поддержка: сотрудник» (itAgent) — назначать исполнителя, закрывать чужую задачу;
+//   пользователи (пароль = логину):
+//     it.lead   Ирина Соколова  — руководитель ИТ-поддержки, управляющий линейных команд;
+//     it.pavel  Павел Морозов   — установка и ремонт оборудования;  it.roman Роман Волков — там же;
+//     it.dmitry Дмитрий Орлов   — системный администратор;          it.olga  Ольга Кузнецова — там же;
+//     it.anna   Анна Лебедева   — первая линия;                     it.maxim Максим Новик — там же;
+//     usr.buh   Елена Смирнова  — бухгалтерия, заказчик (наблюдатель);
+//     usr.hr    Мария Козлова   — кадры, заказчик (наблюдатель), ставит задачи на подключение;
+//   команды: IT-L1 «Первая линия», IT-HW «Установка и ремонт оборудования»,
+//     IT-SA «Системные администраторы», IT-CLIENT «Заказчики»;
+//   проект «ИТ-поддержка»: доски «Обращения» (колонки «Новые обращения», «В работе»,
+//     «Ждём ответа», «На проверке», «Готово») и «Оборудование» (те же статусы, без «Ждём ответа»);
+//   метки: Касса, Принтер, 1С, Сеть, Оборудование, Доступы.
+//
+// Повторный прогон пересоздаёт проект с задачами; пользователи, роль, команды и метки
+// заводятся, только если их нет. Чужие проекты и задачи не трогаются.
+
+// --- очистка прошлого прогона: задачи проекта (подзадачи — на той же доске) и сам проект ---
+DELETE StoreTask.Task ot WHERE StoreTask.name[StoreTask.TaskProject](StoreTask.project(StoreTask.board(ot))) = 'ИТ-поддержка';
+DELETE StoreTask.TaskProject op WHERE StoreTask.name[StoreTask.TaskProject](op) = 'ИТ-поддержка';
+
+// --- роль ---
+IF NOT (GROUP SUM 1 IF Security.sid(UserRole r) = 'itAgent') THEN
+    NEW r = UserRole {
+        Security.sid(r) <- 'itAgent';
+        Security.name[UserRole](r) <- 'ИТ-поддержка: сотрудник';
+    }
+LOCAL agentRole = UserRole ();
+agentRole() <- GROUP MAX UserRole r IF Security.sid(r) = 'itAgent';
+StoreTask.assignExecutor(agentRole()) <- TRUE;
+StoreTask.closeForeignTask(agentRole()) <- TRUE;
+LOCAL defaultRole = UserRole ();
+defaultRole() <- GROUP MAX UserRole r IF Security.sid(r) = 'default';
+
+// --- пользователи ---
+// NESTED: ulogin, usr, brd читаются и после APPLY (последняя доска пользователей), а APPLY
+// сбрасывает обычные LOCAL (проверено на 6.2 в it_seed_03)
+LOCAL NESTED ulogin = STRING (INTEGER);
+LOCAL ufirst = STRING (INTEGER);
+LOCAL ulast = STRING (INTEGER);
+ulogin(1) <- 'it.lead';   ufirst(1) <- 'Ирина';   ulast(1) <- 'Соколова';
+ulogin(2) <- 'it.pavel';  ufirst(2) <- 'Павел';   ulast(2) <- 'Морозов';
+ulogin(3) <- 'it.roman';  ufirst(3) <- 'Роман';   ulast(3) <- 'Волков';
+ulogin(4) <- 'it.dmitry'; ufirst(4) <- 'Дмитрий'; ulast(4) <- 'Орлов';
+ulogin(5) <- 'it.olga';   ufirst(5) <- 'Ольга';   ulast(5) <- 'Кузнецова';
+ulogin(6) <- 'it.anna';   ufirst(6) <- 'Анна';    ulast(6) <- 'Лебедева';
+ulogin(7) <- 'it.maxim';  ufirst(7) <- 'Максим';  ulast(7) <- 'Новик';
+ulogin(8) <- 'usr.buh';   ufirst(8) <- 'Елена';   ulast(8) <- 'Смирнова';
+ulogin(9) <- 'usr.hr';    ufirst(9) <- 'Мария';   ulast(9) <- 'Козлова';
+FOR ulogin(INTEGER i) AND NOT (GROUP SUM 1 IF Authentication.login(CustomUser cu) = ulogin(i))
+        NEW u = CustomUser DO {
+    Authentication.login(u) <- ulogin(i);
+    Authentication.firstName(u) <- ufirst(i);
+    Authentication.lastName(u) <- ulast(i);
+}
+// на чистой базе у admin нет имени — в списках исполнителей он был бы пустой строкой
+FOR Authentication.login(CustomUser au) = 'admin' AND NOT Authentication.firstName(au) AND NOT Authentication.lastName(au) DO
+    Authentication.firstName(au) <- 'Администратор';
+LOCAL NESTED usr = CustomUser (STRING);
+FOR ulogin(INTEGER i) DO
+    usr(ulogin(i)) <- GROUP MAX CustomUser cu IF Authentication.login(cu) = ulogin(i);
+FOR ulogin(INTEGER i) DO {
+    setSHA256Password(usr(ulogin(i)), ulogin(i));
+    mainRole[User](usr(ulogin(i))) <- IF left(ulogin(i), 3) = 'it.' THEN agentRole() ELSE defaultRole();
+}
+
+// --- команды (TaskUnit) ---
+IF NOT StoreTask.taskUnit('IT-L1') THEN NEW un = StoreTask.TaskUnit { StoreTask.unitId(un) <- 'IT-L1'; StoreTask.unitName(un) <- 'Первая линия'; }
+IF NOT StoreTask.taskUnit('IT-HW') THEN NEW un = StoreTask.TaskUnit { StoreTask.unitId(un) <- 'IT-HW'; StoreTask.unitName(un) <- 'Установка и ремонт оборудования'; }
+IF NOT StoreTask.taskUnit('IT-SA') THEN NEW un = StoreTask.TaskUnit { StoreTask.unitId(un) <- 'IT-SA'; StoreTask.unitName(un) <- 'Системные администраторы'; }
+IF NOT StoreTask.taskUnit('IT-CLIENT') THEN NEW un = StoreTask.TaskUnit { StoreTask.unitId(un) <- 'IT-CLIENT'; StoreTask.unitName(un) <- 'Заказчики'; }
+StoreTask.member(StoreTask.taskUnit('IT-L1'), usr('it.anna')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-L1'), usr('it.maxim')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-L1'), usr('it.lead')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-HW'), usr('it.pavel')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-HW'), usr('it.roman')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-HW'), usr('it.lead')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-SA'), usr('it.dmitry')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-SA'), usr('it.olga')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-SA'), usr('it.lead')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-CLIENT'), usr('usr.buh')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-CLIENT'), usr('usr.hr')) <- TRUE;
+
+// --- проект «ИТ-поддержка»: команды с ролями, две доски ---
+LOCAL NESTED brd = StoreTask.TaskBoard (INTEGER);
+NEW p = StoreTask.TaskProject {
+    StoreTask.name[StoreTask.TaskProject](p) <- 'ИТ-поддержка';
+    StoreTask.sortingOrder[StoreTask.TaskProject](p) <- 10;
+    NEW pt1 = StoreTask.ProjectTeam {
+        StoreTask.project(pt1) <- p;
+        StoreTask.team(pt1) <- StoreTask.taskUnit('IT-L1');
+        NEW m1 = StoreTask.ProjectMember { StoreTask.projectTeam(m1) <- pt1; StoreTask.employee(m1) <- StoreTask.performer(usr('it.lead')); StoreTask.role(m1) <- StoreTask.ProjectRole.manager; }
+        NEW m2 = StoreTask.ProjectMember { StoreTask.projectTeam(m2) <- pt1; StoreTask.employee(m2) <- StoreTask.performer(usr('it.anna')); StoreTask.role(m2) <- StoreTask.ProjectRole.member; }
+        NEW m3 = StoreTask.ProjectMember { StoreTask.projectTeam(m3) <- pt1; StoreTask.employee(m3) <- StoreTask.performer(usr('it.maxim')); StoreTask.role(m3) <- StoreTask.ProjectRole.member; }
+    }
+    NEW pt2 = StoreTask.ProjectTeam {
+        StoreTask.project(pt2) <- p;
+        StoreTask.team(pt2) <- StoreTask.taskUnit('IT-HW');
+        NEW m4 = StoreTask.ProjectMember { StoreTask.projectTeam(m4) <- pt2; StoreTask.employee(m4) <- StoreTask.performer(usr('it.lead')); StoreTask.role(m4) <- StoreTask.ProjectRole.manager; }
+        NEW m5 = StoreTask.ProjectMember { StoreTask.projectTeam(m5) <- pt2; StoreTask.employee(m5) <- StoreTask.performer(usr('it.pavel')); StoreTask.role(m5) <- StoreTask.ProjectRole.member; }
+        NEW m6 = StoreTask.ProjectMember { StoreTask.projectTeam(m6) <- pt2; StoreTask.employee(m6) <- StoreTask.performer(usr('it.roman')); StoreTask.role(m6) <- StoreTask.ProjectRole.member; }
+    }
+    NEW pt3 = StoreTask.ProjectTeam {
+        StoreTask.project(pt3) <- p;
+        StoreTask.team(pt3) <- StoreTask.taskUnit('IT-SA');
+        NEW m7 = StoreTask.ProjectMember { StoreTask.projectTeam(m7) <- pt3; StoreTask.employee(m7) <- StoreTask.performer(usr('it.lead')); StoreTask.role(m7) <- StoreTask.ProjectRole.manager; }
+        NEW m8 = StoreTask.ProjectMember { StoreTask.projectTeam(m8) <- pt3; StoreTask.employee(m8) <- StoreTask.performer(usr('it.dmitry')); StoreTask.role(m8) <- StoreTask.ProjectRole.member; }
+        NEW m9 = StoreTask.ProjectMember { StoreTask.projectTeam(m9) <- pt3; StoreTask.employee(m9) <- StoreTask.performer(usr('it.olga')); StoreTask.role(m9) <- StoreTask.ProjectRole.member; }
+    }
+    NEW pt4 = StoreTask.ProjectTeam {
+        StoreTask.project(pt4) <- p;
+        StoreTask.team(pt4) <- StoreTask.taskUnit('IT-CLIENT');
+        NEW m10 = StoreTask.ProjectMember { StoreTask.projectTeam(m10) <- pt4; StoreTask.employee(m10) <- StoreTask.performer(usr('usr.buh')); StoreTask.role(m10) <- StoreTask.ProjectRole.observer; }
+        NEW m11 = StoreTask.ProjectMember { StoreTask.projectTeam(m11) <- pt4; StoreTask.employee(m11) <- StoreTask.performer(usr('usr.hr')); StoreTask.role(m11) <- StoreTask.ProjectRole.observer; }
+    }
+    NEW b = StoreTask.TaskBoard {
+        brd(1) <- b;
+        StoreTask.project(b) <- p;
+        StoreTask.name[StoreTask.TaskBoard](b) <- 'Обращения';
+        StoreTask.sortingOrder[StoreTask.TaskBoard](b) <- 1;
+    }
+    NEW b2 = StoreTask.TaskBoard {
+        brd(2) <- b2;
+        StoreTask.project(b2) <- p;
+        StoreTask.name[StoreTask.TaskBoard](b2) <- 'Оборудование';
+        StoreTask.sortingOrder[StoreTask.TaskBoard](b2) <- 2;
+    }
+}
+FOR brd(INTEGER i) DO StoreTask.createColumns(brd(i));
+
+// --- колонки «как в YouGile» ---
+LOCAL colOf = StoreTask.BoardColumn (INTEGER, STRING);
+FOR brd(INTEGER i) AND StoreTask.board(StoreTask.BoardColumn c) = brd(i) DO
+    colOf(i, StoreTask.id[StoreTask.TaskStatus](StoreTask.status[StoreTask.BoardColumn](c))) <- c;
+
+StoreTask.name[StoreTask.BoardColumn](colOf(1, 'new')) <- 'Новые обращения';
+StoreTask.name[StoreTask.BoardColumn](colOf(1, 'acceptance')) <- 'На проверке';
+StoreTask.name[StoreTask.BoardColumn](colOf(1, 'done')) <- 'Готово';
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'new')) <- StoreTask.TaskColor.info;
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'in progress')) <- StoreTask.TaskColor.primary;
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'acceptance')) <- StoreTask.TaskColor.secondary;
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'done')) <- StoreTask.TaskColor.success;
+StoreTask.taskLimit(colOf(1, 'in progress')) <- 4;
+DELETE colOf(1, 'canceled');
+NEW cw = StoreTask.BoardColumn {
+    StoreTask.board(cw) <- brd(1);
+    StoreTask.status[StoreTask.BoardColumn](cw) <- StoreTask.taskStatus('in progress');
+    StoreTask.name[StoreTask.BoardColumn](cw) <- 'Ждём ответа';
+    StoreTask.color[StoreTask.BoardColumn](cw) <- StoreTask.TaskColor.warning;
+    StoreTask.sortingOrder[StoreTask.BoardColumn](cw) <- StoreTask.sortingOrder[StoreTask.BoardColumn](colOf(1, 'in progress'));
+}
+
+StoreTask.name[StoreTask.BoardColumn](colOf(2, 'new')) <- 'Новые заявки';
+StoreTask.name[StoreTask.BoardColumn](colOf(2, 'acceptance')) <- 'Проверка';
+StoreTask.name[StoreTask.BoardColumn](colOf(2, 'done')) <- 'Готово';
+StoreTask.color[StoreTask.BoardColumn](colOf(2, 'in progress')) <- StoreTask.TaskColor.primary;
+StoreTask.color[StoreTask.BoardColumn](colOf(2, 'done')) <- StoreTask.TaskColor.success;
+DELETE colOf(2, 'canceled');
+
+// --- метки ---
+LOCAL tgId = STRING (INTEGER);
+LOCAL tgName = STRING (INTEGER);
+LOCAL tgColor = StoreTask.TaskColor (INTEGER);
+tgId(1) <- 'it-kassa';  tgName(1) <- 'Касса';       tgColor(1) <- StoreTask.TaskColor.danger;
+tgId(2) <- 'it-print';  tgName(2) <- 'Принтер';     tgColor(2) <- StoreTask.TaskColor.secondary;
+tgId(3) <- 'it-1c';     tgName(3) <- '1С';          tgColor(3) <- StoreTask.TaskColor.warning;
+tgId(4) <- 'it-net';    tgName(4) <- 'Сеть';        tgColor(4) <- StoreTask.TaskColor.info;
+tgId(5) <- 'it-hw';     tgName(5) <- 'Оборудование'; tgColor(5) <- StoreTask.TaskColor.primary;
+tgId(6) <- 'it-access'; tgName(6) <- 'Доступы';     tgColor(6) <- StoreTask.TaskColor.secondary;
+FOR tgId(INTEGER i) AND NOT StoreTask.taskTag(tgId(i)) NEW tg = StoreTask.TaskTag DO {
+    StoreTask.id[StoreTask.TaskTag](tg) <- tgId(i);
+    StoreTask.name[StoreTask.TaskTag](tg) <- tgName(i);
+    StoreTask.color[StoreTask.TaskTag](tg) <- tgColor(i);
+}
+
+APPLY;
+LOCAL NESTED failed = BOOLEAN ();
+LOCAL NESTED msg = STRING ();
+failed() <- canceled();
+msg() <- applyMessage();
+
+// --- последняя доска: линейная первая линия и заказчики — «Обращения», техники — «Оборудование» ---
+IF NOT failed() THEN {
+    FOR ulogin(INTEGER i) DO {
+        StoreTask.lastBoard(usr(ulogin(i))) <- IF ulogin(i) = 'it.pavel' OR ulogin(i) = 'it.roman'
+            OR ulogin(i) = 'it.dmitry' OR ulogin(i) = 'it.olga' THEN brd(2) ELSE brd(1);
+        StoreTask.allBoardsChosen(usr(ulogin(i))) <- NULL;
+    }
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+EXPORT JSON FROM
+    failed = failed(),
+    msg = msg(),
+    users = (JSON FROM lg = Authentication.login(CustomUser cu), nm = Authentication.name(cu)
+        WHERE left(Authentication.login(cu), 3) = 'it.' OR left(Authentication.login(cu), 4) = 'usr.' ORDER Authentication.login(cu)),
+    teams = (JSON FROM nm = StoreTask.unitName(StoreTask.TaskUnit u) WHERE left(StoreTask.unitId(u), 3) = 'IT-' ORDER StoreTask.unitId(u)),
+    boards = (JSON FROM b = StoreTask.name[StoreTask.TaskBoard](StoreTask.TaskBoard b),
+        p = StoreTask.name[StoreTask.TaskProject](StoreTask.project(b)) WHERE p = 'ИТ-поддержка' ORDER StoreTask.sortingOrder[StoreTask.TaskBoard](b));

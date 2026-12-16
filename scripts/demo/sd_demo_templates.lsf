@@ -1,0 +1,151 @@
+// ===== Демо Service Desk: шаблоны (бланки) и задачи по ним =====
+// Дополнение к sd_demo_seed.lsf (сначала он: проекты, доски, пользователи sd.*). Только для
+// локального демо-стенда. Прогон:
+//   curl -u admin: -H "Content-Type: text/plain; charset=utf-8" --data-binary @scripts/demo/sd_demo_templates.lsf http://localhost:7651/eval/action
+//
+// Шаблоны (опубликованы, заводятся, только если кода ещё нет):
+//   SD-POS   «Выезд: диагностика кассы»            — осмотр (да/нет), версия ПО, фото, итог;
+//   SD-WS    «Подключение рабочего места»           — учётка, 1С, почта, принтер, имя ПК;
+//   SD-SRV   «Ежедневная проверка серверной»        — чек-лист: ИБП, температура с нормой, бэкап, фото.
+// Задачи (тип «Процедура» / «Проверка по чек-листу», доска «Обращения» проекта «Поддержка ИТ»,
+// статус «Новый»): по одной-две на admin, sd.lead, sd.alex, sd.olga, sd.dmitry. Выполняет
+// назначенный исполнитель: карточка задачи → «Заполнить бланк» (или телефон).
+// Повторный прогон пересоздаёт задачи по этим шаблонам (сроки — от сегодня); шаблоны не трогает.
+
+// --- задачи прошлого прогона ---
+DELETE StoreTask.Task ot WHERE StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](ot)) = 'SD-POS'
+    OR StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](ot)) = 'SD-WS'
+    OR StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](ot)) = 'SD-SRV';
+
+// --- шаблоны ---
+LOCAL tc = STRING (INTEGER);
+LOCAL tn = STRING (INTEGER);
+LOCAL tnote = STRING (INTEGER);
+tc(1) <- 'SD-POS'; tn(1) <- 'Выезд: диагностика кассы';
+tnote(1) <- 'Осмотр кассового места на выезде: что работает, что сделано, фото';
+tc(2) <- 'SD-WS';  tn(2) <- 'Подключение рабочего места';
+tnote(2) <- 'Новый сотрудник: учётная запись, доступы, почта, принтер';
+tc(3) <- 'SD-SRV'; tn(3) <- 'Ежедневная проверка серверной';
+tnote(3) <- 'Утренний обход серверной: питание, климат, резервные копии';
+
+LOCAL fresh = BOOLEAN (STRING);
+LOCAL tpl = StoreTask.Template (STRING);
+FOR tc(INTEGER i) AND NOT (GROUP SUM 1 IF StoreTask.code[StoreTask.Template](StoreTask.Template x) = tc(i))
+        NEW t = StoreTask.Template DO {
+    StoreTask.code[StoreTask.Template](t) <- tc(i);
+    StoreTask.name[StoreTask.Template](t) <- tn(i);
+    StoreTask.note[StoreTask.Template](t) <- tnote(i);
+    fresh(tc(i)) <- TRUE;
+    tpl(tc(i)) <- t;
+}
+
+// разделы: шаблон, название, порядок
+LOCAL sT = STRING (INTEGER);
+LOCAL sN = STRING (INTEGER);
+sT(1) <- 'SD-POS'; sN(1) <- 'Осмотр';
+sT(2) <- 'SD-POS'; sN(2) <- 'Итог';
+sT(3) <- 'SD-WS';  sN(3) <- 'Доступы';
+sT(4) <- 'SD-WS';  sN(4) <- 'Итог';
+sT(5) <- 'SD-SRV'; sN(5) <- 'Питание и климат';
+sT(6) <- 'SD-SRV'; sN(6) <- 'Резервные копии';
+
+LOCAL sec = StoreTask.Section (INTEGER);
+FOR sT(INTEGER i) AND fresh(sT(i)) NEW s = StoreTask.Section DO {
+    StoreTask.template[StoreTask.Section](s) <- tpl(sT(i));
+    StoreTask.name[StoreTask.Section](s) <- sN(i);
+    StoreTask.sortingOrder[StoreTask.Section](s) <- i;
+    sec(i) <- s;
+}
+
+// поля: раздел, код, название, тип, обязательное, фото обязательно, норма от/до, ед., подсказка
+LOCAL fs = INTEGER (INTEGER);
+LOCAL fc = STRING (INTEGER);
+LOCAL fn = STRING (INTEGER);
+LOCAL fty = StoreTask.FieldType (INTEGER);
+LOCAL freq = BOOLEAN (INTEGER);
+LOCAL fph = BOOLEAN (INTEGER);
+LOCAL fmin = NUMERIC[14,4] (INTEGER);
+LOCAL fmax = NUMERIC[14,4] (INTEGER);
+LOCAL funit = STRING (INTEGER);
+LOCAL fhint = STRING (INTEGER);
+
+fs(1) <- 1; fc(1) <- 'power';   fn(1) <- 'Касса включается и загружается'; fty(1) <- StoreTask.FieldType.boolean; freq(1) <- TRUE;
+fs(2) <- 1; fc(2) <- 'fr';      fn(2) <- 'Фискальный регистратор на связи'; fty(2) <- StoreTask.FieldType.boolean; freq(2) <- TRUE;
+fs(3) <- 1; fc(3) <- 'paper';   fn(3) <- 'Чековая лента заправлена правильно'; fty(3) <- StoreTask.FieldType.boolean;
+fs(4) <- 1; fc(4) <- 'scanner'; fn(4) <- 'Сканер считывает штрихкод'; fty(4) <- StoreTask.FieldType.boolean;
+fs(5) <- 1; fc(5) <- 'version'; fn(5) <- 'Версия кассового ПО'; fty(5) <- StoreTask.FieldType.text;
+fhint(5) <- 'Меню «О программе» на кассе';
+fs(6) <- 1; fc(6) <- 'photo';   fn(6) <- 'Фото кассового места'; fty(6) <- StoreTask.FieldType.photo; fph(6) <- TRUE;
+fs(7) <- 2; fc(7) <- 'fixed';   fn(7) <- 'Проблема устранена'; fty(7) <- StoreTask.FieldType.boolean; freq(7) <- TRUE;
+fs(8) <- 2; fc(8) <- 'done';    fn(8) <- 'Что сделано'; fty(8) <- StoreTask.FieldType.longtext; freq(8) <- TRUE;
+
+fs(9) <- 3;  fc(9) <- 'account'; fn(9) <- 'Учётная запись создана, пароль выдан'; fty(9) <- StoreTask.FieldType.boolean; freq(9) <- TRUE;
+fs(10) <- 3; fc(10) <- 'onec';   fn(10) <- 'Доступ в 1С с нужной ролью'; fty(10) <- StoreTask.FieldType.boolean; freq(10) <- TRUE;
+fs(11) <- 3; fc(11) <- 'mail';   fn(11) <- 'Почта настроена, письмо проходит'; fty(11) <- StoreTask.FieldType.boolean;
+fs(12) <- 3; fc(12) <- 'printer'; fn(12) <- 'Принтер подключен, пробная печать'; fty(12) <- StoreTask.FieldType.boolean;
+fs(13) <- 4; fc(13) <- 'pc';     fn(13) <- 'Имя компьютера'; fty(13) <- StoreTask.FieldType.text; freq(13) <- TRUE;
+fs(14) <- 4; fc(14) <- 'note';   fn(14) <- 'Комментарий'; fty(14) <- StoreTask.FieldType.longtext;
+
+fs(15) <- 5; fc(15) <- 'ups';    fn(15) <- 'ИБП в норме, нет аварийных сигналов'; fty(15) <- StoreTask.FieldType.boolean; freq(15) <- TRUE;
+fs(16) <- 5; fc(16) <- 'temp';   fn(16) <- 'Температура в серверной'; fty(16) <- StoreTask.FieldType.number; freq(16) <- TRUE;
+fmin(16) <- 18; fmax(16) <- 27; funit(16) <- '°C';
+fs(17) <- 5; fc(17) <- 'rack';   fn(17) <- 'Фото стойки'; fty(17) <- StoreTask.FieldType.photo; fph(17) <- TRUE;
+fs(18) <- 6; fc(18) <- 'backup'; fn(18) <- 'Ночная резервная копия выполнена'; fty(18) <- StoreTask.FieldType.boolean; freq(18) <- TRUE;
+fs(19) <- 6; fc(19) <- 'size';   fn(19) <- 'Размер копии'; fty(19) <- StoreTask.FieldType.number; funit(19) <- 'ГБ';
+
+FOR fs(INTEGER i) AND sec(fs(i)) NEW f = StoreTask.Field DO {
+    StoreTask.section[StoreTask.Field](f) <- sec(fs(i));
+    StoreTask.sortingOrder[StoreTask.Field](f) <- i;
+    StoreTask.code[StoreTask.Field](f) <- fc(i);
+    StoreTask.name[StoreTask.Field](f) <- fn(i);
+    StoreTask.type[StoreTask.Field](f) <- fty(i);
+    StoreTask.required[StoreTask.Field](f) <- freq(i);
+    StoreTask.requirePhotoAlways[StoreTask.Field](f) <- fph(i);
+    StoreTask.minNorm[StoreTask.Field](f) <- fmin(i);
+    StoreTask.maxNorm[StoreTask.Field](f) <- fmax(i);
+    StoreTask.unit[StoreTask.Field](f) <- funit(i);
+    StoreTask.hint[StoreTask.Field](f) <- fhint(i);
+}
+
+APPLY;
+
+// --- задачи ---
+LOCAL board = StoreTask.TaskBoard ();
+board() <- GROUP MAX StoreTask.TaskBoard b IF StoreTask.name[StoreTask.TaskBoard](b) = 'Обращения'
+    AND StoreTask.name[StoreTask.TaskProject](StoreTask.project(b)) = 'Поддержка ИТ';
+LOCAL usr = CustomUser (STRING);
+FOR Authentication.login(CustomUser cu) DO usr(Authentication.login(cu)) <- cu;
+
+LOCAL nm = STRING (INTEGER);
+LOCAL ty = STRING (INTEGER);
+LOCAL tt = STRING (INTEGER);
+LOCAL asg = STRING (INTEGER);
+LOCAL dl = INTEGER (INTEGER);
+nm(1) <- 'Выезд в Уручье: диагностика кассы №3'; ty(1) <- 'form';      tt(1) <- 'SD-POS'; asg(1) <- 'admin';     dl(1) <- 1;
+nm(2) <- 'Проверка серверной (бланк)';            ty(2) <- 'checklist'; tt(2) <- 'SD-SRV'; asg(2) <- 'admin';     dl(2) <- 0;
+nm(3) <- 'Подключить рабочее место: новый кассир'; ty(3) <- 'form';     tt(3) <- 'SD-WS';  asg(3) <- 'sd.lead';   dl(3) <- 2;
+nm(4) <- 'Выезд в Малиновку: касса не включается'; ty(4) <- 'form';     tt(4) <- 'SD-POS'; asg(4) <- 'sd.alex';   dl(4) <- 1;
+nm(5) <- 'Подключить рабочее место: бухгалтер';   ty(5) <- 'form';      tt(5) <- 'SD-WS';  asg(5) <- 'sd.olga';   dl(5) <- 3;
+nm(6) <- 'Ежедневная проверка серверной';         ty(6) <- 'checklist'; tt(6) <- 'SD-SRV'; asg(6) <- 'sd.dmitry'; dl(6) <- 0;
+
+FOR nm(INTEGER i) AND usr(asg(i)) NEW t = StoreTask.Task DO {
+    StoreTask.name(t) <- nm(i);
+    StoreTask.type(t) <- StoreTask.taskType(ty(i));
+    StoreTask.template[StoreTask.Task](t) <- StoreTask.template(tt(i));
+    StoreTask.board(t) <- board();
+    StoreTask.autoStatus(t) <- TRUE;
+    StoreTask.status(t) <- StoreTask.taskStatus('new');
+    StoreTask.priority(t) <- StoreTask.taskPriority('normal');
+    StoreTask.assignedTo(t) <- usr(asg(i));
+    StoreTask.author(t) <- usr('sd.lead');
+    StoreTask.start(t) <- currentDate();
+    StoreTask.deadline(t) <- sum(currentDate(), dl(i));
+}
+
+APPLY;
+
+EXPORT JSON FROM task = StoreTask.name(StoreTask.Task t), template = StoreTask.nameTemplate(t),
+    assignee = StoreTask.nameAssignedTo(t), board = StoreTask.nameBoard(t), status = StoreTask.nameStatus(t)
+WHERE StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](t)) = 'SD-POS'
+    OR StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](t)) = 'SD-WS'
+    OR StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](t)) = 'SD-SRV';

@@ -1,0 +1,73 @@
+// ===== Демо: назначение на команду и руководитель команды =====
+// Только для локального демо-стенда. Запускать после sd_demo_seed.lsf, sd_demo_templates.lsf и
+// sd_demo_assign.lsf (команды, шаблоны, объекты, правила по ролям). Повторный прогон sd_demo_assign.lsf
+// удаляет правила по разрезам, поэтому этот скрипт нужно запустить снова после него. Прогон:
+//   curl -u admin: -H "Content-Type: text/plain; charset=utf-8" --data-binary @scripts/demo/sd_demo_team_assign.lsf http://localhost:7651/eval/action
+//
+// Что заводит:
+//   правила назначения на команду (приоритет: личный исполнитель > команда > роль на объекте):
+//     Формат = Магазин, бланк SD-POS  → команда «Вторая линия» (перебивает роль «ИТ-инженер»)
+//     Регион = Минск, тип issue       → команда «Первая линия» (перебивает роль «Директор»)
+//     Регион = Гродно, тип issue      → команда «Вторая линия» (проигрывает личному Павлу Новику)
+//   роль «Руководитель команды Service Desk» (sdTeamLead): признак leadTeam, без права назначать всем;
+//   пользователь sd.leader (пароль = логину), Игорь Петров — руководитель, участник «Первая линия»;
+//   пересчитывает исполнителя задач магазинов по новым правилам (подзадачи не трогает: их исполнитель
+//   задан в правилах подзадач и пересчитывается только при синхронизации).
+
+// --- очистка прошлого прогона: правила на команду ---
+DELETE StoreTask.AssignRule ar WHERE StoreTask.performer(ar) IS StoreTask.TaskUnit;
+
+// --- роль руководителя команды ---
+IF NOT (GROUP SUM 1 IF Security.sid(UserRole r) = 'sdTeamLead') THEN
+    NEW r = UserRole {
+        Security.sid(r) <- 'sdTeamLead';
+        Security.name[UserRole](r) <- 'Руководитель команды Service Desk';
+    }
+LOCAL leadRole = UserRole ();
+leadRole() <- GROUP MAX UserRole r IF Security.sid(r) = 'sdTeamLead';
+StoreTask.leadTeam(leadRole()) <- TRUE;
+
+// --- пользователь-руководитель (пароль и роль — только новому) ---
+IF NOT (GROUP SUM 1 IF Authentication.login(CustomUser cu) = 'sd.leader') THEN
+    NEW u = CustomUser {
+        Authentication.login(u) <- 'sd.leader';
+        Authentication.firstName(u) <- 'Игорь';
+        Authentication.lastName(u) <- 'Петров';
+        setSHA256Password(u, 'sd.leader');
+        mainRole[User](u) <- leadRole();
+    }
+LOCAL leader = CustomUser ();
+leader() <- GROUP MAX CustomUser cu IF Authentication.login(cu) = 'sd.leader';
+StoreTask.member(StoreTask.taskUnit('SD-L1'), leader()) <- TRUE;
+
+// --- правила назначения на команду ---
+LOCAL tdim = STRING (INTEGER);
+LOCAL tval = STRING (INTEGER);
+LOCAL ttype = STRING (INTEGER);
+LOCAL ttpl = STRING (INTEGER);
+LOCAL tunit = STRING (INTEGER);
+tdim(1) <- 'FORMAT'; tval(1) <- 'Магазин'; ttpl(1) <- 'SD-POS';                tunit(1) <- 'SD-L2';
+tdim(2) <- 'REGION'; tval(2) <- 'Минск';   ttype(2) <- 'issue';                tunit(2) <- 'SD-L1';
+tdim(3) <- 'REGION'; tval(3) <- 'Гродно';  ttype(3) <- 'issue';                tunit(3) <- 'SD-L2';
+
+FOR tdim(INTEGER i) NEW r = StoreTask.AssignRule DO {
+    StoreTask.dimension(r) <- StoreTask.objectDimension(tdim(i));
+    StoreTask.value[StoreTask.AssignRule](r) <- tval(i);
+    StoreTask.type[StoreTask.AssignRule](r) <- StoreTask.taskType(ttype(i));
+    StoreTask.template[StoreTask.AssignRule](r) <- StoreTask.template(ttpl(i));
+    StoreTask.performer[StoreTask.AssignRule](r) <- StoreTask.taskUnit(tunit(i));
+}
+
+APPLY;
+
+// --- задачи магазинов: исполнитель — по новым правилам; подзадачи не трогаем (у них свой исполнитель) ---
+FOR StoreTask.Task t IS StoreTask.Task AND left(StoreTask.assetId(StoreTask.checkObject(t)), 3) = 'SD-'
+        AND NOT StoreTask.parentTask(t) AND StoreTask.ruleAssignee(t) DO
+    StoreTask.assignedTo(t) <- StoreTask.ruleAssignee(t);
+
+APPLY;
+
+EXPORT JSON FROM task = StoreTask.idName(StoreTask.Task t), object = StoreTask.nameObject(t),
+    template = (OVERRIDE StoreTask.nameTemplate(t), StoreTask.nameType(t)),
+    assignee = StoreTask.nameAssignedTo(t)
+WHERE left(StoreTask.assetId(StoreTask.checkObject(t)), 3) = 'SD-';

@@ -1,0 +1,171 @@
+// ===== Демо-база «ИТ-поддержка»: объекты-устройства и правила назначения =====
+// Третий шаг цепочки (перед ним it_seed_01_base.lsf и it_seed_02_templates.lsf; целиком
+// прогоняет run-it-demo.ps1). Объекты — материальные устройства (CheckAsset): офис и два
+// магазина, внутри — ПК, принтеры, МФУ, кассы, сервер. Разрез «Тип устройства» относит
+// объект к категории и участвует в правилах.
+//
+// Правила назначения (приоритет: человек > команда > роль на объекте; правила без разреза
+// и объекта матчат по типу и/или шаблону — как в постановке «при таком типе и таком шаблоне
+// назначать команду А, при другом — команду Б»):
+//   1. Тип «Процедура» + бланк «Установка ПК»  → команда IT-HW «Установка и ремонт оборудования»
+//        подзадачи: собрать рабочее место (IT-HW) → настроить учётки и доступы (IT-SA) →
+//        передать сотруднику (Поручение, IT-L1);
+//   2. Тип «Процедура» + бланк «Ремонт принтера» → команда IT-HW;
+//   3. Тип «Чек-лист» + бланк «Обновление ПО»   → команда IT-SA «Системные администраторы»;
+//   4. Тип «Поручение» (без бланка, объект не нужен) → команда IT-L1 «Первая линия»;
+//   5. Тип устройства = Касса + бланк «Диагностика кассы» → роль «ИТ-инженер магазина»
+//      (человек, ответственный за объект; у кассы берётся от магазина).
+// Правила 1–4 привязаны к проекту «ИТ-поддержка» (поле «Проекты/доска»), 5 — все проекты.
+// Повторный прогон: правила, задачи с IT-объектами и сами объекты пересоздаются; разрез,
+// роли и пользователи заводятся, только если их нет (значения обновляются).
+
+// --- очистка прошлого прогона: задачи по IT-объектам, правила, объекты (сначала дети) ---
+DELETE StoreTask.Task ot WHERE left(StoreTask.assetId(StoreTask.checkObject(ot)), 3) = 'IT-';
+DELETE StoreTask.AssignRule ar WHERE StoreTask.template(ar) = StoreTask.template('IT-PC')
+    OR StoreTask.template(ar) = StoreTask.template('IT-SW')
+    OR StoreTask.template(ar) = StoreTask.template('IT-PRN')
+    OR StoreTask.template(ar) = StoreTask.template('IT-POS')
+    OR (StoreTask.type(ar) = StoreTask.taskType('issue') AND NOT StoreTask.template(ar)
+        AND StoreTask.performer(ar) IS StoreTask.TaskUnit
+        AND StoreTask.unitId(StoreTask.performer(ar)) = 'IT-L1');
+// Объекты — справочник, а не демо-данные: не удаляются, а заводятся при отсутствии и
+// обновляются по коду (ниже FOR … checkAsset(aid(i))). Удаление дерева в одной сессии
+// отклоняется констрейнтом CheckAsset («Нельзя удалить объект, внутри которого заведены
+// другие объекты»: PREV(parentObject) ссылается на удаляемого родителя — проверено на 6.2).
+
+// --- разрез и роли на объекте ---
+IF NOT StoreTask.objectDimension('DEVICE') THEN NEW d = StoreTask.ObjectDimension {
+    StoreTask.id[StoreTask.ObjectDimension](d) <- 'DEVICE'; StoreTask.name[StoreTask.ObjectDimension](d) <- 'Тип устройства'; }
+IF NOT StoreTask.objectRole('shopit') THEN NEW r = StoreTask.ObjectRole {
+    StoreTask.id[StoreTask.ObjectRole](r) <- 'shopit'; StoreTask.name[StoreTask.ObjectRole](r) <- 'ИТ-инженер магазина'; }
+IF NOT StoreTask.objectRole('sysadmin') THEN NEW r = StoreTask.ObjectRole {
+    StoreTask.id[StoreTask.ObjectRole](r) <- 'sysadmin'; StoreTask.name[StoreTask.ObjectRole](r) <- 'Системный администратор'; }
+
+// --- пользователи (из it_seed_01_base) ---
+LOCAL usr = CustomUser (STRING);
+FOR Authentication.login(CustomUser cu) DO usr(Authentication.login(cu)) <- cu;
+
+// --- объекты: код, название, «внутри объекта», тип устройства, роли, адрес/координаты ---
+LOCAL aid = STRING (INTEGER);
+LOCAL aname = STRING (INTEGER);
+LOCAL aparent = STRING (INTEGER);
+LOCAL adevice = STRING (INTEGER);
+LOCAL ait = STRING (INTEGER);
+LOCAL asys = STRING (INTEGER);
+LOCAL aaddr = STRING (INTEGER);
+LOCAL alat = DOUBLE (INTEGER);
+LOCAL alon = DOUBLE (INTEGER);
+aid(1) <- 'IT-OFFICE';  aname(1) <- 'Головной офис, Минск';       asys(1) <- 'it.dmitry';
+aaddr(1) <- 'Минск, пр. Независимости, 58';                       alat(1) <- 53.9023; alon(1) <- 27.5615;
+aid(2) <- 'IT-SRV-01';  aname(2) <- 'Сервер app-01';              aparent(2) <- 'IT-OFFICE'; adevice(2) <- 'Сервер';
+aid(3) <- 'IT-PC-01';   aname(3) <- 'ПК бухгалтерии №1';          aparent(3) <- 'IT-OFFICE'; adevice(3) <- 'ПК';
+aid(4) <- 'IT-PC-02';   aname(4) <- 'ПК бухгалтерии №2';          aparent(4) <- 'IT-OFFICE'; adevice(4) <- 'ПК';
+aid(5) <- 'IT-PC-03';   aname(5) <- 'ПК отдела кадров';           aparent(5) <- 'IT-OFFICE'; adevice(5) <- 'ПК';
+aid(6) <- 'IT-PRN-01';  aname(6) <- 'Принтер HP LaserJet, бухгалтерия'; aparent(6) <- 'IT-OFFICE'; adevice(6) <- 'Принтер';
+aid(7) <- 'IT-MFU-01';  aname(7) <- 'МФУ Canon, приёмная';        aparent(7) <- 'IT-OFFICE'; adevice(7) <- 'МФУ';
+aid(8) <- 'IT-SHOP-01'; aname(8) <- 'Магазин «Минск, Центр»';     ait(8) <- 'it.anna';
+aaddr(8) <- 'Минск, пр. Дзержинского, 104';                       alat(8) <- 53.8512; alon(8) <- 27.4741;
+aid(9) <- 'IT-POS-01';  aname(9) <- 'Касса №1 «Центр»';           aparent(9) <- 'IT-SHOP-01'; adevice(9) <- 'Касса';
+aid(10) <- 'IT-POS-02'; aname(10) <- 'Касса №2 «Центр»';          aparent(10) <- 'IT-SHOP-01'; adevice(10) <- 'Касса';
+aid(11) <- 'IT-PRN-02'; aname(11) <- 'Принтер ценников «Центр»';  aparent(11) <- 'IT-SHOP-01'; adevice(11) <- 'Принтер';
+aid(12) <- 'IT-PC-04';  aname(12) <- 'ПК заведующей «Центр»';     aparent(12) <- 'IT-SHOP-01'; adevice(12) <- 'ПК';
+aid(13) <- 'IT-SHOP-02'; aname(13) <- 'Магазин «Минск, Уручье»';  ait(13) <- 'it.maxim';
+aaddr(13) <- 'Минск, ул. Ложинская, 5';                           alat(13) <- 53.9452; alon(13) <- 27.6874;
+aid(14) <- 'IT-POS-03'; aname(14) <- 'Касса №1 «Уручье»';         aparent(14) <- 'IT-SHOP-02'; adevice(14) <- 'Касса';
+aid(15) <- 'IT-POS-04'; aname(15) <- 'Касса №2 «Уручье»';         aparent(15) <- 'IT-SHOP-02'; adevice(15) <- 'Касса';
+aid(16) <- 'IT-MFU-02'; aname(16) <- 'МФУ торговый зал «Уручье»'; aparent(16) <- 'IT-SHOP-02'; adevice(16) <- 'МФУ';
+aid(17) <- 'IT-PC-05';  aname(17) <- 'ПК старшей смены «Уручье»'; aparent(17) <- 'IT-SHOP-02'; adevice(17) <- 'ПК';
+
+FOR aid(INTEGER i) AND NOT StoreTask.checkAsset(aid(i)) NEW a = StoreTask.CheckAsset DO
+    StoreTask.assetId(a) <- aid(i);
+FOR aid(INTEGER i) AND StoreTask.CheckAsset a = StoreTask.checkAsset(aid(i)) DO {
+    StoreTask.assetName(a) <- aname(i);
+    StoreTask.parentObject(a) <- StoreTask.checkAsset(aparent(i));
+    StoreTask.assetAddress(a) <- aaddr(i);
+    StoreTask.assetLatitude(a) <- alat(i);
+    StoreTask.assetLongitude(a) <- alon(i);
+    StoreTask.dimensionData(a, StoreTask.objectDimension('DEVICE')) <- adevice(i);
+    // роли — на офисе и магазинах; устройства внутри берут их от своего объекта (ObjectRole.anyPerson)
+    StoreTask.responsibleData(a, StoreTask.objectRole('shopit')) <- usr(ait(i));
+    StoreTask.responsibleData(a, StoreTask.objectRole('sysadmin')) <- usr(asys(i));
+}
+
+// --- правила ---
+LOCAL project = StoreTask.TaskProject ();
+project() <- GROUP MAX StoreTask.TaskProject p IF StoreTask.name[StoreTask.TaskProject](p) = 'ИТ-поддержка';
+
+LOCAL rtype = STRING (INTEGER);
+LOCAL rtpl = STRING (INTEGER);
+LOCAL rdim = STRING (INTEGER);
+LOCAL rval = STRING (INTEGER);
+LOCAL runit = STRING (INTEGER);
+LOCAL rrole = STRING (INTEGER);
+rtype(1) <- 'form';      rtpl(1) <- 'IT-PC';  runit(1) <- 'IT-HW';
+rtype(2) <- 'form';      rtpl(2) <- 'IT-PRN'; runit(2) <- 'IT-HW';
+rtype(3) <- 'checklist'; rtpl(3) <- 'IT-SW';  runit(3) <- 'IT-SA';
+rtype(4) <- 'issue';                           runit(4) <- 'IT-L1';
+rtype(5) <- 'checklist'; rtpl(5) <- 'IT-POS';  rdim(5) <- 'DEVICE'; rval(5) <- 'Касса'; rrole(5) <- 'shopit';
+
+// NESTED: ссылка на правило нужна и после APPLY (подзадачи правила ниже), а APPLY сбрасывает
+// обычные LOCAL (проверено на 6.2: подзадачи падали «Свойство rule не задано»)
+LOCAL NESTED ruleRef = StoreTask.AssignRule (INTEGER);
+FOR rtype(INTEGER i) NEW r = StoreTask.AssignRule DO {
+    StoreTask.dimension(r) <- StoreTask.objectDimension(rdim(i));
+    StoreTask.value[StoreTask.AssignRule](r) <- rval(i);
+    StoreTask.type[StoreTask.AssignRule](r) <- StoreTask.taskType(rtype(i));
+    StoreTask.template[StoreTask.AssignRule](r) <- StoreTask.template(rtpl(i));
+    StoreTask.performer[StoreTask.AssignRule](r) <- StoreTask.taskUnit(runit(i));
+    StoreTask.role[StoreTask.AssignRule](r) <- StoreTask.objectRole(rrole(i));
+    ruleRef(i) <- r;
+}
+// правила 1–4 — только в проекте «ИТ-поддержка» (поле «Проекты/доска»), 5 — все проекты
+FOR ruleRef(INTEGER i) AND i <= 4 AND project() DO
+    StoreTask.assignRuleProject(ruleRef(i), project()) <- TRUE;
+
+APPLY;
+
+// --- подзадачи правила 1 («Установка ПК»): конвейер с зависимостями «начать после» ---
+LOCAL subRef = StoreTask.AssignRuleSubtask (INTEGER);
+NEW s1 = StoreTask.AssignRuleSubtask {
+    StoreTask.rule[StoreTask.AssignRuleSubtask](s1) <- ruleRef(1);
+    StoreTask.index[StoreTask.AssignRuleSubtask](s1) <- 1;
+    StoreTask.name[StoreTask.AssignRuleSubtask](s1) <- 'Собрать и подключить рабочее место';
+    StoreTask.deadlineDays[StoreTask.AssignRuleSubtask](s1) <- 1;
+    StoreTask.assignedTo[StoreTask.AssignRuleSubtask](s1) <- StoreTask.taskUnit('IT-HW');
+    subRef(1) <- s1;
+}
+NEW s2 = StoreTask.AssignRuleSubtask {
+    StoreTask.rule[StoreTask.AssignRuleSubtask](s2) <- ruleRef(1);
+    StoreTask.index[StoreTask.AssignRuleSubtask](s2) <- 2;
+    StoreTask.name[StoreTask.AssignRuleSubtask](s2) <- 'Настроить учётные записи и доступы';
+    StoreTask.deadlineDays[StoreTask.AssignRuleSubtask](s2) <- 2;
+    StoreTask.assignedTo[StoreTask.AssignRuleSubtask](s2) <- StoreTask.taskUnit('IT-SA');
+    StoreTask.dependsOn[StoreTask.AssignRuleSubtask](s2) <- subRef(1);
+    subRef(2) <- s2;
+}
+NEW s3 = StoreTask.AssignRuleSubtask {
+    StoreTask.rule[StoreTask.AssignRuleSubtask](s3) <- ruleRef(1);
+    StoreTask.index[StoreTask.AssignRuleSubtask](s3) <- 3;
+    StoreTask.name[StoreTask.AssignRuleSubtask](s3) <- 'Передать рабочее место сотруднику';
+    StoreTask.type[StoreTask.AssignRuleSubtask](s3) <- StoreTask.taskType('issue');
+    StoreTask.deadlineDays[StoreTask.AssignRuleSubtask](s3) <- 3;
+    StoreTask.assignedTo[StoreTask.AssignRuleSubtask](s3) <- StoreTask.taskUnit('IT-L1');
+    StoreTask.dependsOn[StoreTask.AssignRuleSubtask](s3) <- subRef(2);
+    subRef(3) <- s3;
+}
+
+APPLY;
+
+EXPORT JSON FROM
+    applyError = applyMessage(),
+    objects = (JSON FROM object = StoreTask.assetName(StoreTask.CheckAsset a),
+        device = StoreTask.dimensionData(a, StoreTask.objectDimension('DEVICE'))
+        WHERE left(StoreTask.assetId(a), 3) = 'IT-' ORDER StoreTask.assetId(a)),
+    rules = (JSON FROM tp = StoreTask.name[StoreTask.Template](StoreTask.template(StoreTask.AssignRule r)),
+        ty = StoreTask.name[StoreTask.TaskType](StoreTask.type(r)),
+        dim = StoreTask.nameDimension(r), val = StoreTask.value[StoreTask.AssignRule](r),
+        perf = StoreTask.namePerformer(r), role = StoreTask.nameRole(r),
+        projects = StoreTask.nameAssignRuleProjects(r)
+        WHERE StoreTask.template(r) = StoreTask.template('IT-PC') OR StoreTask.template(r) = StoreTask.template('IT-SW')
+            OR StoreTask.template(r) = StoreTask.template('IT-PRN') OR StoreTask.template(r) = StoreTask.template('IT-POS')
+            OR (StoreTask.type(r) = StoreTask.taskType('issue') AND NOT StoreTask.template(r)));

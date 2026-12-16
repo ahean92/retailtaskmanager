@@ -1,0 +1,201 @@
+// ===== Демо-база «ИТ-поддержка»: задачи =====
+// Последний содержательный шаг цепочки (перед ним 01 база, 02 шаблоны, 03 объекты и правила;
+// номера даёт sd_demo_numbers.lsf; целиком прогоняет run-it-demo.ps1). Только локальный стенд.
+//
+// 14 задач проекта «ИТ-поддержка». Часть с объектами-устройствами (ремонт принтера, обновление
+// ПО на конкретном ПК/кассе, установка ПК), часть — без объекта (права доступа: объект не нужен).
+// Исполнитель задач «по правилам» (1, 5, 8, 10, 11) ставит то же assignByRule, что в карточке;
+// остальные назначены как в жизни. У задачи 2 — подзадачи по правилу «Установка ПК»
+// (syncAssignmentRuleSubtasks, с зависимостями «начать после»). Есть переписка (видна и в новом
+// окне «Чаты» доски), чек-лист карточки, метки, подписки, просроченные сроки.
+// Повторный прогон пересоздаёт задачи (01-й скрипт чистит проект целиком).
+
+// --- задачи: доска (1 «Обращения», 2 «Оборудование»), статус, спецколонка (w «Ждём ответа»),
+//     приоритет, тип, шаблон, объект (пусто — не нужен), исполнитель ('BYRULE' — по правилу,
+//     иначе логин или команда IT-*), автор, начало/срок (дни от сегодня), описание ---
+// nm, au — NESTED: читаются после APPLY (автор — ещё раз после сохранения), а APPLY сбрасывает
+// обычные LOCAL (проверено на 6.2 в it_seed_03)
+LOCAL NESTED nm = STRING (INTEGER);
+LOCAL bd = INTEGER (INTEGER);
+LOCAL st = STRING (INTEGER);
+LOCAL cl = STRING (INTEGER);
+LOCAL pr = STRING (INTEGER);
+LOCAL ty = STRING (INTEGER);
+LOCAL tt = STRING (INTEGER);
+LOCAL obj = STRING (INTEGER);
+LOCAL asg = STRING (INTEGER);
+LOCAL NESTED au = STRING (INTEGER);
+LOCAL s0 = INTEGER (INTEGER);
+LOCAL dl = INTEGER (INTEGER);
+LOCAL ds = STRING (INTEGER);
+
+nm(1) <- 'Установить ПК бухгалтерии №2';      bd(1) <- 2; st(1) <- 'new';         pr(1) <- 'normal'; ty(1) <- 'form';      tt(1) <- 'IT-PC';  obj(1) <- 'IT-PC-02';  asg(1) <- 'BYRULE'; au(1) <- 'usr.buh'; s0(1) <- 0; dl(1) <- 2;
+ds(1) <- 'Новый бухгалтер выходит через неделю. Системный блок на складе, монитор есть.';
+nm(2) <- 'Установить ПК кадровику';           bd(2) <- 2; st(2) <- 'in progress'; pr(2) <- 'high';   ty(2) <- 'form';      tt(2) <- 'IT-PC';  obj(2) <- 'IT-PC-03';  asg(2) <- 'it.pavel'; au(2) <- 'usr.hr'; s0(2) <- -1; dl(2) <- 1;
+ds(2) <- 'Кадровик выходит в понедельник. Подзадачи — по правилу «Установка ПК».';
+nm(3) <- 'Ремонт принтера в бухгалтерии';     bd(3) <- 2; st(3) <- 'in progress'; pr(3) <- 'high';   ty(3) <- 'form';      tt(3) <- 'IT-PRN'; obj(3) <- 'IT-PRN-01'; asg(3) <- 'it.roman'; au(3) <- 'usr.buh'; s0(3) <- -2; dl(3) <- 0;
+ds(3) <- 'Заминает бумагу на первой странице, скрипит ролик захвата.';
+nm(4) <- 'Не печатает принтер ценников «Центр»'; bd(4) <- 2; st(4) <- 'new';      pr(4) <- 'normal'; ty(4) <- 'form';      tt(4) <- 'IT-PRN'; obj(4) <- 'IT-PRN-02'; asg(4) <- 'BYRULE'; au(4) <- 'it.lead'; s0(4) <- 0; dl(4) <- 1;
+nm(5) <- 'Обновить 1С на ПК бухгалтерии №1';  bd(5) <- 2; st(5) <- 'new';         pr(5) <- 'normal'; ty(5) <- 'checklist'; tt(5) <- 'IT-SW';  obj(5) <- 'IT-PC-01';  asg(5) <- 'BYRULE'; au(5) <- 'usr.buh'; s0(5) <- 0; dl(5) <- 2;
+nm(6) <- 'Обновить кассовое ПО: касса №1 «Центр»'; bd(6) <- 2; st(6) <- 'in progress'; pr(6) <- 'normal'; ty(6) <- 'checklist'; tt(6) <- 'IT-SW'; obj(6) <- 'IT-POS-01'; asg(6) <- 'it.dmitry'; au(6) <- 'it.lead'; s0(6) <- -3; dl(6) <- 1;
+ds(6) <- 'Релиз 3.14.2: исправления чеков по карте лояльности. Обновлять до открытия.';
+nm(7) <- 'Установить ПК заведующей «Уручье»'; bd(7) <- 2; st(7) <- 'new';         pr(7) <- 'low';    ty(7) <- 'form';      tt(7) <- 'IT-PC';  obj(7) <- 'IT-PC-05';  asg(7) <- 'BYRULE'; au(7) <- 'usr.hr'; s0(7) <- 0; dl(7) <- 5;
+nm(8) <- 'Обновить права доступа: отпуск Елены'; bd(8) <- 1; st(8) <- 'new';      pr(8) <- 'normal'; ty(8) <- 'issue';                                                        asg(8) <- 'BYRULE'; au(8) <- 'usr.hr'; s0(8) <- 0; dl(8) <- 1;
+ds(8) <- 'На время отпуска передать права подписи главному бухгалтеру. Объект не нужен.';
+nm(9) <- 'Выдать доступ к отчёту по кассам';  bd(9) <- 1; st(9) <- 'done';        pr(9) <- 'low';    ty(9) <- 'issue';                                                        asg(9) <- 'it.anna'; au(9) <- 'usr.buh'; s0(9) <- -5; dl(9) <- -4;
+nm(10) <- 'Диагностика кассы №2 «Центр»: перезагружается'; bd(10) <- 1; st(10) <- 'in progress'; pr(10) <- 'high'; ty(10) <- 'checklist'; tt(10) <- 'IT-POS'; obj(10) <- 'IT-POS-02'; asg(10) <- 'BYRULE'; au(10) <- 'usr.buh'; s0(10) <- -1; dl(10) <- 0;
+nm(11) <- 'Касса №1 «Уручье» не видит ФР';    bd(11) <- 1; st(11) <- 'new';       pr(11) <- 'urgent'; ty(11) <- 'checklist'; tt(11) <- 'IT-POS'; obj(11) <- 'IT-POS-03'; asg(11) <- 'BYRULE'; au(11) <- 'usr.buh'; s0(11) <- 0; dl(11) <- 0;
+ds(11) <- 'Касса стоит, очередь. На экране «Нет связи с ФР».';
+nm(12) <- 'Не работает Wi-Fi в приёмной офиса'; bd(12) <- 1; st(12) <- 'in progress'; cl(12) <- 'w'; pr(12) <- 'normal'; ty(12) <- 'issue'; obj(12) <- 'IT-OFFICE'; asg(12) <- 'it.olga'; au(12) <- 'usr.buh'; s0(12) <- -2; dl(12) <- 3;
+nm(13) <- 'Медленно работает сервер 1С';      bd(13) <- 1; st(13) <- 'in progress'; pr(13) <- 'high'; ty(13) <- 'issue';    obj(13) <- 'IT-SRV-01'; asg(13) <- 'it.dmitry'; au(13) <- 'it.lead'; s0(13) <- -4; dl(13) <- 2;
+ds(13) <- 'Отчёт по остаткам строится 4 минуты, вчера было 30 секунд.';
+nm(14) <- 'Заменить картридж МФУ в приёмной'; bd(14) <- 1; st(14) <- 'done';      pr(14) <- 'low';   ty(14) <- 'issue';    obj(14) <- 'IT-MFU-01'; asg(14) <- 'it.roman'; au(14) <- 'usr.buh'; s0(14) <- -8; dl(14) <- -7;
+
+// NESTED: ссылки нужны и после APPLY (авторы, подзадачи, переписка, метки ниже), а APPLY
+// сбрасывает обычные LOCAL (проверено на 6.2 в it_seed_03)
+LOCAL NESTED board = StoreTask.TaskBoard (INTEGER);
+FOR StoreTask.TaskBoard b AND StoreTask.name[StoreTask.TaskProject](StoreTask.project(b)) = 'ИТ-поддержка' DO
+    board(IF StoreTask.name[StoreTask.TaskBoard](b) = 'Обращения' THEN 1 ELSE 2) <- b;
+LOCAL NESTED colWait = StoreTask.BoardColumn ();
+FOR StoreTask.BoardColumn c AND StoreTask.board(c) = board(1) AND StoreTask.name[StoreTask.BoardColumn](c) = 'Ждём ответа' DO
+    colWait() <- c;
+LOCAL NESTED usr = CustomUser (STRING);
+FOR Authentication.login(CustomUser cu) DO usr(Authentication.login(cu)) <- cu;
+
+LOCAL NESTED tk = StoreTask.Task (INTEGER);
+FOR nm(INTEGER i) ORDER i NEW t = StoreTask.Task DO {
+    tk(i) <- t;
+    StoreTask.name(t) <- nm(i);
+    StoreTask.type(t) <- StoreTask.taskType(ty(i));
+    IF tt(i) THEN StoreTask.template[StoreTask.Task](t) <- StoreTask.template(tt(i));
+    IF obj(i) THEN StoreTask.checkObject(t) <- StoreTask.checkAsset(obj(i));
+    StoreTask.board(t) <- board(bd(i));
+    StoreTask.autoStatus(t) <- TRUE;
+    StoreTask.status(t) <- StoreTask.taskStatus(st(i));
+    StoreTask.priority(t) <- StoreTask.taskPriority(pr(i));
+    // фигурные скобки: в записи IF … THEN … ELSE … с переносом без скобок парсер 6.2 падает
+    // «missing ';' at 'ELSE'»
+    IF asg(i) = 'BYRULE' THEN {
+        StoreTask.assignByRule(t);
+    } ELSE {
+        StoreTask.assignedTo(t) <- OVERRIDE StoreTask.taskUnit(asg(i)), usr(asg(i));
+    }
+    StoreTask.author(t) <- usr(au(i));
+    StoreTask.start(t) <- sum(currentDate(), s0(i));
+    StoreTask.deadline(t) <- sum(currentDate(), dl(i));
+    StoreTask.description(t) <- RICHTEXT(ds(i));
+    IF cl(i) = 'w' THEN StoreTask.pinnedColumn(t) <- colWait();
+}
+
+APPLY;
+LOCAL NESTED failed = BOOLEAN ();
+LOCAL NESTED msg = STRING ();
+failed() <- canceled();
+msg() <- applyMessage();
+
+// автор — ещё раз после сохранения: событие создания ставит автором того, кто запустил скрипт
+IF NOT failed() THEN {
+    FOR nm(INTEGER i) DO
+        StoreTask.author(tk(i)) <- usr(au(i));
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+// подзадачи задачи 2 — по правилу «Установка ПК» (то же syncAssignmentRuleSubtasks, что в карточке)
+IF NOT failed() THEN {
+    StoreTask.syncAssignmentRuleSubtasks(tk(2));
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+// авторы подзадач — автор родительской задачи
+IF NOT failed() THEN {
+    FOR StoreTask.Task c IS StoreTask.Task AND StoreTask.parentTask(c) AND StoreTask.parentTask(c) = tk(2) DO
+        StoreTask.author(c) <- usr('usr.hr');
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+// --- чек-лист карточки задачи 13 (сервер 1С) ---
+IF NOT failed() THEN {
+    NEW ci1 = StoreTask.TaskCheckItem { StoreTask.task[StoreTask.TaskCheckItem](ci1) <- tk(13); StoreTask.name[StoreTask.TaskCheckItem](ci1) <- 'Перезапустить сервис 1С'; StoreTask.done[StoreTask.TaskCheckItem](ci1) <- TRUE; }
+    NEW ci2 = StoreTask.TaskCheckItem { StoreTask.task[StoreTask.TaskCheckItem](ci2) <- tk(13); StoreTask.name[StoreTask.TaskCheckItem](ci2) <- 'Пересобрать индексы'; }
+    NEW ci3 = StoreTask.TaskCheckItem { StoreTask.task[StoreTask.TaskCheckItem](ci3) <- tk(13); StoreTask.name[StoreTask.TaskCheckItem](ci3) <- 'Проверить ночную копию'; }
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+// --- переписка: задача, автор, часов назад, текст ---
+IF NOT failed() THEN {
+    LOCAL mt = INTEGER (INTEGER);
+    LOCAL mu = STRING (INTEGER);
+    LOCAL mh = INTEGER (INTEGER);
+    LOCAL mx = STRING (INTEGER);
+    mt(1) <- 2;  mu(1) <- 'usr.hr';    mh(1) <- 30; mx(1) <- 'Кадровик выходит в понедельник, рабочее место нужно к 9:00.';
+    mt(2) <- 2;  mu(2) <- 'it.pavel';  mh(2) <- 28; mx(2) <- 'Принял. Системный блок готов, в понедельник с утра соберу место и запущу бланк установки.';
+    mt(3) <- 3;  mu(3) <- 'usr.buh';   mh(3) <- 26; mx(3) <- 'Принтер снова заминает бумагу, с утра три раза.';
+    mt(4) <- 3;  mu(4) <- 'it.roman';  mh(4) <- 24; mx(4) <- 'Похоже на износ ролика захвата. Приеду с запчастью после обеда.';
+    mt(5) <- 3;  mu(5) <- 'it.roman';  mh(5) <- 3;  mx(5) <- 'Ролик заменил, прогнал 50 листов — чисто. Закрываю бланк с фото.';
+    mt(6) <- 6;  mu(6) <- 'usr.buh';   mh(6) <- 49; mx(6) <- 'После прошлого обновления чек по карте лояльности печатается 20 секунд.';
+    mt(7) <- 6;  mu(7) <- 'it.dmitry'; mh(7) <- 47; mx(7) <- 'Вижу в логах долгий запрос к серверу лояльности. Включу исправление в релиз, обновлю кассу завтра до открытия.';
+    mt(8) <- 10; mu(8) <- 'usr.buh';   mh(8) <- 20; mx(8) <- 'Касса №2 сама перезагрузилась уже дважды за смену.';
+    mt(9) <- 10; mu(9) <- 'it.anna';   mh(9) <- 18; mx(9) <- 'Приняла. Похоже на блок питания — приеду с подменным, diagnostics-бланк заполню на месте.';
+    mt(10) <- 11; mu(10) <- 'usr.buh'; mh(10) <- 5; mx(10) <- 'Касса стоит, очередь растёт. На экране «Нет связи с ФР».';
+    mt(11) <- 13; mu(11) <- 'it.lead'; mh(11) <- 70; mx(11) <- 'Отчёт по остаткам строится 4 минуты, вчера было 30. Дмитрий, посмотри сервер.';
+    mt(12) <- 13; mu(12) <- 'it.dmitry'; mh(12) <- 68; mx(12) <- 'Ночью переиндексация не завершилась, индексы в подвешенном состоянии. Чиню, к вечеру проверю копию.';
+    FOR mt(INTEGER i) ORDER i NEW c = StoreTask.TaskComment DO {
+        StoreTask.task[StoreTask.TaskComment](c) <- tk(mt(i));
+        StoreTask.user[StoreTask.TaskComment](c) <- usr(mu(i));
+        StoreTask.text[StoreTask.TaskComment](c) <- RICHTEXT(mx(i));
+        StoreTask.dateTime[StoreTask.TaskComment](c) <- sumMinutes(currentDateTime(), -60 * mh(i));
+    }
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+// --- метки, подписки ---
+IF NOT failed() THEN {
+    StoreTask.in(tk(1), StoreTask.taskTag('it-hw')) <- TRUE;
+    StoreTask.in(tk(2), StoreTask.taskTag('it-hw')) <- TRUE;
+    StoreTask.in(tk(3), StoreTask.taskTag('it-print')) <- TRUE;
+    StoreTask.in(tk(4), StoreTask.taskTag('it-print')) <- TRUE;
+    StoreTask.in(tk(5), StoreTask.taskTag('it-1c')) <- TRUE;
+    StoreTask.in(tk(6), StoreTask.taskTag('it-1c')) <- TRUE;
+    StoreTask.in(tk(6), StoreTask.taskTag('it-kassa')) <- TRUE;
+    StoreTask.in(tk(7), StoreTask.taskTag('it-hw')) <- TRUE;
+    StoreTask.in(tk(8), StoreTask.taskTag('it-access')) <- TRUE;
+    StoreTask.in(tk(9), StoreTask.taskTag('it-access')) <- TRUE;
+    StoreTask.in(tk(10), StoreTask.taskTag('it-kassa')) <- TRUE;
+    StoreTask.in(tk(11), StoreTask.taskTag('it-kassa')) <- TRUE;
+    StoreTask.in(tk(12), StoreTask.taskTag('it-net')) <- TRUE;
+    StoreTask.in(tk(14), StoreTask.taskTag('it-print')) <- TRUE;
+    StoreTask.watcher(tk(3), usr('it.lead')) <- TRUE;
+    StoreTask.watcher(tk(11), usr('it.lead')) <- TRUE;
+    StoreTask.watcher(tk(13), usr('it.lead')) <- TRUE;
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+EXPORT JSON FROM
+    failed = failed(),
+    msg = msg(),
+    tasks = (JSON FROM nm = StoreTask.idName(StoreTask.Task t),
+        board = StoreTask.name[StoreTask.TaskBoard](StoreTask.board(t)),
+        status = StoreTask.nameStatus(t),
+        type = StoreTask.nameType(t),
+        template = StoreTask.nameTemplate(t),
+        object = StoreTask.nameObject(t),
+        // команда — отдельное поле: правило пишет команду в assignedTeam, а assignedTo чистит.
+        // Два поля, не OVERRIDE: у name(Task) и name(TaskUnit) разные типы строк
+        assignee = StoreTask.nameAssignedTo(t),
+        team = StoreTask.name[StoreTask.TaskUnit](StoreTask.assignedTeam(t)),
+        author = StoreTask.nameAuthor(t),
+        deadline = StoreTask.deadline(t)
+        WHERE StoreTask.name[StoreTask.TaskProject](StoreTask.project(StoreTask.board(t))) = 'ИТ-поддержка'
+        ORDER StoreTask.name[StoreTask.Task](t));

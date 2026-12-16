@@ -1,0 +1,129 @@
+// ===== Демо-база «ИТ-поддержка»: шаблоны бланков =====
+// Второй шаг цепочки (перед ним it_seed_01_base.lsf). Системные типы задач не расширяются —
+// исполнение есть только у штатных id, поэтому сценарии выражены шаблонами:
+//   IT-PC  «Установка ПК новому сотруднику» — Процедура (form): рабочее место, доступы, приёмка;
+//   IT-SW  «Обновление ПО»                  — Чек-лист (checklist): версии, перезагрузка, проверка;
+//   IT-PRN «Ремонт принтера»                — Процедура (form): диагностика, итог с фото;
+//   IT-POS «Диагностика кассы»              — Чек-лист (checklist): осмотр кассы, итог.
+// Задачи без заполнения (например «Обновить права доступа») — тип «Поручение» без шаблона.
+// Шаблоны публикуются; заводятся, только если кода ещё нет. Прогон целиком — run-it-demo.ps1;
+// отдельно: curl -u admin: -H "Content-Type: text/plain; charset=utf-8" --data-binary
+//   @scripts/demo/it_seed_02_templates.lsf http://localhost:7651/eval/action
+
+// --- задачи прошлого прогона по этим шаблонам ---
+DELETE StoreTask.Task ot WHERE StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](ot)) = 'IT-PC'
+    OR StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](ot)) = 'IT-SW'
+    OR StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](ot)) = 'IT-PRN'
+    OR StoreTask.code[StoreTask.Template](StoreTask.template[StoreTask.Task](ot)) = 'IT-POS';
+
+// --- шаблоны ---
+LOCAL tc = STRING (INTEGER);
+LOCAL tn = STRING (INTEGER);
+LOCAL tnote = STRING (INTEGER);
+tc(1) <- 'IT-PC';  tn(1) <- 'Установка ПК новому сотруднику';
+tnote(1) <- 'Онбординг: собрать рабочее место, завести учётку и доступы, показать результат';
+tc(2) <- 'IT-SW';  tn(2) <- 'Обновление ПО';
+tnote(2) <- 'Обновление программы на рабочем месте или кассе: версии до/после и проверка запуска';
+tc(3) <- 'IT-PRN'; tn(3) <- 'Ремонт принтера';
+tnote(3) <- 'Диагностика и ремонт печатающей техники, фото результата';
+tc(4) <- 'IT-POS'; tn(4) <- 'Диагностика кассы';
+tnote(4) <- 'Осмотр кассового места: питание, фискальный регистратор, лента, фото';
+
+LOCAL fresh = BOOLEAN (STRING);
+LOCAL tpl = StoreTask.Template (STRING);
+// опубликованность у шаблона вычисляемая: не черновик и не снят — новый без draft уже опубликован
+FOR tc(INTEGER i) AND NOT (GROUP SUM 1 IF StoreTask.code[StoreTask.Template](StoreTask.Template x) = tc(i))
+        NEW t = StoreTask.Template DO {
+    StoreTask.code[StoreTask.Template](t) <- tc(i);
+    StoreTask.name[StoreTask.Template](t) <- tn(i);
+    StoreTask.note[StoreTask.Template](t) <- tnote(i);
+    fresh(tc(i)) <- TRUE;
+    tpl(tc(i)) <- t;
+}
+
+// --- разделы ---
+LOCAL sT = STRING (INTEGER);
+LOCAL sN = STRING (INTEGER);
+sT(1) <- 'IT-PC';  sN(1) <- 'Рабочее место';
+sT(2) <- 'IT-PC';  sN(2) <- 'Доступы';
+sT(3) <- 'IT-PC';  sN(3) <- 'Приёмка';
+sT(4) <- 'IT-SW';  sN(4) <- 'Обновление';
+sT(5) <- 'IT-SW';  sN(5) <- 'Проверка';
+sT(6) <- 'IT-PRN'; sN(6) <- 'Диагностика';
+sT(7) <- 'IT-PRN'; sN(7) <- 'Итог';
+sT(8) <- 'IT-POS'; sN(8) <- 'Осмотр';
+sT(9) <- 'IT-POS'; sN(9) <- 'Итог';
+
+LOCAL sec = StoreTask.Section (INTEGER);
+FOR sT(INTEGER i) AND fresh(sT(i)) NEW s = StoreTask.Section DO {
+    StoreTask.template[StoreTask.Section](s) <- tpl(sT(i));
+    StoreTask.name[StoreTask.Section](s) <- sN(i);
+    StoreTask.sortingOrder[StoreTask.Section](s) <- i;
+    sec(i) <- s;
+}
+
+// --- поля: раздел, код, название, тип, обязательное, фото обязательно, ед., подсказка ---
+LOCAL fs = INTEGER (INTEGER);
+LOCAL fc = STRING (INTEGER);
+LOCAL fn = STRING (INTEGER);
+LOCAL fty = StoreTask.FieldType (INTEGER);
+LOCAL freq = BOOLEAN (INTEGER);
+LOCAL fph = BOOLEAN (INTEGER);
+LOCAL funit = STRING (INTEGER);
+LOCAL fhint = STRING (INTEGER);
+
+// IT-PC «Установка ПК новому сотруднику»
+fs(1) <- 1; fc(1) <- 'place';   fn(1) <- 'Рабочее место собрано (стол, монитор, клавиатура)'; fty(1) <- StoreTask.FieldType.boolean; freq(1) <- TRUE;
+fs(2) <- 1; fc(2) <- 'power';   fn(2) <- 'ПК подключён к сети и включается'; fty(2) <- StoreTask.FieldType.boolean; freq(2) <- TRUE;
+fs(3) <- 1; fc(3) <- 'pcname';  fn(3) <- 'Имя компьютера'; fty(3) <- StoreTask.FieldType.text; freq(3) <- TRUE;
+fhint(3) <- 'Свойства системы, имя компьютера';
+fs(4) <- 2; fc(4) <- 'account'; fn(4) <- 'Учётная запись создана, пароль выдан'; fty(4) <- StoreTask.FieldType.boolean; freq(4) <- TRUE;
+fs(5) <- 2; fc(5) <- 'mail';    fn(5) <- 'Почта настроена, тестовое письмо прошло'; fty(5) <- StoreTask.FieldType.boolean;
+fs(6) <- 2; fc(6) <- 'onec';    fn(6) <- 'Доступ в 1С с ролью по должности'; fty(6) <- StoreTask.FieldType.boolean; freq(6) <- TRUE;
+fs(7) <- 3; fc(7) <- 'photo';   fn(7) <- 'Фото рабочего места'; fty(7) <- StoreTask.FieldType.photo; fph(7) <- TRUE;
+fs(8) <- 3; fc(8) <- 'note';    fn(8) <- 'Комментарий'; fty(8) <- StoreTask.FieldType.longtext;
+
+// IT-SW «Обновление ПО»
+fs(9)  <- 4; fc(9)  <- 'verfrom'; fn(9)  <- 'Версия до обновления'; fty(9) <- StoreTask.FieldType.text;
+fs(10) <- 4; fc(10) <- 'verto';   fn(10) <- 'Версия после обновления'; fty(10) <- StoreTask.FieldType.text; freq(10) <- TRUE;
+fs(11) <- 4; fc(11) <- 'reboot';  fn(11) <- 'Перезагрузка выполнена'; fty(11) <- StoreTask.FieldType.boolean; freq(11) <- TRUE;
+fs(12) <- 4; fc(12) <- 'errors';  fn(12) <- 'Были ошибки при обновлении'; fty(12) <- StoreTask.FieldType.boolean;
+fs(13) <- 5; fc(13) <- 'run';     fn(13) <- 'Программа запускается, типовая операция проходит'; fty(13) <- StoreTask.FieldType.boolean; freq(13) <- TRUE;
+fs(14) <- 5; fc(14) <- 'photo';   fn(14) <- 'Фото окна «О программе»'; fty(14) <- StoreTask.FieldType.photo; fph(14) <- TRUE;
+
+// IT-PRN «Ремонт принтера»
+fs(15) <- 6; fc(15) <- 'power';   fn(15) <- 'Принтер включается, индикация нормальная'; fty(15) <- StoreTask.FieldType.boolean; freq(15) <- TRUE;
+fs(16) <- 6; fc(16) <- 'display'; fn(16) <- 'Ошибка на дисплее / индикаторах'; fty(16) <- StoreTask.FieldType.text;
+fs(17) <- 6; fc(17) <- 'jam';     fn(17) <- 'Замятие бумаги'; fty(17) <- StoreTask.FieldType.boolean;
+fs(18) <- 7; fc(18) <- 'fixed';   fn(18) <- 'Неисправность устранена'; fty(18) <- StoreTask.FieldType.boolean; freq(18) <- TRUE;
+fs(19) <- 7; fc(19) <- 'done';    fn(19) <- 'Что сделано'; fty(19) <- StoreTask.FieldType.longtext; freq(19) <- TRUE;
+fs(20) <- 7; fc(20) <- 'photo';   fn(20) <- 'Фото принтера после ремонта'; fty(20) <- StoreTask.FieldType.photo; fph(20) <- TRUE;
+
+// IT-POS «Диагностика кассы»
+fs(21) <- 8; fc(21) <- 'power'; fn(21) <- 'Касса включается и загружается'; fty(21) <- StoreTask.FieldType.boolean; freq(21) <- TRUE;
+fs(22) <- 8; fc(22) <- 'fr';    fn(22) <- 'Фискальный регистратор на связи'; fty(22) <- StoreTask.FieldType.boolean; freq(22) <- TRUE;
+fs(23) <- 8; fc(23) <- 'paper'; fn(23) <- 'Чековая лента заправлена правильно'; fty(23) <- StoreTask.FieldType.boolean;
+fs(24) <- 8; fc(24) <- 'photo'; fn(24) <- 'Фото кассового места'; fty(24) <- StoreTask.FieldType.photo; fph(24) <- TRUE;
+fs(25) <- 9; fc(25) <- 'done';  fn(25) <- 'Что сделано'; fty(25) <- StoreTask.FieldType.longtext; freq(25) <- TRUE;
+
+FOR fs(INTEGER i) AND sec(fs(i)) NEW f = StoreTask.Field DO {
+    StoreTask.section[StoreTask.Field](f) <- sec(fs(i));
+    StoreTask.sortingOrder[StoreTask.Field](f) <- i;
+    StoreTask.code[StoreTask.Field](f) <- fc(i);
+    StoreTask.name[StoreTask.Field](f) <- fn(i);
+    StoreTask.type[StoreTask.Field](f) <- fty(i);
+    StoreTask.required[StoreTask.Field](f) <- freq(i);
+    StoreTask.requirePhotoAlways[StoreTask.Field](f) <- fph(i);
+    StoreTask.unit[StoreTask.Field](f) <- funit(i);
+    StoreTask.hint[StoreTask.Field](f) <- fhint(i);
+}
+
+APPLY;
+
+EXPORT JSON FROM
+    applyError = applyMessage(),
+    template = StoreTask.name[StoreTask.Template](StoreTask.Template t),
+    published = StoreTask.published(t),
+    fields = (GROUP SUM 1 IF StoreTask.section[StoreTask.Field](StoreTask.Field f) = StoreTask.Section s
+        AND StoreTask.template[StoreTask.Section](s) = t)
+WHERE left(StoreTask.code[StoreTask.Template](t), 3) = 'IT-' ORDER StoreTask.code[StoreTask.Template](t);

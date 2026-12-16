@@ -1,0 +1,197 @@
+// ===== Веха (задача с подзадачами) на сервере 6.2 =====
+//   powershell -ExecutionPolicy Bypass -File scripts/tests/run-62-host.ps1 -DbName zzz_h62_m1 \
+//       -Check scripts/tests/host62_milestone_check.lsf
+// Проверяет правила из TaskBoardDetails.lsf и свёртку дат из TaskBoardPlanning.lsf:
+// A. веху нельзя закрыть, пока открыта подзадача;
+// B. закрытие всех подзадач и затем самой вехи проходит;
+// C. подзадачу нельзя открыть, пока её веха закрыта;
+// D. новую подзадачу нельзя завести под закрытую веху;
+// E. даты вехи (ganttStartDate / ganttDeadline) — свёртка по подзадачам.
+// Синтетика ZZZM заводится и убирается здесь же. Ответ — JSON: ok, checks, failures.
+
+LOCAL fails = STRING();
+LOCAL n = INTEGER();
+LOCAL adm = CustomUser();
+LOCAL obj = StoreTask.CheckAsset();
+LOCAL par = StoreTask.Task();
+LOCAL c1 = StoreTask.Task();
+LOCAL c2 = StoreTask.Task();
+LOCAL c3 = StoreTask.Task();
+LOCAL g1 = StoreTask.Task();
+LOCAL h1 = StoreTask.Task();
+LOCAL h2 = StoreTask.Task();
+
+n() <- 0;
+adm() <- GROUP MAX CustomUser c IF login(c) = 'admin';
+
+// ----- синтетика: веха и три подзадачи -----
+NEW a = StoreTask.CheckAsset { obj() <- a; StoreTask.assetId(a) <- 'ZZZM'; StoreTask.assetName(a) <- 'ZZZ веха'; }
+NEW p = StoreTask.Task {
+    par() <- p; StoreTask.id(p) <- 'ZZZM-P'; StoreTask.name(p) <- 'ZZZ веха';
+    StoreTask.type(p) <- StoreTask.taskType('issue'); StoreTask.author(p) <- adm(); StoreTask.assignedTo(p) <- adm();
+    StoreTask.checkObject(p) <- obj(); StoreTask.status(p) <- StoreTask.taskStatus('new');
+}
+NEW x = StoreTask.Task {
+    c1() <- x; StoreTask.id(x) <- 'ZZZM-C1'; StoreTask.name(x) <- 'ZZZ подзадача 1';
+    StoreTask.type(x) <- StoreTask.taskType('issue'); StoreTask.author(x) <- adm(); StoreTask.assignedTo(x) <- adm();
+    StoreTask.checkObject(x) <- obj(); StoreTask.status(x) <- StoreTask.taskStatus('new');
+    StoreTask.parentTask(x) <- par(); StoreTask.start(x) <- sum(currentDate(), 1); StoreTask.deadline(x) <- sum(currentDate(), 5);
+}
+NEW y = StoreTask.Task {
+    c2() <- y; StoreTask.id(y) <- 'ZZZM-C2'; StoreTask.name(y) <- 'ZZZ подзадача 2';
+    StoreTask.type(y) <- StoreTask.taskType('issue'); StoreTask.author(y) <- adm(); StoreTask.assignedTo(y) <- adm();
+    StoreTask.checkObject(y) <- obj(); StoreTask.status(y) <- StoreTask.taskStatus('new');
+    StoreTask.parentTask(y) <- par(); StoreTask.start(y) <- sum(currentDate(), 3); StoreTask.deadline(y) <- sum(currentDate(), 9);
+}
+NEW z = StoreTask.Task {
+    c3() <- z; StoreTask.id(z) <- 'ZZZM-C3'; StoreTask.name(z) <- 'ZZZ подзадача 3';
+    StoreTask.type(z) <- StoreTask.taskType('issue'); StoreTask.author(z) <- adm(); StoreTask.assignedTo(z) <- adm();
+    StoreTask.checkObject(z) <- obj(); StoreTask.status(z) <- StoreTask.taskStatus('new');
+    StoreTask.parentTask(z) <- par(); StoreTask.start(z) <- sum(currentDate(), 7); StoreTask.deadline(z) <- sum(currentDate(), 7);
+}
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN {
+    fails() <- CONCAT '\n', fails(), 'синтетика: APPLY не прошёл — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+    CANCEL NESTED LOCAL;
+}
+
+// ----- A. веху нельзя закрыть при открытой подзадаче -----
+StoreTask.status(par()) <- StoreTask.taskStatus('done');
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() THEN
+    fails() <- CONCAT '\n', fails(), 'A.close: веха закрылась при открытых подзадачах';
+ELSE IF NOT STRING(System.applyMessage()) LIKE '%закрыть веху%' THEN
+    fails() <- CONCAT '\n', fails(), 'A.msg: отказ пришёл не от правила вехи — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+CANCEL NESTED LOCAL;
+n() <- n() + 1;
+IF StoreTask.closed(par()) THEN
+    fails() <- CONCAT '\n', fails(), 'A.state: веха осталась закрытой после отказа';
+
+// ----- B. закрытие подзадач, затем вехи -----
+StoreTask.status(c1()) <- StoreTask.taskStatus('done');
+StoreTask.status(c2()) <- StoreTask.taskStatus('done');
+StoreTask.status(c3()) <- StoreTask.taskStatus('done');
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN {
+    fails() <- CONCAT '\n', fails(), 'B.children: закрытие подзадач отказано — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+    CANCEL NESTED LOCAL;
+}
+StoreTask.status(par()) <- StoreTask.taskStatus('done');
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN {
+    fails() <- CONCAT '\n', fails(), 'B.parent: веха не закрылась при закрытых подзадачах — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+    CANCEL NESTED LOCAL;
+}
+n() <- n() + 1;
+IF NOT StoreTask.closed(par()) THEN
+    fails() <- CONCAT '\n', fails(), 'B.state: веха не стала закрытой';
+
+// ----- C. подзадачу нельзя открыть под закрытой вехой -----
+StoreTask.status(c1()) <- StoreTask.taskStatus('new');
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() THEN
+    fails() <- CONCAT '\n', fails(), 'C.reopen: подзадача открылась под закрытой вехой';
+ELSE IF NOT STRING(System.applyMessage()) LIKE '%Веха закрыта%' THEN
+    fails() <- CONCAT '\n', fails(), 'C.msg: отказ пришёл не от правила вехи — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+CANCEL NESTED LOCAL;
+n() <- n() + 1;
+IF NOT StoreTask.closed(c1()) THEN
+    fails() <- CONCAT '\n', fails(), 'C.state: подзадача открылась после отказа';
+
+// ----- D. новую подзадачу нельзя завести под закрытую вехой -----
+NEW w = StoreTask.Task {
+    StoreTask.id(w) <- 'ZZZM-C4'; StoreTask.name(w) <- 'ZZZ подзадача 4';
+    StoreTask.type(w) <- StoreTask.taskType('issue'); StoreTask.author(w) <- adm(); StoreTask.assignedTo(w) <- adm();
+    StoreTask.checkObject(w) <- obj(); StoreTask.status(w) <- StoreTask.taskStatus('new');
+    StoreTask.parentTask(w) <- par();
+}
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() THEN
+    fails() <- CONCAT '\n', fails(), 'D.new: новая подзадача заведена под закрытую вехой';
+CANCEL NESTED LOCAL;
+
+// ----- E. даты вехи — свёртка по подзадачам -----
+n() <- n() + 1;
+IF NOT StoreTask.ganttStartDate(par()) = sum(currentDate(), 1) THEN
+    fails() <- CONCAT '\n', fails(), 'E.start: начало вехи не равно минимальному началу подзадач';
+n() <- n() + 1;
+IF NOT StoreTask.ganttDeadline(par()) = sum(currentDate(), 9) THEN
+    fails() <- CONCAT '\n', fails(), 'E.deadline: срок вехи не равен максимальному сроку подзадач';
+
+// ----- уборка синтетики -----
+// веха и c1 закрыты после блоков A–C; открываем их, иначе открытый внук под закрытой c1 отказан правилом вехи
+StoreTask.status(par()) <- StoreTask.taskStatus('new');
+StoreTask.status(c1()) <- StoreTask.taskStatus('new');
+NEW g = StoreTask.Task {
+    g1() <- g; StoreTask.id(g) <- 'ZZZM-G1'; StoreTask.name(g) <- 'ZZZ внук 1';
+    StoreTask.type(g) <- StoreTask.taskType('issue'); StoreTask.author(g) <- adm(); StoreTask.assignedTo(g) <- adm();
+    StoreTask.checkObject(g) <- obj(); StoreTask.status(g) <- StoreTask.taskStatus('new');
+    StoreTask.parentTask(g) <- c1(); StoreTask.start(g) <- currentDate(); StoreTask.deadline(g) <- sum(currentDate(), 2);
+}
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN {
+    fails() <- CONCAT '\n', fails(), 'F.apply: внук не сохранился — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+    CANCEL NESTED LOCAL;
+}
+n() <- n() + 1;
+IF NOT StoreTask.ganttTop(g1()) = par() THEN
+    fails() <- CONCAT '\n', fails(), 'F.top: корень внука не равен вехе';
+n() <- n() + 1;
+IF NOT StoreTask.ganttLevel(g1()) = 2 THEN
+    fails() <- CONCAT '\n', fails(), 'F.level: уровень внука не равен 2';
+n() <- n() + 1;
+IF NOT (StoreTask.ganttPath1(g1()) = LONG(c1()) AND StoreTask.ganttPath2(g1()) = LONG(g1())) THEN
+    fails() <- CONCAT '\n', fails(), 'F.path: путь внука не ведёт за своим родителем';
+n() <- n() + 1;
+IF NOT (StoreTask.ganttPath1(c1()) = LONG(c1()) AND StoreTask.ganttPath2(c1()) = 0) THEN
+    fails() <- CONCAT '\n', fails(), 'F.path.parent: путь подзадачи-родителя неверен';
+n() <- n() + 1;
+IF NOT StoreTask.ganttStartDate(par()) = currentDate() THEN
+    fails() <- CONCAT '\n', fails(), 'F.rollup: начало вехи не учитывает подзадачу внука';
+
+// ----- H. подзадача третьего уровня — можно, четвёртого — нельзя -----
+NEW h = StoreTask.Task {
+    h1() <- h; StoreTask.id(h) <- 'ZZZM-H1'; StoreTask.name(h) <- 'ZZZ уровень 3';
+    StoreTask.type(h) <- StoreTask.taskType('issue'); StoreTask.author(h) <- adm(); StoreTask.assignedTo(h) <- adm();
+    StoreTask.checkObject(h) <- obj(); StoreTask.status(h) <- StoreTask.taskStatus('new');
+    StoreTask.parentTask(h) <- g1();
+}
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN {
+    fails() <- CONCAT '\n', fails(), 'H.level3: подзадача третьего уровня не сохранилась — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+    CANCEL NESTED LOCAL;
+}
+NEW h4 = StoreTask.Task {
+    h2() <- h4; StoreTask.id(h4) <- 'ZZZM-H2'; StoreTask.name(h4) <- 'ZZZ уровень 4';
+    StoreTask.type(h4) <- StoreTask.taskType('issue'); StoreTask.author(h4) <- adm(); StoreTask.assignedTo(h4) <- adm();
+    StoreTask.checkObject(h4) <- obj(); StoreTask.status(h4) <- StoreTask.taskStatus('new');
+    StoreTask.parentTask(h4) <- h1();
+}
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() THEN
+    fails() <- CONCAT '\n', fails(), 'H.level4: подзадача четвёртого уровня сохранилась';
+ELSE IF NOT STRING(System.applyMessage()) LIKE '%не глубже трёх%' THEN
+    fails() <- CONCAT '\n', fails(), 'H.msg: отказ пришёл не от ограничения глубины — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+CANCEL NESTED LOCAL;
+
+// ----- уборка синтетики -----
+DELETE StoreTask.Task t WHERE StoreTask.id(t) = 'ZZZM-G1' OR StoreTask.id(t) = 'ZZZM-H1' OR StoreTask.id(t) = 'ZZZM-H2';
+DELETE StoreTask.Task t WHERE StoreTask.id(t) = 'ZZZM-P' OR StoreTask.id(t) = 'ZZZM-C1' OR StoreTask.id(t) = 'ZZZM-C2' OR StoreTask.id(t) = 'ZZZM-C3' OR StoreTask.id(t) = 'ZZZM-C4';
+DELETE StoreTask.CheckAsset a WHERE StoreTask.assetId(a) = 'ZZZM';
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'уборка: APPLY не прошёл — ' + (OVERRIDE STRING(System.applyMessage()), 'NULL');
+n() <- n() + 1;
+IF (GROUP SUM 1 IF StoreTask.id(StoreTask.Task t) LIKE 'ZZZM%') THEN
+    fails() <- CONCAT '\n', fails(), 'уборка: остались задачи ZZZM';
+
+EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails();

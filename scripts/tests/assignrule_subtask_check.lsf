@@ -1,0 +1,292 @@
+// Проверка правил Службы поддержки на StoreTaskServiceDesk. Данные живут только в сессии.
+// Для публикации вызываем сам rebindTemplate, без APPLY и диалогов карточки шаблона.
+LOCAL NESTED fails = STRING();
+LOCAL NESTED n = INTEGER();
+n() <- 0;
+
+LOCAL testProject = StoreTask.TaskProject();
+LOCAL testBoard = StoreTask.TaskBoard();
+LOCAL teamDefault = StoreTask.TaskUnit();
+LOCAL teamRule = StoreTask.TaskUnit();
+LOCAL testType = StoreTask.TaskType();
+LOCAL serviceA = StoreTask.Template();
+LOCAL serviceB = StoreTask.Template();
+LOCAL serviceC = StoreTask.Template();
+LOCAL revisionA = StoreTask.Template();
+LOCAL objectA = StoreTask.CheckAsset();
+LOCAL objectB = StoreTask.CheckAsset();
+LOCAL linkB = StoreTask.BoardProjectServiceObject();
+LOCAL testRule = StoreTask.BoardAssignmentRule();
+LOCAL replacementRule = StoreTask.BoardAssignmentRule();
+LOCAL firstRow = StoreTask.BoardAssignmentSubtask();
+LOCAL secondRow = StoreTask.BoardAssignmentSubtask();
+LOCAL rootTask = StoreTask.Task();
+LOCAL firstChild = StoreTask.Task();
+LOCAL secondChild = StoreTask.Task();
+
+NEW p = StoreTask.TaskProject {
+    testProject() <- p;
+    StoreTask.name(p) <- 'ZZZ SD project';
+}
+NEW b = StoreTask.TaskBoard {
+    testBoard() <- b;
+    StoreTask.name(b) <- 'ZZZ SD board';
+    StoreTask.project(b) <- testProject();
+}
+NEW u = StoreTask.TaskUnit {
+    teamDefault() <- u;
+    StoreTask.unitId(u) <- 'ZZZ_SD_HOME';
+    StoreTask.unitName(u) <- 'ZZZ SD home';
+    StoreTask.member(u, currentUser()) <- TRUE;
+}
+NEW pt = StoreTask.ProjectTeam {
+    StoreTask.project(pt) <- testProject();
+    StoreTask.team(pt) <- teamDefault();
+    NEW m = StoreTask.ProjectMember {
+        StoreTask.projectTeam(m) <- pt;
+        StoreTask.employee(m) <- StoreTask.performer(currentUser());
+        StoreTask.role(m) <- StoreTask.ProjectRole.member;
+    }
+}
+NEW u = StoreTask.TaskUnit {
+    teamRule() <- u;
+    StoreTask.unitId(u) <- 'ZZZ_SD_RULE';
+    StoreTask.unitName(u) <- 'ZZZ SD rule';
+}
+NEW pt = StoreTask.ProjectTeam {
+    StoreTask.project(pt) <- testProject();
+    StoreTask.team(pt) <- teamRule();
+}
+NEW tt = StoreTask.TaskType {
+    testType() <- tt;
+    StoreTask.id(tt) <- 'zzz_sd_test';
+    StoreTask.name(tt) <- 'ZZZ SD';
+    StoreTask.boardServiceTaskTypeEnabled(tt) <- TRUE;
+}
+NEW a = StoreTask.Template {
+    serviceA() <- a;
+    StoreTask.family(a) <- a;
+    StoreTask.code(a) <- 'ZZZ_SD_A';
+    StoreTask.name(a) <- 'ZZZ SD A';
+    StoreTask.boardTemplateTaskType(a) <- testType();
+    StoreTask.boardProjectTemplate(testProject(), a) <- TRUE;
+}
+NEW b = StoreTask.Template {
+    serviceB() <- b;
+    StoreTask.family(b) <- b;
+    StoreTask.code(b) <- 'ZZZ_SD_B';
+    StoreTask.name(b) <- 'ZZZ SD B';
+    StoreTask.boardTemplateTaskType(b) <- testType();
+    StoreTask.boardProjectTemplate(testProject(), b) <- TRUE;
+    StoreTask.boardProjectServiceObjectMode(testProject(), b) <- StoreTask.BoardServiceObjectMode.noObject;
+}
+NEW x = StoreTask.Template {
+    serviceC() <- x;
+    StoreTask.family(x) <- x;
+    StoreTask.code(x) <- 'ZZZ_SD_C';
+    StoreTask.name(x) <- 'ZZZ SD без правила';
+    StoreTask.boardTemplateTaskType(x) <- testType();
+    StoreTask.boardProjectTemplate(testProject(), x) <- TRUE;
+}
+NEW o = StoreTask.CheckAsset { objectA() <- o; StoreTask.assetName(o) <- 'ZZZ SD object A'; }
+NEW o = StoreTask.CheckAsset { objectB() <- o; StoreTask.assetName(o) <- 'ZZZ SD object B'; }
+
+NEW r = StoreTask.BoardAssignmentRule {
+    testRule() <- r;
+    StoreTask.boardRuleName(r) <- 'ZZZ SD primary';
+    StoreTask.boardRuleProject(r) <- testProject();
+    StoreTask.boardRuleType(r) <- testType();
+    StoreTask.boardRuleTemplate(r) <- serviceA();
+    StoreTask.boardRulePerformer(r) <- teamRule();
+}
+NEW s = StoreTask.BoardAssignmentSubtask {
+    firstRow() <- s;
+    StoreTask.boardSubtaskRule(s) <- testRule();
+    StoreTask.boardSubtaskIndex(s) <- 1;
+    StoreTask.boardSubtaskName(s) <- 'ZZZ SD first';
+    StoreTask.boardSubtaskDeadlineDays(s) <- 1;
+}
+NEW s = StoreTask.BoardAssignmentSubtask {
+    secondRow() <- s;
+    StoreTask.boardSubtaskRule(s) <- testRule();
+    StoreTask.boardSubtaskIndex(s) <- 2;
+    StoreTask.boardSubtaskName(s) <- 'ZZZ SD second';
+    StoreTask.boardSubtaskTemplate(s) <- serviceB();
+    StoreTask.boardSubtaskDeadlineDays(s) <- 2;
+    StoreTask.boardSubtaskDependsOn(s) <- firstRow();
+}
+NEW r = StoreTask.BoardAssignmentRule {
+    replacementRule() <- r;
+    StoreTask.boardRuleName(r) <- 'ZZZ SD replacement';
+    StoreTask.boardRuleProject(r) <- testProject();
+    StoreTask.boardRuleType(r) <- testType();
+    StoreTask.boardRuleTemplate(r) <- serviceB();
+    StoreTask.boardRulePerformer(r) <- teamDefault();
+    NEW s = StoreTask.BoardAssignmentSubtask {
+        StoreTask.boardSubtaskRule(s) <- r;
+        StoreTask.boardSubtaskIndex(s) <- 1;
+        StoreTask.boardSubtaskName(s) <- 'ZZZ SD replacement child';
+        StoreTask.boardSubtaskTemplate(s) <- serviceA();
+        StoreTask.boardSubtaskDeadlineDays(s) <- 3;
+    }
+}
+
+NEW t = StoreTask.Task {
+    rootTask() <- t;
+    StoreTask.onBoardCreate(t, testBoard());
+    StoreTask.name(t) <- 'ZZZ SD root';
+    StoreTask.type(t) <- testType();
+    StoreTask.boardTaskServiceTemplate(t) <- serviceA();
+    StoreTask.checkObject(t) <- objectA();
+}
+StoreTask.assignBoardRule(rootTask());
+StoreTask.syncBoardAssignmentSubtasks(rootTask());
+StoreTask.syncBoardAssignmentSubtasks(rootTask());
+firstChild() <- StoreTask.boardRuleSubtaskTask(rootTask(), firstRow());
+secondChild() <- StoreTask.boardRuleSubtaskTask(rootTask(), secondRow());
+
+n() <- n() + 1;
+IF NOT (StoreTask.matchedBoardAssignmentRule(rootTask()) = testRule()
+        AND StoreTask.assignedTeam(rootTask()) = teamRule()) OR StoreTask.assignedTo(rootTask()) THEN
+    fails() <- CONCAT '\n', fails(), 'A. Не сработало командное назначение';
+n() <- n() + 1;
+IF NOT (StoreTask.countSubtasks(rootTask()) = 2 AND StoreTask.parentTask(firstChild()) = rootTask()
+        AND StoreTask.parentTask(secondChild()) = rootTask()) THEN
+    fails() <- CONCAT '\n', fails(), 'B. Повторная синхронизация изменила состав подзадач';
+n() <- n() + 1;
+IF NOT (StoreTask.deadline(firstChild()) = sum(currentDate(), 1)
+        AND StoreTask.deadline(secondChild()) = sum(currentDate(), 2)
+        AND StoreTask.start(secondChild()) = sum(StoreTask.deadline(firstChild()), 1)
+        AND (GROUP MAX TRUE IF StoreTask.predecessor(StoreTask.TaskLink l) = firstChild()
+            AND StoreTask.successor(l) = secondChild())) THEN
+    fails() <- CONCAT '\n', fails(), 'C. Сроки или зависимость подзадач неверны';
+n() <- n() + 1;
+IF NOT StoreTask.checkObject(firstChild()) = objectA() OR StoreTask.checkObject(secondChild()) THEN
+    fails() <- CONCAT '\n', fails(), 'D. Не учтено правило «Без объекта»';
+
+StoreTask.boardProjectServiceObjectMode(testProject(), serviceB()) <- StoreTask.BoardServiceObjectMode.requiredObject;
+NEW link = StoreTask.BoardProjectServiceObject {
+    linkB() <- link;
+    StoreTask.boardServiceProject(link) <- testProject();
+    StoreTask.boardServiceTemplate(link) <- serviceB();
+    StoreTask.boardServiceObject(link) <- objectB();
+}
+StoreTask.syncBoardAssignmentSubtasks(rootTask());
+n() <- n() + 1;
+IF StoreTask.boardServiceMissingRequiredObjects(testProject(), serviceB())
+        OR NOT StoreTask.boardTaskServiceObjectMissing(secondChild()) THEN
+    fails() <- CONCAT '\n', fails(), 'E. В подзадачу попал недоступный объект';
+StoreTask.checkObject(rootTask()) <- objectB();
+StoreTask.syncBoardAssignmentSubtasks(rootTask());
+n() <- n() + 1;
+IF NOT (StoreTask.boardRuleSubtaskTask(rootTask(), firstRow()) = firstChild()
+        AND StoreTask.boardRuleSubtaskTask(rootTask(), secondRow()) = secondChild()
+        AND StoreTask.checkObject(firstChild()) = objectB()
+        AND StoreTask.checkObject(secondChild()) = objectB()) THEN
+    fails() <- CONCAT '\n', fails(), 'F. Объект не обновился или подзадачи пересозданы';
+StoreTask.checkObject(firstChild()) <- objectA();
+StoreTask.checkObject(rootTask()) <- NULL;
+StoreTask.syncBoardAssignmentSubtasks(rootTask());
+n() <- n() + 1;
+IF NOT StoreTask.checkObject(firstChild()) = objectA() OR StoreTask.checkObject(secondChild()) THEN
+    fails() <- CONCAT '\n', fails(), 'G. Ручной выбор затёрт либо унаследованный объект не очищен';
+DELETE linkB();
+n() <- n() + 1;
+IF NOT StoreTask.boardServiceMissingRequiredObjects(testProject(), serviceB()) THEN
+    fails() <- CONCAT '\n', fails(), 'H. Удаление последнего обязательного объекта не обнаружено';
+StoreTask.boardProjectServiceObjectMode(testProject(), serviceB()) <- StoreTask.BoardServiceObjectMode.optionalObject;
+n() <- n() + 1;
+IF StoreTask.boardServiceMissingRequiredObjects(testProject(), serviceB()) THEN
+    fails() <- CONCAT '\n', fails(), 'I. Необязательная услуга требует привязку';
+
+StoreTask.boardTaskServiceTemplate(rootTask()) <- serviceB();
+StoreTask.assignBoardRule(rootTask());
+StoreTask.syncBoardAssignmentSubtasks(rootTask());
+n() <- n() + 1;
+IF NOT (StoreTask.matchedBoardAssignmentRule(rootTask()) = replacementRule()
+        AND StoreTask.assignedTeam(rootTask()) = teamDefault()
+        AND StoreTask.countSubtasks(rootTask()) = 1
+        AND (GROUP MAX TRUE IF StoreTask.parentTask(StoreTask.Task c) = rootTask()
+            AND StoreTask.deadline(c) = sum(currentDate(), 3))) THEN
+    fails() <- CONCAT '\n', fails(), 'J. Новое правило не заменило команду и подзадачи';
+StoreTask.boardTaskServiceTemplate(rootTask()) <- serviceC();
+StoreTask.assignBoardRule(rootTask());
+StoreTask.syncBoardAssignmentSubtasks(rootTask());
+n() <- n() + 1;
+IF StoreTask.countSubtasks(rootTask()) OR NOT StoreTask.assignedTeam(rootTask()) = teamDefault()
+        OR StoreTask.assignedTo(rootTask()) OR StoreTask.autoAssignee(rootTask()) THEN
+    fails() <- CONCAT '\n', fails(), 'K. После снятия правила должна остаться только команда по умолчанию';
+
+StoreTask.boardTaskServiceTemplate(rootTask()) <- serviceA();
+StoreTask.assignBoardRule(rootTask());
+StoreTask.assignTaskPerformer(rootTask(), teamDefault());
+StoreTask.boardTaskServiceTemplate(rootTask()) <- serviceC();
+StoreTask.assignBoardRule(rootTask());
+n() <- n() + 1;
+IF NOT StoreTask.assignedTeam(rootTask()) = teamDefault() OR StoreTask.assignedTo(rootTask()) THEN
+    fails() <- CONCAT '\n', fails(), 'L. Ручное назначение заменено автоматическим';
+
+StoreTask.boardRuleArchived(replacementRule()) <- TRUE;
+StoreTask.boardTaskServiceTemplate(rootTask()) <- serviceA();
+NEW x = StoreTask.Template {
+    revisionA() <- x;
+    StoreTask.code(x) <- StoreTask.code(serviceA());
+    StoreTask.name(x) <- 'ZZZ SD A2';
+    StoreTask.family(x) <- serviceA();
+    StoreTask.draft(x) <- TRUE;
+}
+StoreTask.archived(serviceA()) <- TRUE;
+StoreTask.rebindTemplate(serviceA(), revisionA());
+StoreTask.draft(revisionA()) <- NULL;
+n() <- n() + 1;
+IF NOT (StoreTask.boardRuleTemplate(testRule()) = revisionA()
+        AND StoreTask.boardSubtaskEffectiveServiceTemplate(firstRow()) = revisionA()
+        AND StoreTask.boardSubtaskTemplate(secondRow()) = serviceB()
+        AND StoreTask.boardAvailableService(testProject(), revisionA()))
+        OR StoreTask.boardSubtaskTemplate(firstRow()) THEN
+    fails() <- CONCAT '\n', fails(), 'M. Не обновлена редакция или потеряно наследование шаблона';
+n() <- n() + 1;
+IF NOT (GROUP MAX TRUE IF StoreTask.boardSubtaskRule(StoreTask.BoardAssignmentSubtask s) = replacementRule()
+            AND StoreTask.boardSubtaskTemplate(s) = revisionA())
+        OR NOT StoreTask.boardTaskServiceTemplate(rootTask()) = serviceA() THEN
+    fails() <- CONCAT '\n', fails(), 'N. Не обновлено архивное правило или изменилась редакция задачи';
+n() <- n() + 1;
+IF NOT (isSubstring(StoreTask.boardServiceAssignmentRuleNames(testProject(), serviceA()), 'ZZZ SD primary')
+        AND isSubstring(StoreTask.boardServiceAssignmentRuleNames(testProject(), serviceA()), 'ZZZ SD replacement'))
+        OR StoreTask.boardServiceAssignmentRuleNames(testProject(), serviceC()) THEN
+    fails() <- CONCAT '\n', fails(), 'O. Неверный список правил, блокирующих отключение';
+
+// В проекте без услуг категория скрыта. Проверяем подключение семейства,
+// у которого первая редакция уже снята, и смену проекта в новой задаче.
+NEW p = StoreTask.TaskProject {
+    StoreTask.name(p) <- 'ZZZ SD other project';
+    NEW b = StoreTask.TaskBoard {
+        StoreTask.name(b) <- 'ZZZ SD other board';
+        StoreTask.project(b) <- p;
+        NEW t = StoreTask.Task {
+            StoreTask.onBoardCreate(t, testBoard());
+            StoreTask.type(t) <- testType();
+            StoreTask.setBoard(t, b);
+            n() <- n() + 1;
+            IF StoreTask.boardTaskCategoryAvailable(p, testType()) OR StoreTask.type(t) THEN
+                fails() <- CONCAT '\n', fails(), 'P. Осталась категория другого проекта';
+
+            StoreTask.boardProjectTemplate(p, serviceA()) <- TRUE;
+            StoreTask.setBoard(t, testBoard());
+            StoreTask.type(t) <- testType();
+            StoreTask.setBoard(t, b);
+            n() <- n() + 1;
+            IF NOT (StoreTask.boardTaskCategoryAvailable(p, testType()) AND StoreTask.type(t) = testType()) THEN
+                fails() <- CONCAT '\n', fails(), 'Q. Потеряна общая категория с новой редакцией услуги';
+
+            StoreTask.archived(revisionA()) <- TRUE;
+            n() <- n() + 1;
+            IF StoreTask.boardTaskCategoryAvailable(p, testType())
+                    OR NOT StoreTask.boardTaskCategoryAvailable(testProject(), testType()) THEN
+                fails() <- CONCAT '\n', fails(), 'R. Не учтены опубликованные услуги каждого проекта';
+        }
+    }
+}
+
+CANCEL;
+EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails();

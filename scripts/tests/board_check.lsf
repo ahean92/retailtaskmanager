@@ -1,0 +1,1011 @@
+// board_check.lsf — проекты и доски (docs/mvp/sd-boards-design.md, этап 1).
+// Запуск на 6.2 (новая база, старт, проверка, уборка):
+//   powershell -ExecutionPolicy Bypass -File scripts/tests/run-server-suite.ps1 -Only board_check
+// Хост StoreTaskServiceDesk подключает StoreTaskBoardLib.
+// Проверяется:
+//   A — старт завёл доску по умолчанию с колонкой на каждый статус;
+//   B — новая задача без доски встаёт на доску по умолчанию;
+//   C — колонка задачи — первая колонка её статуса;
+//   D — перенос в колонку меняет статус; смена статуса уводит задачу в первую колонку
+//       нового статуса, возврат статуса — обратно в выбранную колонку;
+//   E — на доске без колонки для статуса задача не видна (колонки нет);
+//   F — роль пользователя в проекте — старшая по его исполнителям;
+//   G — новая доска при сохранении получает колонки по статусам;
+//   H, I, J — соисполнитель, прогресс подзадач и чек-листа (этап 3);
+//   K, L, M — доступ через проект, «мои» и «командные» задачи (этап 4; наблюдатель — только
+//            авторские задачи всех команд и создание задач);
+//   N — журнал колонок и отчёт «Время в колонках» (этап 5; внутри G, с APPLY);
+//   O — конец полосы Ганта (этап 6; календарь и перетаскивание — руками);
+//   P, Q — архив, метки, подписка (наблюдатель только читает — руками);
+//   R — поиск задач (регистр, переписка, «где найдено»);
+//   D2 — «Проект / доска» пуст: все проекты, колонки — статусы;
+//   P2 — архив пишет строку в переписку задачи (внутри G, с APPLY);
+//   S — связи задач: сроки с задержкой, статусы, отмена, «ждёт», стрелки Ганта, цикл.
+// A–F — вычисления сессии без APPLY, затем CANCEL; G — APPLY своего проекта и его удаление.
+LOCAL NESTED fails = STRING();
+LOCAL NESTED n = INTEGER();
+n() <- 0;
+
+LOCAL statuses = INTEGER();
+statuses() <- GROUP SUM 1 IF StoreTask.TaskStatus s IS StoreTask.TaskStatus;
+
+// A
+n() <- n() + 1;
+IF NOT StoreTask.defaultBoard() THEN
+    fails() <- CONCAT '\n', fails(), 'A.defaultBoard: доски по умолчанию нет';
+n() <- n() + 1;
+IF NOT (GROUP SUM 1 IF StoreTask.board(StoreTask.BoardColumn c) = StoreTask.defaultBoard()) = statuses() THEN
+    fails() <- CONCAT '\n', fails(), 'A.columns: колонок на доске по умолчанию '
+        + (OVERRIDE STRING(GROUP SUM 1 IF StoreTask.board(StoreTask.BoardColumn c2) = StoreTask.defaultBoard()), 'NULL')
+        + ', статусов ' + (OVERRIDE STRING(statuses()), 'NULL');
+
+// B
+LOCAL tk = StoreTask.Task();
+NEW t = StoreTask.Task {
+    tk() <- t;
+    StoreTask.name(t) <- 'ZZZ board check';
+}
+StoreTask.status(tk()) <- StoreTask.taskStatus(r'new');
+n() <- n() + 1;
+IF NOT StoreTask.board(tk()) = StoreTask.defaultBoard() THEN
+    fails() <- CONCAT '\n', fails(), 'B.board: новая задача не на доске по умолчанию';
+
+// C
+n() <- n() + 1;
+IF NOT StoreTask.status(StoreTask.column(tk())) = StoreTask.taskStatus(r'new') THEN
+    fails() <- CONCAT '\n', fails(), 'C.column: колонка новой задачи — '
+        + (OVERRIDE StoreTask.nameColumn(tk()), 'NULL');
+
+// D
+LOCAL waiting = StoreTask.BoardColumn();
+NEW c = StoreTask.BoardColumn {
+    waiting() <- c;
+    StoreTask.board(c) <- StoreTask.defaultBoard();
+    StoreTask.status(c) <- StoreTask.taskStatus(r'in progress');
+    StoreTask.name(c) <- 'ZZZ Ждём ответа';
+    StoreTask.sortingOrder(c) <- 1000;
+}
+StoreTask.moveToColumn(tk(), waiting());
+n() <- n() + 1;
+IF NOT StoreTask.status(tk()) = StoreTask.taskStatus(r'in progress') THEN
+    fails() <- CONCAT '\n', fails(), 'D.move: перенос в колонку не сменил статус';
+n() <- n() + 1;
+IF NOT StoreTask.column(tk()) = waiting() THEN
+    fails() <- CONCAT '\n', fails(), 'D.move: задача не в выбранной колонке, а в '
+        + (OVERRIDE StoreTask.nameColumn(tk()), 'NULL');
+StoreTask.status(tk()) <- StoreTask.taskStatus(r'new');
+n() <- n() + 1;
+IF NOT StoreTask.column(tk()) = StoreTask.firstColumn(StoreTask.defaultBoard(), StoreTask.taskStatus(r'new')) THEN
+    fails() <- CONCAT '\n', fails(), 'D.status: после смены статуса задача в '
+        + (OVERRIDE StoreTask.nameColumn(tk()), 'NULL');
+StoreTask.status(tk()) <- StoreTask.taskStatus(r'in progress');
+n() <- n() + 1;
+IF NOT StoreTask.column(tk()) = waiting() THEN
+    fails() <- CONCAT '\n', fails(), 'D.back: возврат статуса не вернул в выбранную колонку, задача в '
+        + (OVERRIDE StoreTask.nameColumn(tk()), 'NULL');
+n() <- n() + 1;
+IF NOT StoreTask.firstColumn(StoreTask.defaultBoard(), StoreTask.taskStatus(r'in progress')) THEN
+    fails() <- CONCAT '\n', fails(), 'D.first: у статуса «В работе» нет первой колонки';
+ELSE IF StoreTask.firstColumn(StoreTask.defaultBoard(), StoreTask.taskStatus(r'in progress')) = waiting() THEN
+    fails() <- CONCAT '\n', fails(), 'D.first: первой колонкой статуса стала добавленная в конец';
+
+// D2 — «Проект / доска» пуст: все проекты, колонка карточки — её статус
+StoreTask.shownBoard() <- NULL;
+n() <- n() + 1;
+IF NOT StoreTask.onShownBoard(tk()) OR NOT StoreTask.columnKey(tk()) = LONG(StoreTask.status(tk())) THEN
+    fails() <- CONCAT '\n', fails(), 'D2.all: при пустой доске задача не видна или колонка не её статус';
+n() <- n() + 1;
+IF NOT StoreTask.boardOfCard(tk()) OR NOT StoreTask.shownColumns() THEN
+    fails() <- CONCAT '\n', fails(), 'D2.all: нет проекта на карточке или колонок-статусов';
+StoreTask.shownBoard() <- StoreTask.defaultBoard();
+n() <- n() + 1;
+IF NOT StoreTask.columnKey(tk()) = LONG(waiting()) OR StoreTask.boardOfCard(tk()) THEN
+    fails() <- CONCAT '\n', fails(), 'D2.board: при выбранной доске колонка карточки не колонка доски';
+
+// E
+LOCAL emptyBoard = StoreTask.TaskBoard();
+NEW b = StoreTask.TaskBoard {
+    emptyBoard() <- b;
+    StoreTask.project(b) <- StoreTask.project(StoreTask.defaultBoard());
+    StoreTask.name(b) <- 'ZZZ пустая';
+}
+StoreTask.board(tk()) <- emptyBoard();
+n() <- n() + 1;
+IF StoreTask.column(tk()) THEN
+    fails() <- CONCAT '\n', fails(), 'E.empty: на доске без колонок задача в колонке '
+        + (OVERRIDE StoreTask.nameColumn(tk()), 'NULL');
+
+// F
+LOCAL proj = StoreTask.TaskProject();
+proj() <- StoreTask.project(StoreTask.defaultBoard());
+LOCAL mF = StoreTask.ProjectMember();
+LOCAL unF = StoreTask.TaskUnit();
+LOCAL ptF = StoreTask.ProjectTeam();
+NEW u = StoreTask.TaskUnit {
+    StoreTask.unitId(u) <- 'ZZZ-rank-unit';
+    StoreTask.unitName(u) <- 'ZZZ команда уровня';
+    StoreTask.member(u, currentUser()) <- TRUE;
+    unF() <- u;
+}
+NEW pt = StoreTask.ProjectTeam {
+    StoreTask.project(pt) <- proj();
+    StoreTask.team(pt) <- unF();
+    ptF() <- pt;
+}
+NEW m = StoreTask.ProjectMember {
+    StoreTask.projectTeam(m) <- ptF();
+    StoreTask.employee(m) <- StoreTask.performer(currentUser());
+    mF() <- m;
+}
+StoreTask.role(mF()) <- StoreTask.ProjectRole.observer;
+n() <- n() + 1;
+IF NOT StoreTask.projectRank(proj(), currentUser()) = 1 THEN
+    fails() <- CONCAT '\n', fails(), 'F.observer: уровень '
+        + (OVERRIDE STRING(StoreTask.projectRank(proj(), currentUser())), 'NULL');
+StoreTask.role(mF()) <- StoreTask.ProjectRole.manager;
+n() <- n() + 1;
+IF NOT StoreTask.projectRank(proj(), currentUser()) = 3 THEN
+    fails() <- CONCAT '\n', fails(), 'F.manager: уровень '
+        + (OVERRIDE STRING(StoreTask.projectRank(proj(), currentUser())), 'NULL');
+
+// H — у администратора новой базы может не быть ФИО. Берём именованного сотрудника из suite_seed_62.
+LOCAL coWorker = StoreTask.TaskPerformer();
+coWorker() <- StoreTask.performer(GROUP MAX CustomUser u IF login(u) = 'demo.user1');
+StoreTask.coAssignee(tk(), coWorker()) <- TRUE;
+n() <- n() + 1;
+IF NOT StoreTask.coAssignees(tk()) = StoreTask.name(coWorker()) THEN
+    fails() <- CONCAT '\n', fails(), 'H.coAssignee: соисполнитель не виден в coAssignees';
+StoreTask.coAssignee(tk(), coWorker()) <- NULL;
+
+// I — подзадачи: прогресс «закрыто / всего»
+NEW sub = StoreTask.Task {
+    StoreTask.parentTask(sub) <- tk();
+    StoreTask.name(sub) <- 'ZZZ подзадача';
+}
+n() <- n() + 1;
+IF NOT StoreTask.subtaskProgress(tk()) = '0 / 1' THEN
+    fails() <- CONCAT '\n', fails(), 'I.subtasks: прогресс ' + (OVERRIDE StoreTask.subtaskProgress(tk()), 'NULL');
+
+// J — чек-лист: прогресс «готово / всего»
+NEW ci = StoreTask.TaskCheckItem {
+    StoreTask.task(ci) <- tk();
+    StoreTask.name(ci) <- 'ZZZ пункт';
+    StoreTask.done(ci) <- TRUE;
+}
+n() <- n() + 1;
+IF NOT StoreTask.checkProgress(tk()) = '1 / 1' THEN
+    fails() <- CONCAT '\n', fails(), 'J.checklist: прогресс ' + (OVERRIDE StoreTask.checkProgress(tk()), 'NULL');
+
+// K — уровень доступа к задаче через проект её доски (этап 4)
+StoreTask.role(mF()) <- StoreTask.ProjectRole.member;
+n() <- n() + 1;
+IF NOT StoreTask.projectRank(StoreTask.project(StoreTask.board(tk())), currentUser()) = 2 THEN
+    fails() <- CONCAT '\n', fails(), 'K.rank: уровень по задаче '
+        + (OVERRIDE STRING(StoreTask.projectRank(StoreTask.project(StoreTask.board(tk())), currentUser())), 'NULL');
+
+// L — «мои задачи»: назначена на меня лично
+StoreTask.assignedTo(tk()) <- StoreTask.performer(currentUser());
+n() <- n() + 1;
+IF NOT StoreTask.myTask(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'L.myTask: задача на меня не считается моей';
+
+// M — «задачи моей команды»: назначена на подразделение, где я состою.
+LOCAL unM = StoreTask.TaskUnit();
+LOCAL ptM = StoreTask.ProjectTeam();
+LOCAL memberM = StoreTask.ProjectMember();
+LOCAL outsideM = StoreTask.TaskUnit();
+LOCAL outsidePtM = StoreTask.ProjectTeam();
+NEW un = StoreTask.TaskUnit {
+    StoreTask.unitId(un) <- 'ZZZ-board-unit';
+    StoreTask.unitName(un) <- 'ZZZ команда';
+    StoreTask.member(un, currentUser()) <- TRUE;
+    unM() <- un;
+}
+NEW pt = StoreTask.ProjectTeam {
+    StoreTask.project(pt) <- StoreTask.project(StoreTask.board(tk()));
+    StoreTask.team(pt) <- unM();
+    ptM() <- pt;
+}
+NEW memberRow = StoreTask.ProjectMember {
+    StoreTask.projectTeam(memberRow) <- ptM();
+    StoreTask.employee(memberRow) <- StoreTask.performer(currentUser());
+    StoreTask.role(memberRow) <- StoreTask.ProjectRole.manager;
+    memberM() <- memberRow;
+}
+StoreTask.shownBoard() <- NULL;
+n() <- n() + 1;
+IF NOT StoreTask.loadOpen(StoreTask.performer(currentUser())) THEN
+    fails() <- CONCAT '\n', fails(), 'M.workload: назначенная задача не учтена в нагрузке сотрудника';
+n() <- n() + 1;
+IF NOT StoreTask.teamOpen(unM()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.workload: назначенная задача не учтена в нагрузке команды';
+StoreTask.shownBoard() <- StoreTask.defaultBoard();
+NEW outside = StoreTask.TaskUnit {
+    StoreTask.unitId(outside) <- 'ZZZ-board-outside-unit';
+    StoreTask.unitName(outside) <- 'ZZZ команда вне проекта';
+    outsideM() <- outside;
+}
+NEW outsideProject = StoreTask.TaskProject {
+    StoreTask.name(outsideProject) <- 'ZZZ другой проект';
+    NEW outsidePt = StoreTask.ProjectTeam {
+        StoreTask.project(outsidePt) <- outsideProject;
+        StoreTask.team(outsidePt) <- outsideM();
+        outsidePtM() <- outsidePt;
+    }
+}
+n() <- n() + 1;
+IF NOT StoreTask.boardProjectTeamCandidate(tk(), ptM()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.teamCandidate: команда проекта не доступна для назначения подзадаче';
+n() <- n() + 1;
+IF StoreTask.boardProjectTeamCandidate(tk(), outsidePtM()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.teamCandidate: предложена команда вне проекта';
+n() <- n() + 1;
+StoreTask.role(memberM()) <- StoreTask.ProjectRole.member;
+IF StoreTask.managerCanAssign(tk()) OR StoreTask.managerAssigneeCandidate(tk(), StoreTask.performer(currentUser())) THEN
+    fails() <- CONCAT '\n', fails(), 'M.employeeRole: участник без роли управляющего может назначать исполнителя';
+StoreTask.role(memberM()) <- StoreTask.ProjectRole.manager;
+n() <- n() + 1;
+IF NOT StoreTask.managerAssigneeCandidate(tk(), StoreTask.performer(currentUser()))
+        OR NOT StoreTask.managerProjectTeam(tk(), StoreTask.performer(currentUser())) = unM() THEN
+    fails() <- CONCAT '\n', fails(), 'M.employeeCandidate: сотрудник команды проекта недоступен для подзадачи';
+// Сотрудник уже состоит в команде из F и в команде из M, в которой он управляющий.
+StoreTask.setBoardPerformer(tk(), StoreTask.performer(currentUser()));
+n() <- n() + 1;
+IF NOT StoreTask.assignedTo(tk()) = StoreTask.performer(currentUser())
+        OR StoreTask.assignedTeam(tk()) OR StoreTask.nameAssigneeTeam(tk()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.multipleTeams: при нескольких командах выбрана команда управляющего';
+StoreTask.assignedTeam(tk()) <- unM();
+StoreTask.setBoardPerformer(tk(), StoreTask.performer(currentUser()));
+n() <- n() + 1;
+IF NOT StoreTask.assignedTeam(tk()) = unM() THEN
+    fails() <- CONCAT '\n', fails(), 'M.keepTeam: назначение сотрудника сбросило выбранную команду';
+StoreTask.setBoardPerformer(tk(), NULL);
+n() <- n() + 1;
+IF StoreTask.assignedTo(tk()) OR StoreTask.assignedTeam(tk()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.clearAssignee: очистка исполнителя не сняла команду';
+StoreTask.assignTaskPerformer(tk(), unM());
+n() <- n() + 1;
+IF StoreTask.assignedTo(tk()) OR NOT StoreTask.assignedTeam(tk()) = unM() THEN
+    fails() <- CONCAT '\n', fails(), 'M.assignTeam: назначение команды не очистило исполнителя';
+StoreTask.assignTaskPerformer(tk(), NULL);
+n() <- n() + 1;
+IF StoreTask.assignedTo(tk()) OR StoreTask.assignedTeam(tk()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.clearTeam: очистка команды не сняла исполнителя';
+StoreTask.assignedTeam(tk()) <- unM();
+n() <- n() + 1;
+IF StoreTask.assignedTo(tk()) OR NOT StoreTask.assignedTeam(tk()) = StoreTask.taskUnit('ZZZ-board-unit') THEN
+    fails() <- CONCAT '\n', fails(), 'M.split: команда не сохранена отдельно от исполнителя';
+n() <- n() + 1;
+IF NOT StoreTask.teamTask(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.teamTask: задача на мою команду не считается командной';
+n() <- n() + 1;
+IF StoreTask.myTask(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.myTask: задача на команду считается моей личной';
+StoreTask.assignedTo(tk()) <- StoreTask.performer(currentUser());
+n() <- n() + 1;
+IF NOT StoreTask.assignedTo(tk()) = StoreTask.performer(currentUser())
+        OR NOT StoreTask.assignedTeam(tk()) = StoreTask.taskUnit('ZZZ-board-unit')
+        OR NOT StoreTask.assignedTeamAssignee(tk(), StoreTask.performer(currentUser())) THEN
+    fails() <- CONCAT '\n', fails(), 'M.employee: сотрудник не назначен в контексте команды';
+StoreTask.assignedTo(tk()) <- NULL;
+StoreTask.author(tk()) <- NULL;
+n() <- n() + 1;
+IF NOT StoreTask.boardTaskScopeVisible(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.visibilityTeam: участник команды проекта не видит её задачу';
+n() <- n() + 1;
+IF NOT StoreTask.boardTaskVisible(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.visibilityTeamScope: фильтр ограничил задачу своей команды';
+StoreTask.assignTaskPerformer(tk(), outsideM());
+StoreTask.author(tk()) <- StoreTask.performer(currentUser());
+n() <- n() + 1;
+IF NOT StoreTask.boardTaskVisible(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.visibilityPersonal: автор не видит задачу другой команды';
+StoreTask.author(tk()) <- NULL;
+n() <- n() + 1;
+IF StoreTask.boardTaskVisible(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.visibilityOtherTeam: задача чужой команды видна без личного участия';
+StoreTask.assignTaskPerformer(tk(), NULL);
+n() <- n() + 1;
+IF StoreTask.boardTaskVisible(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'M.visibilityUnassigned: задача без команды видна без личного участия';
+
+// O — проверяем лист, у вехи отображаются даты её подзадач.
+StoreTask.parentTask(StoreTask.Task leaf) <- NULL WHERE StoreTask.parentTask(leaf) = tk();
+StoreTask.start(tk()) <- 2026_11_10;
+StoreTask.deadline(tk()) <- 2026_11_20;
+n() <- n() + 1;
+IF NOT StoreTask.ganttEnd(tk()) = 2026_11_20 THEN
+    fails() <- CONCAT '\n', fails(), 'O.end: конец полосы ' + (OVERRIDE STRING(StoreTask.ganttEnd(tk())), 'NULL');
+StoreTask.deadline(tk()) <- 2026_11_01;
+n() <- n() + 1;
+IF NOT StoreTask.ganttEnd(tk()) = 2026_11_10 THEN
+    fails() <- CONCAT '\n', fails(), 'O.early: срок раньше начала, конец полосы ' + (OVERRIDE STRING(StoreTask.ganttEnd(tk())), 'NULL');
+StoreTask.deadline(tk()) <- NULL;
+n() <- n() + 1;
+IF NOT StoreTask.ganttEnd(tk()) = 2026_11_10 THEN
+    fails() <- CONCAT '\n', fails(), 'O.none: без срока конец полосы ' + (OVERRIDE STRING(StoreTask.ganttEnd(tk())), 'NULL');
+
+// P — архив: в архив убирается и открытая задача, и закрытая
+StoreTask.status(tk()) <- StoreTask.taskStatus(r'in progress');
+StoreTask.inArchive(tk()) <- TRUE;
+n() <- n() + 1;
+IF NOT StoreTask.archivedTask(tk()) THEN
+    fails() <- CONCAT '\n', fails(), 'P.open: открытая задача с отметкой не в архиве';
+StoreTask.status(tk()) <- StoreTask.taskStatus(r'done');
+n() <- n() + 1;
+IF NOT StoreTask.archivedTask(tk()) THEN
+    fails() <- CONCAT '\n', fails(), 'P.closed: закрытая задача с отметкой не в архиве';
+
+// Q — метка и подписка: метка видна в tags, подписавшийся участвует, но правки не получает
+NEW tg = StoreTask.TaskTag {
+    StoreTask.name[StoreTask.TaskTag](tg) <- 'ZZZ метка';
+    StoreTask.in(tk(), tg) <- TRUE;
+}
+n() <- n() + 1;
+IF NOT isSubstring(StoreTask.tags(tk()), 'ZZZ метка') THEN
+    fails() <- CONCAT '\n', fails(), 'Q.tag: метки задачи ' + (OVERRIDE StoreTask.tags(tk()), 'NULL');
+StoreTask.member(StoreTask.taskUnit('ZZZ-board-unit'), currentUser()) <- NULL;
+StoreTask.author(tk()) <- NULL;
+StoreTask.watcher(tk(), StoreTask.performer(currentUser())) <- TRUE;
+n() <- n() + 1;
+IF NOT StoreTask.participant(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'Q.watch: подписавшийся не участник задачи';
+n() <- n() + 1;
+IF StoreTask.worksOn(tk(), currentUser()) THEN
+    fails() <- CONCAT '\n', fails(), 'Q.works: подписка считается работой над задачей';
+
+// R — поиск: без учёта регистра, по названию и по переписке, с указанием, где найдено
+NEW cm = StoreTask.TaskComment {
+    StoreTask.task[StoreTask.TaskComment](cm) <- tk();
+    StoreTask.text[StoreTask.TaskComment](cm) <- RICHTEXT('Проверили ZZZ-волшебный-маркер в логах');
+}
+n() <- n() + 1;
+IF NOT StoreTask.found(tk(), 'zzz BOARD check') THEN
+    fails() <- CONCAT '\n', fails(), 'R.name: не найдено по названию в другом регистре';
+n() <- n() + 1;
+IF NOT isSubstring(StoreTask.foundWhere(tk(), 'zzz-волшебный-маркер'), 'переписка') THEN
+    fails() <- CONCAT '\n', fails(), 'R.comment: по переписке найдено как «'
+        + (OVERRIDE StoreTask.foundWhere(tk(), 'zzz-волшебный-маркер'), 'NULL') + '»';
+n() <- n() + 1;
+IF StoreTask.found(tk(), 'нет-такого-текста-zzz') THEN
+    fails() <- CONCAT '\n', fails(), 'R.miss: найдено то, чего нет';
+// слова не подряд и в другом порядке, одно из них — в переписке; кириллица в другом регистре
+n() <- n() + 1;
+IF NOT StoreTask.found(tk(), 'CHECK  проверили zzz') THEN
+    fails() <- CONCAT '\n', fails(), 'R.words: не найдено по словам не подряд';
+n() <- n() + 1;
+IF StoreTask.found(tk(), 'check нет-такого-слова') THEN
+    fails() <- CONCAT '\n', fails(), 'R.allWords: найдено, хотя второго слова нет';
+
+CANCEL;
+
+// G
+// остатки упавших прошлых прогонов: задачи на их досках, затем сами проекты
+DELETE StoreTask.Task ot WHERE StoreTask.name(StoreTask.project(StoreTask.board(ot))) = 'ZZZ board check';
+DELETE StoreTask.TaskProject op WHERE StoreTask.name(op) = 'ZZZ board check';
+APPLY;
+LOCAL NESTED created = StoreTask.TaskProject();
+NEW p = StoreTask.TaskProject {
+    created() <- p;
+    StoreTask.name(p) <- 'ZZZ board check';
+    NEW gb = StoreTask.TaskBoard {
+        StoreTask.project(gb) <- p;
+        StoreTask.name(gb) <- 'ZZZ доска';
+    }
+}
+APPLY;
+n() <- n() + 1;
+IF canceled() THEN
+    fails() <- CONCAT '\n', fails(), 'G.apply: ' + (OVERRIDE applyMessage(), 'NULL');
+ELSE {
+    IF NOT (GROUP SUM 1 IF StoreTask.project(StoreTask.board(StoreTask.BoardColumn gc)) = created())
+            = (GROUP SUM 1 IF StoreTask.TaskStatus gs IS StoreTask.TaskStatus) THEN
+        fails() <- CONCAT '\n', fails(), 'G.columns: у новой доски колонок '
+            + (OVERRIDE STRING(GROUP SUM 1 IF StoreTask.project(StoreTask.board(StoreTask.BoardColumn gc2)) = created()), 'NULL');
+
+    // N — журнал колонок (этап 5): задача на новой доске получила строку журнала, перенос в
+    // другую колонку того же статуса — вторую, и первая закрылась
+    LOCAL NESTED nb = StoreTask.TaskBoard();
+    nb() <- GROUP MAX StoreTask.TaskBoard xb IF StoreTask.project(xb) = created();
+    LOCAL NESTED nt = StoreTask.Task();
+    LOCAL NESTED second = StoreTask.BoardColumn();
+    NEW t2 = StoreTask.Task {
+        nt() <- t2;
+        StoreTask.name(t2) <- 'ZZZ board check N';
+        StoreTask.type(t2) <- OVERRIDE StoreTask.taskType('issue'), StoreTask.defaultTaskType();
+        StoreTask.board(t2) <- nb();
+        StoreTask.status(t2) <- StoreTask.taskStatus(r'new');
+    }
+    NEW c2 = StoreTask.BoardColumn {
+        second() <- c2;
+        StoreTask.board(c2) <- nb();
+        StoreTask.status(c2) <- StoreTask.taskStatus(r'new');
+        StoreTask.name(c2) <- 'ZZZ вторая';
+        StoreTask.sortingOrder(c2) <- 1000;
+    }
+    APPLY;
+    n() <- n() + 1;
+    IF canceled() THEN {
+        fails() <- CONCAT '\n', fails(), 'N.apply: ' + (OVERRIDE applyMessage(), 'NULL');
+        CANCEL;
+    } ELSE {
+        IF NOT (GROUP SUM 1 IF StoreTask.task(StoreTask.BoardColumnStay s1) = nt()) = 1 THEN
+            fails() <- CONCAT '\n', fails(), 'N.created: строк журнала у новой задачи '
+                + (OVERRIDE STRING(GROUP SUM 1 IF StoreTask.task(StoreTask.BoardColumnStay s2) = nt()), 'NULL');
+        StoreTask.moveToColumn(nt(), second());
+        APPLY;
+        n() <- n() + 1;
+        IF NOT (GROUP SUM 1 IF StoreTask.task(StoreTask.BoardColumnStay s3) = nt()) = 2 THEN
+            fails() <- CONCAT '\n', fails(), 'N.moved: строк журнала после переноса '
+                + (OVERRIDE STRING(GROUP SUM 1 IF StoreTask.task(StoreTask.BoardColumnStay s4) = nt()), 'NULL');
+        n() <- n() + 1;
+        IF NOT (GROUP SUM 1 IF StoreTask.task(StoreTask.BoardColumnStay s5) = nt() AND StoreTask.dateTimeTo(s5)) = 1 THEN
+            fails() <- CONCAT '\n', fails(), 'N.closed: первое пребывание не закрылось переносом';
+        n() <- n() + 1;
+        IF NOT StoreTask.staysIn(second(), currentDate(), currentDate()) = 1 THEN
+            fails() <- CONCAT '\n', fails(), 'N.report: попаданий во вторую колонку '
+                + (OVERRIDE STRING(StoreTask.staysIn(second(), currentDate(), currentDate())), 'NULL');
+        // P2 — архив пишет строку в переписку: в архив и обратно — две системные строки
+        StoreTask.inArchive(nt()) <- TRUE;
+        APPLY;
+        StoreTask.inArchive(nt()) <- NULL;
+        APPLY;
+        n() <- n() + 1;
+        IF NOT (GROUP SUM 1 IF StoreTask.task[StoreTask.TaskComment](StoreTask.TaskComment ac) = nt()
+                AND StoreTask.systemMessage(ac) AND isSubstring(STRING(StoreTask.text(ac)), 'архив')) = 2 THEN
+            fails() <- CONCAT '\n', fails(), 'P2.feed: системных строк архива в переписке '
+                + (OVERRIDE STRING(GROUP SUM 1 IF StoreTask.task[StoreTask.TaskComment](StoreTask.TaskComment ac2) = nt()
+                    AND StoreTask.systemMessage(ac2) AND isSubstring(STRING(StoreTask.text(ac2)), 'архив')), 'NULL');
+        DELETE nt();
+    }
+    DELETE created();
+    APPLY;
+    n() <- n() + 1;
+    IF canceled() THEN
+        fails() <- CONCAT '\n', fails(), 'G.cleanup: ' + (OVERRIDE applyMessage(), 'NULL');
+}
+
+// S — связи задач (TaskBoardLinks): сроки, статусы, цикл, «ждёт», стрелки Ганта. Своя сессия без
+// APPLY — констрейнты не судят, проверяются свойства, на которых они стоят; сессия отбрасывается.
+NEWSESSION {
+    LOCAL sp = StoreTask.Task();
+    LOCAL ss = StoreTask.Task();
+    LOCAL sl = StoreTask.TaskLink();
+    NEW a = StoreTask.Task { sp() <- a; StoreTask.name(a) <- 'ZZZ link pred'; }
+    NEW b = StoreTask.Task {
+        ss() <- b;
+        StoreTask.name(b) <- 'ZZZ link succ';
+        StoreTask.id(b) <- 'ZZZ-SUB-PRED';
+    }
+    StoreTask.status(sp()) <- StoreTask.taskStatus(r'new');
+    StoreTask.status(ss()) <- StoreTask.taskStatus(r'new');
+    NEW l = StoreTask.TaskLink {
+        sl() <- l;
+        StoreTask.predecessor(l) <- sp();
+        StoreTask.successor(l) <- ss();
+        StoreTask.type(l) <- StoreTask.TaskLinkType.fs;
+    }
+    StoreTask.deadline(sp()) <- currentDate();
+    StoreTask.start(ss()) <- currentDate();
+    n() <- n() + 1;
+    IF NOT StoreTask.datesBroken(sl()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.fsSameDay: начало в день срока предшественника не нарушает связь';
+    StoreTask.start(ss()) <- sum(currentDate(), 1);
+    n() <- n() + 1;
+    IF StoreTask.datesBroken(sl()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.fsNextDay: начало на следующий день нарушает связь';
+    StoreTask.lag(sl()) <- 2;
+    n() <- n() + 1;
+    IF NOT StoreTask.datesBroken(sl()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.lag: задержка 2 дня не учтена';
+    StoreTask.lag(sl()) <- NULL;
+
+    n() <- n() + 1;
+    IF NOT StoreTask.waitingFor(ss()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.waiting: у последователя открытого предшественника нет «ждёт»';
+    StoreTask.status(ss()) <- StoreTask.taskStatus(r'in progress');
+    n() <- n() + 1;
+    IF NOT StoreTask.statusBroken(sl()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.fsStatus: последователь в работе при открытом предшественнике';
+    StoreTask.status(sp()) <- StoreTask.taskStatus(r'done');
+    n() <- n() + 1;
+    IF StoreTask.statusBroken(sl()) OR StoreTask.waitingFor(ss()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.fsDone: предшественник закрыт, а связь всё ещё держит';
+    StoreTask.status(ss()) <- StoreTask.taskStatus(r'canceled');
+    StoreTask.status(sp()) <- StoreTask.taskStatus(r'new');
+    n() <- n() + 1;
+    IF StoreTask.statusBroken(sl()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.cancel: отмена последователя запрещена связью';
+
+    n() <- n() + 1;
+    IF NOT StoreTask.ganttPredecessors(ss()) = STRING(LONG(sp())) THEN
+        fails() <- CONCAT '\n', fails(), 'S.gantt: стрелки Ганта ' + (OVERRIDE StoreTask.ganttPredecessors(ss()), 'NULL');
+
+    // Подзадачи: создание не задаёт зависимость; её можно назначить и снять в поле строки.
+    StoreTask.parentTask(ss()) <- sp();
+    n() <- n() + 1;
+    IF NOT StoreTask.subtaskCode(ss()) = StoreTask.id(ss()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskCode: отдельное поле не показывает код задачи';
+    LOCAL dependent = StoreTask.Task();
+    NEW dependentTask = StoreTask.Task {
+        dependent() <- dependentTask;
+        StoreTask.parentTask(dependentTask) <- sp();
+        StoreTask.name(dependentTask) <- 'ZZZ dependent subtask';
+    }
+    LOCAL outside = StoreTask.Task();
+    NEW outsideTask = StoreTask.Task {
+        outside() <- outsideTask;
+        StoreTask.name(outsideTask) <- 'ZZZ unrelated task';
+    }
+    n() <- n() + 1;
+    IF NOT StoreTask.subtaskPredecessorCandidate(dependent(), ss()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskCandidate: соседняя задача недоступна как предшественник';
+    n() <- n() + 1;
+    IF StoreTask.subtaskPredecessorCandidate(dependent(), outside()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskScope: задача не из той родительской группы доступна как предшественник';
+    n() <- n() + 1;
+    IF StoreTask.subtaskPredecessorCandidate(ss(), ss()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskSelf: задача доступна как собственный предшественник';
+    StoreTask.addSubtask(outside());
+    n() <- n() + 1;
+    IF NOT (GROUP SUM 1 IF StoreTask.parentTask(StoreTask.Task c) = outside()) = 1 THEN
+        fails() <- CONCAT '\n', fails(), 'S.firstSubtask: первая подзадача не создана без предшественника';
+    n() <- n() + 1;
+    IF (GROUP SUM 1 IF StoreTask.parentTask(StoreTask.successor(StoreTask.TaskLink sl1)) = outside()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.firstSubtaskLink: у первой подзадачи появилась лишняя связь';
+    StoreTask.addSubtask(sp());
+    n() <- n() + 1;
+    IF StoreTask.subtaskAfter(ss()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskOptional: родитель ошибочно показан как предшественник подзадачи';
+    StoreTask.setSubtaskAfter(dependent(), ss());
+    n() <- n() + 1;
+    IF NOT (GROUP SUM 1 IF StoreTask.predecessor(StoreTask.TaskLink sl2) = ss()
+            AND StoreTask.successor(sl2) = dependent()
+            AND StoreTask.type(sl2) = StoreTask.TaskLinkType.fs
+            AND StoreTask.lagDays(sl2) = 0) = 1 THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskLink: направление, тип или задержка связи подзадач неверны';
+    n() <- n() + 1;
+    IF NOT StoreTask.subtaskAfter(dependent()) = StoreTask.id(ss()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskDisplay: код предшественника не показан в поле подзадачи';
+    StoreTask.setSubtaskAfter(dependent(), NULL);
+    n() <- n() + 1;
+    IF StoreTask.subtaskAfter(dependent()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.subtaskClear: зависимость нельзя снять из поля подзадачи';
+
+    NEW back = StoreTask.TaskLink {
+        StoreTask.predecessor(back) <- ss();
+        StoreTask.successor(back) <- sp();
+    }
+    n() <- n() + 1;
+    IF NOT StoreTask.follows(sp(), sp()) THEN
+        fails() <- CONCAT '\n', fails(), 'S.cycle: цикл из двух связей не найден';
+}
+
+// T — команда исполнителя берётся из проекта задачи, а не из другого проекта того же сотрудника.
+NEWSESSION {
+    LOCAL employee = StoreTask.TaskPerformer();
+    employee() <- StoreTask.performer(currentUser());
+    LOCAL projectA = StoreTask.TaskProject();
+    LOCAL projectB = StoreTask.TaskProject();
+    LOCAL boardA = StoreTask.TaskBoard();
+    LOCAL boardB = StoreTask.TaskBoard();
+    LOCAL teamA = StoreTask.TaskUnit();
+    LOCAL teamB = StoreTask.TaskUnit();
+    LOCAL taskA = StoreTask.Task();
+    LOCAL taskB = StoreTask.Task();
+    LOCAL projectTeamA = StoreTask.ProjectTeam();
+    LOCAL projectTeamB = StoreTask.ProjectTeam();
+
+    NEW pA = StoreTask.TaskProject {
+        projectA() <- pA;
+        StoreTask.name(pA) <- 'ZZZ team project A';
+    }
+    NEW pB = StoreTask.TaskProject {
+        projectB() <- pB;
+        StoreTask.name(pB) <- 'ZZZ team project B';
+    }
+    NEW bA = StoreTask.TaskBoard {
+        boardA() <- bA;
+        StoreTask.project(bA) <- projectA();
+        StoreTask.name(bA) <- 'ZZZ team board A';
+    }
+    NEW bB = StoreTask.TaskBoard {
+        boardB() <- bB;
+        StoreTask.project(bB) <- projectB();
+        StoreTask.name(bB) <- 'ZZZ team board B';
+    }
+    NEW uA = StoreTask.TaskUnit {
+        teamA() <- uA;
+        StoreTask.unitId(uA) <- 'ZZZ-team-a';
+        StoreTask.unitName(uA) <- 'ZZZ team A';
+        StoreTask.member(uA, currentUser()) <- TRUE;
+    }
+    NEW uB = StoreTask.TaskUnit {
+        teamB() <- uB;
+        StoreTask.unitId(uB) <- 'ZZZ-team-b';
+        StoreTask.unitName(uB) <- 'ZZZ team B';
+        StoreTask.member(uB, currentUser()) <- TRUE;
+    }
+    NEW ptA = StoreTask.ProjectTeam {
+        projectTeamA() <- ptA;
+        StoreTask.project(ptA) <- projectA();
+        StoreTask.team(ptA) <- teamA();
+    }
+    NEW ptB = StoreTask.ProjectTeam {
+        projectTeamB() <- ptB;
+        StoreTask.project(ptB) <- projectB();
+        StoreTask.team(ptB) <- teamB();
+    }
+    NEW pmA = StoreTask.ProjectMember {
+        StoreTask.projectTeam(pmA) <- projectTeamA();
+        StoreTask.employee(pmA) <- employee();
+        StoreTask.role(pmA) <- StoreTask.ProjectRole.member;
+    }
+    NEW pmB = StoreTask.ProjectMember {
+        StoreTask.projectTeam(pmB) <- projectTeamB();
+        StoreTask.employee(pmB) <- employee();
+        StoreTask.role(pmB) <- StoreTask.ProjectRole.member;
+    }
+    NEW tA = StoreTask.Task {
+        taskA() <- tA;
+        StoreTask.board(tA) <- boardA();
+        StoreTask.setBoardPerformer(tA, employee());
+    }
+    NEW tB = StoreTask.Task {
+        taskB() <- tB;
+        StoreTask.board(tB) <- boardB();
+        StoreTask.assignedTo(tB) <- employee();
+    }
+    n() <- n() + 1;
+    IF NOT StoreTask.assignedTeam(taskA()) = teamA()
+            OR NOT StoreTask.nameAssigneeTeam(taskA()) = StoreTask.nameTeam(projectTeamA()) THEN
+        fails() <- CONCAT '\n', fails(), 'T.projectA: команда исполнителя не взята из проекта задачи';
+    n() <- n() + 1;
+    IF NOT StoreTask.nameAssigneeTeam(taskB()) = StoreTask.nameTeam(projectTeamB()) THEN
+        fails() <- CONCAT '\n', fails(), 'T.projectB: команда исполнителя взята не из проекта задачи';
+    StoreTask.assignTaskPerformer(taskA(), teamA());
+    n() <- n() + 1;
+    IF NOT StoreTask.nameAssigneeTeam(taskA()) = StoreTask.nameTeam(projectTeamA()) THEN
+        fails() <- CONCAT '\n', fails(), 'T.teamAssignee: для назначения на команду не показано её имя';
+}
+
+// U — проверяем проектные роли без глобальных разрешений администратора в локальном кэше.
+NEWSESSION {
+    StoreTask.boardSessionRightsCached() <- TRUE;
+    StoreTask.boardSessionCanSeeAllTasksValue() <- NULL;
+    StoreTask.boardSessionCanAssignValue() <- NULL;
+    StoreTask.boardSessionIsSystemAdminValue() <- NULL;
+    LOCAL employee = StoreTask.TaskPerformer();
+    employee() <- StoreTask.performer(currentUser());
+    LOCAL project = StoreTask.TaskProject();
+    LOCAL board = StoreTask.TaskBoard();
+    LOCAL teamA = StoreTask.TaskUnit();
+    LOCAL teamB = StoreTask.TaskUnit();
+    LOCAL teamC = StoreTask.TaskUnit();
+    LOCAL projectTeamA = StoreTask.ProjectTeam();
+    LOCAL projectTeamB = StoreTask.ProjectTeam();
+    LOCAL projectTeamC = StoreTask.ProjectTeam();
+    LOCAL memberA = StoreTask.ProjectMember();
+    LOCAL memberB = StoreTask.ProjectMember();
+    LOCAL root = StoreTask.Task();
+    LOCAL ownSecondTeam = StoreTask.Task();
+    LOCAL child = StoreTask.Task();
+    LOCAL grandchild = StoreTask.Task();
+    LOCAL unrelated = StoreTask.Task();
+    LOCAL observerCreatedTask = StoreTask.Task();
+
+    NEW p = StoreTask.TaskProject {
+        project() <- p;
+        StoreTask.name(p) <- 'ZZZ role visibility';
+    }
+    NEW b = StoreTask.TaskBoard {
+        board() <- b;
+        StoreTask.project(b) <- project();
+        StoreTask.name(b) <- 'ZZZ role board';
+    }
+    NEW a = StoreTask.TaskUnit {
+        teamA() <- a;
+        StoreTask.unitId(a) <- 'ZZZ-role-a';
+        StoreTask.unitName(a) <- 'ZZZ role A';
+        StoreTask.member(a, currentUser()) <- TRUE;
+    }
+    NEW bTeam = StoreTask.TaskUnit {
+        teamB() <- bTeam;
+        StoreTask.unitId(bTeam) <- 'ZZZ-role-b';
+        StoreTask.unitName(bTeam) <- 'ZZZ role B';
+        StoreTask.member(bTeam, currentUser()) <- TRUE;
+    }
+    NEW c = StoreTask.TaskUnit {
+        teamC() <- c;
+        StoreTask.unitId(c) <- 'ZZZ-role-c';
+        StoreTask.unitName(c) <- 'ZZZ role C';
+    }
+    NEW ptA = StoreTask.ProjectTeam {
+        projectTeamA() <- ptA;
+        StoreTask.project(ptA) <- project();
+        StoreTask.team(ptA) <- teamA();
+    }
+    NEW ptB = StoreTask.ProjectTeam {
+        projectTeamB() <- ptB;
+        StoreTask.project(ptB) <- project();
+        StoreTask.team(ptB) <- teamB();
+    }
+    NEW ptC = StoreTask.ProjectTeam {
+        projectTeamC() <- ptC;
+        StoreTask.project(ptC) <- project();
+        StoreTask.team(ptC) <- teamC();
+    }
+    NEW pmA = StoreTask.ProjectMember {
+        memberA() <- pmA;
+        StoreTask.projectTeam(pmA) <- projectTeamA();
+        StoreTask.employee(pmA) <- employee();
+        StoreTask.role(pmA) <- StoreTask.ProjectRole.manager;
+    }
+    NEW pmB = StoreTask.ProjectMember {
+        memberB() <- pmB;
+        StoreTask.projectTeam(pmB) <- projectTeamB();
+        StoreTask.employee(pmB) <- employee();
+        StoreTask.role(pmB) <- StoreTask.ProjectRole.member;
+    }
+    NEW parentTask = StoreTask.Task {
+        root() <- parentTask;
+        StoreTask.board(parentTask) <- board();
+        StoreTask.assignedTeam(parentTask) <- teamA();
+    }
+    NEW secondTeamTask = StoreTask.Task {
+        ownSecondTeam() <- secondTeamTask;
+        StoreTask.board(secondTeamTask) <- board();
+        StoreTask.assignedTeam(secondTeamTask) <- teamB();
+    }
+    NEW childTask = StoreTask.Task {
+        child() <- childTask;
+        StoreTask.board(childTask) <- board();
+        StoreTask.parentTask(childTask) <- root();
+        StoreTask.assignedTeam(childTask) <- teamC();
+    }
+    NEW grandchildTask = StoreTask.Task {
+        grandchild() <- grandchildTask;
+        StoreTask.board(grandchildTask) <- board();
+        StoreTask.parentTask(grandchildTask) <- child();
+        StoreTask.assignedTeam(grandchildTask) <- teamC();
+    }
+    NEW unrelatedTask = StoreTask.Task {
+        unrelated() <- unrelatedTask;
+        StoreTask.board(unrelatedTask) <- board();
+        StoreTask.assignedTeam(unrelatedTask) <- teamC();
+    }
+    StoreTask.author(root()) <- NULL;
+    StoreTask.author(ownSecondTeam()) <- NULL;
+    StoreTask.author(child()) <- NULL;
+    StoreTask.author(grandchild()) <- NULL;
+    StoreTask.author(unrelated()) <- NULL;
+
+    n() <- n() + 1;
+    IF NOT StoreTask.boardTaskScopeVisible(root(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.managerTeam: управляющий не видит задачу своей команды';
+    n() <- n() + 1;
+    IF NOT StoreTask.boardTaskScopeVisible(ownSecondTeam(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.managerMultipleTeams: управляющий не видит задачу второй своей команды';
+    n() <- n() + 1;
+    IF StoreTask.boardTaskScopeVisible(child(), currentUser())
+            OR StoreTask.boardTaskScopeVisible(grandchild(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.managerDescendants: родитель открыл доступ к чужой команде без участия';
+    n() <- n() + 1;
+    IF StoreTask.boardTaskScopeVisible(unrelated(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.managerOtherTeam: управляющий видит постороннюю команду';
+    n() <- n() + 1;
+    IF NOT StoreTask.projectRoleTeamCandidate(root(), projectTeamA(), currentUser())
+            OR NOT StoreTask.projectRoleTeamCandidate(root(), projectTeamC(), currentUser())
+            OR NOT StoreTask.projectRoleTeamCandidate(child(), projectTeamC(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.managerTeamChoice: неверный список команд для задачи/подзадачи';
+    n() <- n() + 1;
+    IF NOT StoreTask.boardAssignedTeamManager(root())
+            OR StoreTask.boardAssignedTeamManager(child()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.managerEmployeeTeam: управляющий может назначить сотрудника не своей команды';
+
+    StoreTask.role(memberA()) <- StoreTask.ProjectRole.member;
+    n() <- n() + 1;
+    IF NOT StoreTask.boardTaskScopeVisible(root(), currentUser())
+            OR StoreTask.boardTaskScopeVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.employeeScope: сотрудник видит чужую команду или не видит свою';
+    StoreTask.assignedTo(child()) <- employee();
+    n() <- n() + 1;
+    IF NOT StoreTask.boardTaskScopeVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.employeeAssigned: сотрудник не видит лично назначенную задачу';
+    StoreTask.assignedTo(child()) <- NULL;
+    StoreTask.author(child()) <- employee();
+    n() <- n() + 1;
+    IF NOT StoreTask.boardTaskScopeVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.employeeAuthorOtherTeam: автор не видит свою задачу другой команды';
+    StoreTask.author(child()) <- NULL;
+
+    StoreTask.role(memberA()) <- StoreTask.ProjectRole.observer;
+    StoreTask.role(memberB()) <- StoreTask.ProjectRole.observer;
+    n() <- n() + 1;
+    IF NOT StoreTask.projectMemberCanCreateBoardTask(project(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerCreate: участник проекта с ролью наблюдателя не может создавать задачи';
+
+    NEW observerCreated = StoreTask.Task {
+        observerCreatedTask() <- observerCreated;
+        StoreTask.onBoardCreate(observerCreated, board());
+        StoreTask.assignedTeam(observerCreated) <- teamC();
+    }
+    n() <- n() + 1;
+    IF NOT StoreTask.author(observerCreatedTask()) = employee()
+            OR NOT StoreTask.boardTaskScopeVisible(observerCreatedTask(), currentUser())
+            OR NOT StoreTask.taskVisible(observerCreatedTask()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerCreatedTask: задача, созданная наблюдателем, не записывает автора или не видна ему';
+
+    StoreTask.assignedTo(child()) <- NULL;
+    n() <- n() + 1;
+    IF StoreTask.boardTaskScopeVisible(root(), currentUser())
+            OR StoreTask.boardTaskScopeVisible(ownSecondTeam(), currentUser())
+            OR StoreTask.boardTaskScopeVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerAuthorOnly: наблюдатель видит задачу команды без авторства';
+    StoreTask.watcher(child(), employee()) <- TRUE;
+    n() <- n() + 1;
+    IF StoreTask.boardTaskScopeVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerWatcher: подписка открыла наблюдателю задачу, автором которой он не является';
+    n() <- n() + 1;
+    IF NOT StoreTask.boardTaskVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerWatcherVisible: подписанный наблюдатель не видит задачу проекта на канбане';
+    n() <- n() + 1;
+    IF NOT StoreTask.watcherCandidate(child(), employee()) OR StoreTask.watcherCandidate(child(), teamC()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.watcherCandidates: в наблюдатели не попадает сотрудник проекта или попадает подразделение';
+    StoreTask.assignedTeam(child()) <- NULL;
+    StoreTask.assignedTo(child()) <- employee();
+    n() <- n() + 1;
+    IF StoreTask.boardTaskScopeVisible(child(), currentUser())
+            OR NOT StoreTask.projectObserverForTask(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerAssigned: назначение открыло задачу без авторства';
+    StoreTask.assignedTo(child()) <- NULL;
+    StoreTask.assignedTeam(child()) <- teamC();
+    StoreTask.watcher(child(), employee()) <- NULL;
+    StoreTask.author(child()) <- teamA();
+    n() <- n() + 1;
+    IF StoreTask.boardTaskScopeVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerTeamAuthor: авторство команды ошибочно считается личным авторством';
+    StoreTask.author(child()) <- employee();
+    n() <- n() + 1;
+    IF NOT StoreTask.boardTaskScopeVisible(child(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerAuthorOtherTeam: наблюдатель не видит свою задачу другой команды';
+    StoreTask.createdOnBoard(child()) <- TRUE;
+    n() <- n() + 1;
+    IF StoreTask.taskCardReadOnly(child()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerCreateDraft: карточка новой задачи наблюдателя недоступна для заполнения';
+    n() <- n() + 1;
+    IF NOT StoreTask.employeeBoardTaskCreationActive(child()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerCreateForm: наблюдатель не видит компактную форму создания, как сотрудник';
+    StoreTask.createdOnBoard(child()) <- NULL;
+    StoreTask.author(child()) <- NULL;
+    StoreTask.watcher(child(), employee()) <- TRUE;
+    n() <- n() + 1;
+    IF NOT StoreTask.taskCardReadOnly(child()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerReadOnly: подписка дала право правки карточки';
+    n() <- n() + 1;
+    IF NOT StoreTask.canAttachFile(child()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerAttachFile: наблюдатель не может прикрепить файл к своей открытой задаче';
+    n() <- n() + 1;
+    IF NOT StoreTask.readonly(child()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.observerFileReadOnly: наблюдатель может править или удалять файлы задачи';
+
+    LOCAL singleProject = StoreTask.TaskProject();
+    LOCAL singleBoard = StoreTask.TaskBoard();
+    LOCAL singleTeam = StoreTask.TaskUnit();
+    LOCAL singleProjectTeam = StoreTask.ProjectTeam();
+    LOCAL singleMember = StoreTask.ProjectMember();
+    LOCAL singleTask = StoreTask.Task();
+    NEW pSingle = StoreTask.TaskProject {
+        singleProject() <- pSingle;
+        StoreTask.name(pSingle) <- 'ZZZ single team project';
+    }
+    NEW bSingle = StoreTask.TaskBoard {
+        singleBoard() <- bSingle;
+        StoreTask.project(bSingle) <- singleProject();
+        StoreTask.name(bSingle) <- 'ZZZ single team board';
+    }
+    NEW teamSingle = StoreTask.TaskUnit {
+        singleTeam() <- teamSingle;
+        StoreTask.unitId(teamSingle) <- 'ZZZ-role-single';
+        StoreTask.unitName(teamSingle) <- 'ZZZ role single';
+        StoreTask.member(teamSingle, currentUser()) <- TRUE;
+    }
+    NEW ptSingle = StoreTask.ProjectTeam {
+        singleProjectTeam() <- ptSingle;
+        StoreTask.project(ptSingle) <- singleProject();
+        StoreTask.team(ptSingle) <- singleTeam();
+    }
+    NEW pmSingle = StoreTask.ProjectMember {
+        singleMember() <- pmSingle;
+        StoreTask.projectTeam(pmSingle) <- singleProjectTeam();
+        StoreTask.employee(pmSingle) <- employee();
+        StoreTask.role(pmSingle) <- StoreTask.ProjectRole.member;
+    }
+    NEW created = StoreTask.Task {
+        singleTask() <- created;
+        StoreTask.onBoardCreate(created, singleBoard());
+    }
+    n() <- n() + 1;
+    IF NOT StoreTask.author(singleTask()) = employee() OR StoreTask.assignedTo(singleTask())
+            OR NOT StoreTask.assignedTeam(singleTask()) = singleTeam() THEN
+        fails() <- CONCAT '\n', fails(), 'U.autoAssignSingle: ожидались автор и единственная команда без исполнителя';
+    // Подстановка из AssignRule для пользователя без права назначения на форме task.
+    StoreTask.assignedTo(singleTask()) <- employee();
+    StoreTask.autoAssignee(singleTask()) <- employee();
+    StoreTask.clearBoardCreatorFallback(singleTask());
+    StoreTask.assignBoardRule(singleTask());
+    n() <- n() + 1;
+    IF StoreTask.assignedTo(singleTask()) OR StoreTask.autoAssignee(singleTask())
+            OR NOT StoreTask.assignedTeam(singleTask()) = singleTeam() THEN
+        fails() <- CONCAT '\n', fails(), 'U.autoAssignSingleAfterRule: без правила должна остаться только команда';
+    n() <- n() + 1;
+    IF NOT StoreTask.boardCanChooseTeam(singleTask())
+            OR NOT StoreTask.projectRoleTeamCandidate(singleTask(), singleProjectTeam(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.employeeSingleTeamChoice: сотрудник не может выбрать свою команду при создании';
+
+    StoreTask.role(singleMember()) <- StoreTask.ProjectRole.manager;
+    LOCAL managerTask = StoreTask.Task();
+    NEW managerCreated = StoreTask.Task {
+        managerTask() <- managerCreated;
+        StoreTask.onBoardCreate(managerCreated, singleBoard());
+    }
+    StoreTask.assignBoardRule(managerTask());
+    n() <- n() + 1;
+    IF StoreTask.assignedTo(managerTask()) OR StoreTask.assignedTeam(managerTask()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.autoAssignManager: не-сотрудник получил назначение по умолчанию';
+
+    StoreTask.role(memberA()) <- StoreTask.ProjectRole.member;
+    StoreTask.role(memberB()) <- StoreTask.ProjectRole.member;
+    LOCAL multiTask = StoreTask.Task();
+    NEW createdMulti = StoreTask.Task {
+        multiTask() <- createdMulti;
+        StoreTask.onBoardCreate(createdMulti, board());
+    }
+    n() <- n() + 1;
+    IF NOT StoreTask.author(multiTask()) = employee()
+            OR StoreTask.assignedTo(multiTask()) OR StoreTask.assignedTeam(multiTask()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.autoAssignMultiple: при нескольких командах исполнитель и команда должны быть пустыми';
+    n() <- n() + 1;
+    IF NOT StoreTask.projectRoleTeamCandidate(multiTask(), projectTeamA(), currentUser())
+            OR NOT StoreTask.projectRoleTeamCandidate(multiTask(), projectTeamB(), currentUser())
+            OR NOT StoreTask.projectRoleTeamCandidate(multiTask(), projectTeamC(), currentUser()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.employeeTeamChoice: сотруднику не предложены все команды проекта';
+    StoreTask.boardSessionCanAssignValue() <- TRUE;
+    n() <- n() + 1;
+    IF NOT StoreTask.taskCardAssigneeCandidate(multiTask(), employee())
+            OR StoreTask.taskCardAssigneeCandidate(multiTask(), teamA())
+            OR StoreTask.taskCardAssigneeCandidate(multiTask(),
+                StoreTask.performer(GROUP MAX CustomUser u IF login(u) = 'demo.user1')) THEN
+        fails() <- CONCAT '\n', fails(), 'U.cardCandidates: в списке должны быть только сотрудники проекта';
+    StoreTask.setBoardPerformer(multiTask(), employee());
+    StoreTask.boardSessionCanAssignValue() <- NULL;
+    StoreTask.clearBoardCreatorFallback(multiTask());
+    StoreTask.assignBoardRule(multiTask());
+    n() <- n() + 1;
+    IF NOT StoreTask.assignedTo(multiTask()) = employee() OR StoreTask.assignedTeam(multiTask())
+            OR StoreTask.nameAssigneeTeam(multiTask()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.manualSelf: при нескольких командах должно сохраниться только личное назначение';
+    StoreTask.setBoardTeam(multiTask(), projectTeamA());
+    n() <- n() + 1;
+    IF NOT (StoreTask.assignedTeam(multiTask()) = teamA()
+            AND StoreTask.assignedTo(multiTask()) = employee()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.selectTeam: при выборе команды потерян её сотрудник';
+    StoreTask.setBoardTeam(multiTask(), projectTeamB());
+    n() <- n() + 1;
+    IF NOT (StoreTask.assignedTeam(multiTask()) = teamB()
+            AND StoreTask.assignedTo(multiTask()) = employee()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.switchTeam: при переходе между своими командами исполнитель потерян';
+    StoreTask.boardSessionCanAssignValue() <- TRUE;
+    n() <- n() + 1;
+    IF NOT StoreTask.taskCardAssigneeCandidate(multiTask(), employee()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.selectedTeam: не предложен сотрудник выбранной команды';
+    StoreTask.setBoardTeam(multiTask(), projectTeamC());
+    n() <- n() + 1;
+    IF NOT StoreTask.assignedTeam(multiTask()) = teamC() OR StoreTask.assignedTo(multiTask()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.incompatibleTeam: при выборе чужой команды исполнитель не очищен';
+    n() <- n() + 1;
+    IF StoreTask.taskCardAssigneeCandidate(multiTask(), employee()) THEN
+        fails() <- CONCAT '\n', fails(), 'U.otherTeam: предложен сотрудник другой команды';
+}
+
+EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails();

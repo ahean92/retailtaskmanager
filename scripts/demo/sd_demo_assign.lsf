@@ -1,0 +1,299 @@
+// ===== Демо: автоматическое назначение исполнителя («Правила назначения», AssignRule) =====
+// Только для локального демо-стенда. Нужны sd_demo_seed.lsf (проект «Поддержка ИТ», команды) и
+// sd_demo_templates.lsf (шаблоны SD-POS, SD-WS, SD-SRV). Прогон:
+//   curl -u admin: -H "Content-Type: text/plain; charset=utf-8" --data-binary @scripts/demo/sd_demo_assign.lsf http://localhost:7651/eval/action
+//
+// Задачу ставит обычный пользователь (магазин), который не знает, кто что делает: выбирает объект,
+// тип и шаблон — исполнителя подставляет правило назначения (в карточке, при выборе объекта, типа,
+// шаблона). Правило: признак объекта (разрез) + тип и/или шаблон → конкретный исполнитель или роль
+// на объекте (человек, который на этом объекте за это отвечает).
+//
+// Что заводит:
+//   разрезы: REGION «Регион» (Минск, Гродно, Брест), FORMAT «Формат» (Магазин, Офис);
+//   роли на объекте: it «ИТ-инженер», director «Директор», sysadmin «Системный администратор»;
+//   пользователи (пароль = логину; существующим пароль не меняется):
+//     sd.pavel  Павел Новик        — выездной инженер, Гродно (первая линия);
+//     sd.maria  Мария Ковальчук    — выездной инженер, Брест (первая линия);
+//     dir.andrey   Андрей Лис      — директор магазинов в Минске;
+//     dir.tatiana  Татьяна Гром    — директор магазинов в Гродно и Бресте;
+//     shop.uruchye Марина Белова   — старший кассир «Уручье», ставит задачи (без права назначать);
+//     shop.grodno  Светлана Жук    — старший кассир «Гродно, Центр», ставит задачи (без права назначать);
+//   объекты (Справочники → Объекты проверки), с разрезами и ответственными по ролям:
+//     SD-SHOP-01 Магазин «Уручье»        Минск/Магазин   ИТ-инженер Алексей Морозов, директор Андрей Лис
+//       SD-POS-01 Касса №1 «Уручье» (внутри магазина)
+//     SD-SHOP-02 Магазин «Малиновка»     Минск/Магазин   ИТ-инженер Ольга Кузнецова, директор Андрей Лис
+//     SD-SHOP-03 Магазин «Гродно, Центр» Гродно/Магазин  ИТ-инженер Павел Новик, директор Татьяна Гром
+//       SD-POS-03 Касса №1 «Гродно, Центр»
+//     SD-SHOP-04 Магазин «Брест, Восток» Брест/Магазин   ИТ-инженер Мария Ковальчук, директор Татьяна Гром
+//     SD-OFFICE  Головной офис           Минск/Офис      сисадмин Дмитрий Волков
+//       SD-SRV-01 Серверная (внутри офиса)
+//   правила назначения:
+//     1. Формат = Магазин, шаблон «Выезд: диагностика кассы»     → роль «ИТ-инженер» (свой у каждого магазина;
+//        sd_demo_team_assign перебивает её командой «Вторая линия» для этого шаблона)
+//     2. Формат = Магазин, шаблон «Подключение рабочего места»   → роль «ИТ-инженер»; подзадачи правила:
+//        1) «Проверить рабочее место и сеть» — ИТ-инженер объекта;
+//        2) «Настроить учётку и доступ в систему» — команда «Вторая линия», начать после 1;
+//        3) «Сообщить руководителю магазина о результате» — поручение, директор объекта, начать после 2
+//     3. Формат = Офис,    шаблон «Ежедневная проверка серверной» → роль «Системный администратор»
+//     4. Формат = Офис,    шаблон «Подключение рабочего места»   → Ольга Кузнецова (конкретный человек)
+//     5. Формат = Магазин, тип «Поручение»                       → роль «Директор»
+//     6. Регион = Гродно,  тип «Поручение»                       → Павел Новик (человек важнее роли:
+//        в Гродно поручение уходит инженеру, а не директору)
+//   7 задач на доске «Обращения» от имени магазинов — исполнитель поставлен теми же правилами;
+//   у задачи 2 — три подзадачи по правилу 2 (сроки 1, 2 и 3 дня), срок самой задачи — 4 дня.
+//
+// Повторный прогон: правила по этим разрезам и задачи по этим объектам пересоздаются; объекты,
+// роли, разрезы, пользователи заводятся, только если их нет (ответственные и разрезы — обновляются).
+
+// --- очистка прошлого прогона ---
+DELETE StoreTask.Task ot WHERE left(StoreTask.assetId(StoreTask.checkObject(ot)), 3) = 'SD-';
+DELETE StoreTask.AssignRule ar WHERE StoreTask.id[StoreTask.ObjectDimension](StoreTask.dimension(ar)) = 'REGION'
+    OR StoreTask.id[StoreTask.ObjectDimension](StoreTask.dimension(ar)) = 'FORMAT';
+
+// --- разрезы ---
+IF NOT StoreTask.objectDimension('REGION') THEN NEW d = StoreTask.ObjectDimension {
+    StoreTask.id[StoreTask.ObjectDimension](d) <- 'REGION'; StoreTask.name[StoreTask.ObjectDimension](d) <- 'Регион'; }
+IF NOT StoreTask.objectDimension('FORMAT') THEN NEW d = StoreTask.ObjectDimension {
+    StoreTask.id[StoreTask.ObjectDimension](d) <- 'FORMAT'; StoreTask.name[StoreTask.ObjectDimension](d) <- 'Формат'; }
+
+// --- роли на объекте ---
+IF NOT StoreTask.objectRole('it') THEN NEW r = StoreTask.ObjectRole {
+    StoreTask.id[StoreTask.ObjectRole](r) <- 'it'; StoreTask.name[StoreTask.ObjectRole](r) <- 'ИТ-инженер'; }
+IF NOT StoreTask.objectRole('director') THEN NEW r = StoreTask.ObjectRole {
+    StoreTask.id[StoreTask.ObjectRole](r) <- 'director'; StoreTask.name[StoreTask.ObjectRole](r) <- 'Директор'; }
+IF NOT StoreTask.objectRole('sysadmin') THEN NEW r = StoreTask.ObjectRole {
+    StoreTask.id[StoreTask.ObjectRole](r) <- 'sysadmin'; StoreTask.name[StoreTask.ObjectRole](r) <- 'Системный администратор'; }
+
+// --- пользователи ---
+LOCAL agentRole = UserRole ();
+agentRole() <- GROUP MAX UserRole r IF Security.sid(r) = 'sdAgent';
+LOCAL defaultRole = UserRole ();
+defaultRole() <- GROUP MAX UserRole r IF Security.sid(r) = 'default';
+
+LOCAL ulogin = STRING (INTEGER);
+LOCAL ufirst = STRING (INTEGER);
+LOCAL ulast = STRING (INTEGER);
+ulogin(1) <- 'sd.pavel';     ufirst(1) <- 'Павел';    ulast(1) <- 'Новик';
+ulogin(2) <- 'sd.maria';     ufirst(2) <- 'Мария';    ulast(2) <- 'Ковальчук';
+ulogin(3) <- 'dir.andrey';   ufirst(3) <- 'Андрей';   ulast(3) <- 'Лис';
+ulogin(4) <- 'dir.tatiana';  ufirst(4) <- 'Татьяна';  ulast(4) <- 'Гром';
+ulogin(5) <- 'shop.uruchye'; ufirst(5) <- 'Марина';   ulast(5) <- 'Белова';
+ulogin(6) <- 'shop.grodno';  ufirst(6) <- 'Светлана'; ulast(6) <- 'Жук';
+
+LOCAL created = BOOLEAN (CustomUser);
+FOR ulogin(INTEGER i) AND NOT (GROUP SUM 1 IF Authentication.login(CustomUser cu) = ulogin(i))
+        NEW u = CustomUser DO {
+    Authentication.login(u) <- ulogin(i);
+    Authentication.firstName(u) <- ufirst(i);
+    Authentication.lastName(u) <- ulast(i);
+    created(u) <- TRUE;
+}
+LOCAL NESTED usr = CustomUser (STRING);
+FOR Authentication.login(CustomUser cu) DO usr(Authentication.login(cu)) <- cu;
+// пароль и роль — только новым: пароли существующих пользователь мог сменить
+FOR created(CustomUser u) DO {
+    setSHA256Password(u, Authentication.login(u));
+    mainRole[User](u) <- IF left(Authentication.login(u), 3) = 'sd.' THEN agentRole() ELSE defaultRole();
+}
+StoreTask.member(StoreTask.taskUnit('SD-L1'), usr('sd.pavel')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('SD-L1'), usr('sd.maria')) <- TRUE;
+
+// доску видно по строке ProjectMember (участник команды проекта), членство в TaskUnit нужно для назначения
+IF NOT StoreTask.taskUnit('SD-STORE') THEN NEW un = StoreTask.TaskUnit { StoreTask.unitId(un) <- 'SD-STORE'; StoreTask.unitName(un) <- 'Магазины и директора'; }
+StoreTask.member(StoreTask.taskUnit('SD-STORE'), usr('dir.andrey')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('SD-STORE'), usr('dir.tatiana')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('SD-STORE'), usr('shop.uruchye')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('SD-STORE'), usr('shop.grodno')) <- TRUE;
+
+LOCAL project = StoreTask.TaskProject ();
+project() <- GROUP MAX StoreTask.TaskProject p IF StoreTask.name[StoreTask.TaskProject](p) = 'Поддержка ИТ';
+
+LOCAL storeTeam = StoreTask.ProjectTeam ();
+IF project() AND NOT (GROUP SUM 1 IF StoreTask.project(StoreTask.ProjectTeam mt) = project() AND StoreTask.team(mt) = StoreTask.taskUnit('SD-STORE')) THEN NEW pt = StoreTask.ProjectTeam { StoreTask.project(pt) <- project(); StoreTask.team(pt) <- StoreTask.taskUnit('SD-STORE'); }
+storeTeam() <- GROUP MAX StoreTask.ProjectTeam pt IF StoreTask.project(pt) = project() AND StoreTask.team(pt) = StoreTask.taskUnit('SD-STORE');
+FOR ulogin(INTEGER i) AND (ulogin(i) = 'dir.andrey' OR ulogin(i) = 'dir.tatiana' OR ulogin(i) = 'shop.uruchye' OR ulogin(i) = 'shop.grodno') AND storeTeam()
+        AND NOT (GROUP SUM 1 IF StoreTask.projectTeam(StoreTask.ProjectMember mm) = storeTeam() AND StoreTask.employee(mm) = StoreTask.performer(usr(ulogin(i))))
+        NEW pm = StoreTask.ProjectMember DO {
+    StoreTask.projectTeam(pm) <- storeTeam();
+    StoreTask.employee(pm) <- StoreTask.performer(usr(ulogin(i)));
+    StoreTask.role(pm) <- StoreTask.ProjectRole.member;
+}
+
+LOCAL l1Team = StoreTask.ProjectTeam ();
+l1Team() <- GROUP MAX StoreTask.ProjectTeam pt IF StoreTask.project(pt) = project() AND StoreTask.team(pt) = StoreTask.taskUnit('SD-L1');
+FOR ulogin(INTEGER i) AND (ulogin(i) = 'sd.pavel' OR ulogin(i) = 'sd.maria') AND l1Team()
+        AND NOT (GROUP SUM 1 IF StoreTask.projectTeam(StoreTask.ProjectMember mm) = l1Team() AND StoreTask.employee(mm) = StoreTask.performer(usr(ulogin(i))))
+        NEW pm = StoreTask.ProjectMember DO {
+    StoreTask.projectTeam(pm) <- l1Team();
+    StoreTask.employee(pm) <- StoreTask.performer(usr(ulogin(i)));
+    StoreTask.role(pm) <- StoreTask.ProjectRole.member;
+}
+
+// --- объекты ---
+LOCAL aid = STRING (INTEGER);
+LOCAL aname = STRING (INTEGER);
+LOCAL aparent = STRING (INTEGER);
+LOCAL aregion = STRING (INTEGER);
+LOCAL aformat = STRING (INTEGER);
+LOCAL ait = STRING (INTEGER);
+LOCAL adir = STRING (INTEGER);
+LOCAL asys = STRING (INTEGER);
+LOCAL aaddr = STRING (INTEGER);
+LOCAL alat = DOUBLE (INTEGER);
+LOCAL alon = DOUBLE (INTEGER);
+aid(1) <- 'SD-SHOP-01'; aname(1) <- 'Магазин «Уручье»';         aregion(1) <- 'Минск';  aformat(1) <- 'Магазин'; ait(1) <- 'sd.alex';  adir(1) <- 'dir.andrey';
+aid(2) <- 'SD-POS-01';  aname(2) <- 'Касса №1 «Уручье»';        aregion(2) <- 'Минск';  aformat(2) <- 'Магазин'; aparent(2) <- 'SD-SHOP-01';
+aid(3) <- 'SD-SHOP-02'; aname(3) <- 'Магазин «Малиновка»';      aregion(3) <- 'Минск';  aformat(3) <- 'Магазин'; ait(3) <- 'sd.olga';  adir(3) <- 'dir.andrey';
+aid(4) <- 'SD-SHOP-03'; aname(4) <- 'Магазин «Гродно, Центр»';  aregion(4) <- 'Гродно'; aformat(4) <- 'Магазин'; ait(4) <- 'sd.pavel'; adir(4) <- 'dir.tatiana';
+aid(5) <- 'SD-POS-03';  aname(5) <- 'Касса №1 «Гродно, Центр»'; aregion(5) <- 'Гродно'; aformat(5) <- 'Магазин'; aparent(5) <- 'SD-SHOP-03';
+aid(6) <- 'SD-SHOP-04'; aname(6) <- 'Магазин «Брест, Восток»';  aregion(6) <- 'Брест';  aformat(6) <- 'Магазин'; ait(6) <- 'sd.maria'; adir(6) <- 'dir.tatiana';
+aid(7) <- 'SD-OFFICE';  aname(7) <- 'Головной офис';            aregion(7) <- 'Минск';  aformat(7) <- 'Офис';    asys(7) <- 'sd.dmitry';
+aid(8) <- 'SD-SRV-01';  aname(8) <- 'Серверная';                aregion(8) <- 'Минск';  aformat(8) <- 'Офис';    aparent(8) <- 'SD-OFFICE';
+
+// адрес и координаты — у магазинов и офиса: это «расположение» (CheckObject.site), от него касса и
+// серверная берут ответственных по ролям (ObjectRole.anyPerson)
+aaddr(1) <- 'Минск, ул. Ложинская, 5';     alat(1) <- 53.9452; alon(1) <- 27.6874;
+aaddr(3) <- 'Минск, пр. Дзержинского, 104'; alat(3) <- 53.8512; alon(3) <- 27.4741;
+aaddr(4) <- 'Гродно, ул. Советская, 12';   alat(4) <- 53.6771; alon(4) <- 23.8295;
+aaddr(6) <- 'Брест, ул. Московская, 210';  alat(6) <- 52.1031; alon(6) <- 23.7632;
+aaddr(7) <- 'Минск, пр. Независимости, 58'; alat(7) <- 53.9023; alon(7) <- 27.5615;
+
+FOR aid(INTEGER i) AND NOT StoreTask.checkAsset(aid(i)) NEW a = StoreTask.CheckAsset DO
+    StoreTask.assetId(a) <- aid(i);
+FOR aid(INTEGER i) AND StoreTask.CheckAsset a = StoreTask.checkAsset(aid(i)) DO {
+    StoreTask.assetName(a) <- aname(i);
+    StoreTask.parentObject(a) <- StoreTask.checkAsset(aparent(i));
+    StoreTask.assetAddress(a) <- aaddr(i);
+    StoreTask.assetLatitude(a) <- alat(i);
+    StoreTask.assetLongitude(a) <- alon(i);
+    // разрез и на кассе: правило сверяет разрез самого объекта задачи, по дереву не наследует
+    StoreTask.dimensionData(a, StoreTask.objectDimension('REGION')) <- aregion(i);
+    StoreTask.dimensionData(a, StoreTask.objectDimension('FORMAT')) <- aformat(i);
+    // роли — на магазине и офисе; касса и серверная берут их от своего объекта (ObjectRole.anyPerson)
+    StoreTask.responsibleData(a, StoreTask.objectRole('it')) <- usr(ait(i));
+    StoreTask.responsibleData(a, StoreTask.objectRole('director')) <- usr(adir(i));
+    StoreTask.responsibleData(a, StoreTask.objectRole('sysadmin')) <- usr(asys(i));
+}
+
+// --- правила назначения ---
+LOCAL rdim = STRING (INTEGER);
+LOCAL rval = STRING (INTEGER);
+LOCAL rtype = STRING (INTEGER);
+LOCAL rtpl = STRING (INTEGER);
+LOCAL rrole = STRING (INTEGER);
+LOCAL rperf = STRING (INTEGER);
+LOCAL rrank = INTEGER (INTEGER);
+rdim(1) <- 'FORMAT'; rval(1) <- 'Магазин'; rtpl(1) <- 'SD-POS';  rrole(1) <- 'it';
+rdim(2) <- 'FORMAT'; rval(2) <- 'Магазин'; rtpl(2) <- 'SD-WS';   rrole(2) <- 'it';
+rdim(3) <- 'FORMAT'; rval(3) <- 'Офис';    rtpl(3) <- 'SD-SRV';  rrole(3) <- 'sysadmin';
+rdim(4) <- 'FORMAT'; rval(4) <- 'Офис';    rtpl(4) <- 'SD-WS';   rperf(4) <- 'sd.olga';
+rdim(5) <- 'FORMAT'; rval(5) <- 'Магазин'; rtype(5) <- 'issue';  rrole(5) <- 'director';
+rdim(6) <- 'REGION'; rval(6) <- 'Гродно';  rtype(6) <- 'issue';  rperf(6) <- 'sd.pavel'; rrank(6) <- 10;
+
+LOCAL ruleRef = StoreTask.AssignRule (INTEGER);
+FOR rdim(INTEGER i) NEW r = StoreTask.AssignRule DO {
+    StoreTask.dimension(r) <- StoreTask.objectDimension(rdim(i));
+    StoreTask.value[StoreTask.AssignRule](r) <- rval(i);
+    StoreTask.type[StoreTask.AssignRule](r) <- StoreTask.taskType(rtype(i));
+    StoreTask.template[StoreTask.AssignRule](r) <- StoreTask.template(rtpl(i));
+    StoreTask.role[StoreTask.AssignRule](r) <- StoreTask.objectRole(rrole(i));
+    StoreTask.performer[StoreTask.AssignRule](r) <- usr(rperf(i));
+    StoreTask.rank[StoreTask.AssignRule](r) <- rrank(i);
+    ruleRef(i) <- r;
+}
+
+APPLY;
+
+// --- подзадачи правила 2: у каждой свой признак исполнителя (роль на объекте или команда) ---
+LOCAL subRef = StoreTask.AssignRuleSubtask (INTEGER);
+NEW s1 = StoreTask.AssignRuleSubtask {
+    StoreTask.rule[StoreTask.AssignRuleSubtask](s1) <- ruleRef(2);
+    StoreTask.index[StoreTask.AssignRuleSubtask](s1) <- 1;
+    StoreTask.name[StoreTask.AssignRuleSubtask](s1) <- 'Проверить рабочее место и сеть';
+    StoreTask.deadlineDays[StoreTask.AssignRuleSubtask](s1) <- 1;
+    StoreTask.assignByRole[StoreTask.AssignRuleSubtask](s1) <- StoreTask.objectRole('it');
+    subRef(1) <- s1;
+}
+NEW s2 = StoreTask.AssignRuleSubtask {
+    StoreTask.rule[StoreTask.AssignRuleSubtask](s2) <- ruleRef(2);
+    StoreTask.index[StoreTask.AssignRuleSubtask](s2) <- 2;
+    StoreTask.name[StoreTask.AssignRuleSubtask](s2) <- 'Настроить учётку и доступ в систему';
+    StoreTask.deadlineDays[StoreTask.AssignRuleSubtask](s2) <- 2;
+    StoreTask.assignedTo[StoreTask.AssignRuleSubtask](s2) <- StoreTask.taskUnit('SD-L2');
+    StoreTask.dependsOn[StoreTask.AssignRuleSubtask](s2) <- subRef(1);
+    subRef(2) <- s2;
+}
+NEW s3 = StoreTask.AssignRuleSubtask {
+    StoreTask.rule[StoreTask.AssignRuleSubtask](s3) <- ruleRef(2);
+    StoreTask.index[StoreTask.AssignRuleSubtask](s3) <- 3;
+    StoreTask.name[StoreTask.AssignRuleSubtask](s3) <- 'Сообщить руководителю магазина о результате';
+    StoreTask.type[StoreTask.AssignRuleSubtask](s3) <- StoreTask.taskType('issue');
+    StoreTask.deadlineDays[StoreTask.AssignRuleSubtask](s3) <- 3;
+    StoreTask.assignByRole[StoreTask.AssignRuleSubtask](s3) <- StoreTask.objectRole('director');
+    StoreTask.dependsOn[StoreTask.AssignRuleSubtask](s3) <- subRef(2);
+}
+
+APPLY;
+
+// --- задачи от магазинов: исполнитель — по правилам (то же assignByRule, что в карточке) ---
+LOCAL board = StoreTask.TaskBoard ();
+board() <- GROUP MAX StoreTask.TaskBoard b IF StoreTask.name[StoreTask.TaskBoard](b) = 'Обращения'
+    AND StoreTask.name[StoreTask.TaskProject](StoreTask.project(b)) = 'Поддержка ИТ';
+
+LOCAL NESTED nm = STRING (INTEGER);
+LOCAL ty = STRING (INTEGER);
+LOCAL tt = STRING (INTEGER);
+LOCAL NESTED obj = STRING (INTEGER);
+LOCAL NESTED au = STRING (INTEGER);
+LOCAL dl = INTEGER (INTEGER);
+nm(1) <- 'Касса №1 не печатает чек';               ty(1) <- 'form';      tt(1) <- 'SD-POS'; obj(1) <- 'SD-POS-01';  au(1) <- 'shop.uruchye'; dl(1) <- 1;
+nm(2) <- 'Новый кассир: завести рабочее место';    ty(2) <- 'form';      tt(2) <- 'SD-WS';  obj(2) <- 'SD-SHOP-02'; au(2) <- 'shop.uruchye'; dl(2) <- 4;
+nm(3) <- 'Касса зависает при оплате картой';       ty(3) <- 'form';      tt(3) <- 'SD-POS'; obj(3) <- 'SD-POS-03';  au(3) <- 'shop.grodno';  dl(3) <- 1;
+nm(4) <- 'Не работает интернет в торговом зале';   ty(4) <- 'issue';                        obj(4) <- 'SD-SHOP-03'; au(4) <- 'shop.grodno';  dl(4) <- 0;
+nm(5) <- 'Заменить вывеску режима работы';         ty(5) <- 'issue';                        obj(5) <- 'SD-SHOP-01'; au(5) <- 'shop.uruchye'; dl(5) <- 5;
+nm(6) <- 'Ежедневная проверка серверной офиса';    ty(6) <- 'checklist'; tt(6) <- 'SD-SRV'; obj(6) <- 'SD-SRV-01';  au(6) <- 'sd.lead';      dl(6) <- 0;
+nm(7) <- 'Рабочее место для нового бухгалтера';    ty(7) <- 'form';      tt(7) <- 'SD-WS';  obj(7) <- 'SD-OFFICE';  au(7) <- 'sd.lead';      dl(7) <- 3;
+
+LOCAL taskRef = StoreTask.Task (INTEGER);
+FOR nm(INTEGER i) AND board() NEW t = StoreTask.Task DO {
+    StoreTask.name(t) <- nm(i);
+    StoreTask.type(t) <- StoreTask.taskType(ty(i));
+    StoreTask.template[StoreTask.Task](t) <- StoreTask.template(tt(i));
+    StoreTask.checkObject(t) <- StoreTask.checkAsset(obj(i));
+    StoreTask.board(t) <- board();
+    StoreTask.autoStatus(t) <- TRUE;
+    StoreTask.status(t) <- StoreTask.taskStatus('new');
+    StoreTask.priority(t) <- StoreTask.taskPriority('normal');
+    StoreTask.author(t) <- usr(au(i));
+    StoreTask.start(t) <- currentDate();
+    StoreTask.deadline(t) <- sum(currentDate(), dl(i));
+    StoreTask.assignedTo(t) <- StoreTask.ruleAssignee(t);
+    taskRef(i) <- t;
+}
+
+APPLY;
+
+// автор — ещё раз после сохранения, на случай если событие создания (StoreTaskCore: автор новой
+// задачи — текущий исполнитель) успело поставить того, кто запустил скрипт
+FOR taskRef(INTEGER i) DO
+    StoreTask.author(taskRef(i)) <- usr(au(i));
+
+APPLY;
+
+// подзадачи корневых задач — по правилам (то же syncAssignmentRuleSubtasks, что в карточке при сохранении)
+FOR taskRef(INTEGER i) AND NOT StoreTask.parentTask(taskRef(i)) DO
+    StoreTask.syncAssignmentRuleSubtasks(taskRef(i));
+
+APPLY;
+
+// автор подзадачи — автор родительской задачи (как у корневых: создание ставит автором того, кто запустил скрипт)
+FOR StoreTask.Task c IS StoreTask.Task AND StoreTask.parentTask(c)
+        AND left(StoreTask.assetId(StoreTask.checkObject(c)), 3) = 'SD-' DO
+    StoreTask.author(c) <- StoreTask.author(StoreTask.parentTask(c));
+
+APPLY;
+
+EXPORT JSON FROM task = StoreTask.idName(StoreTask.Task t), parent = StoreTask.idName(StoreTask.parentTask(t)),
+    object = StoreTask.nameObject(t), template = (OVERRIDE StoreTask.nameTemplate(t), StoreTask.nameType(t)),
+    author = StoreTask.nameAuthor(t), assignee = StoreTask.nameAssignedTo(t)
+WHERE left(StoreTask.assetId(StoreTask.checkObject(t)), 3) = 'SD-';

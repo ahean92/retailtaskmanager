@@ -1,0 +1,22 @@
+// sd_demo_numbers.lsf — нумератор задач и номера уже заведённым задачам (демо-база).
+// Нумератор (StoreTaskNumerator, серия ST, 6 знаков) заводит штатное «загрузить нумераторы по
+// умолчанию»; на базе, где его не нажимали, у задач нет номеров (#ST… в названиях, ключ телефона).
+// Задачам без номера номер даётся по порядку создания тем же действием, что у события нумератора.
+// Повторный запуск безвреден: нумератор не дублируется, задачи с номером не трогаются.
+// Запуск: curl -s -u admin: -H "Content-Type: text/plain; charset=utf-8" \
+//   --data-binary @scripts/demo/sd_demo_numbers.lsf http://localhost:7651/eval/action
+loadDefaultNumerators();
+
+FOR StoreTask.Task t IS StoreTask.Task AND NOT StoreTask.id(t) ORDER t DO
+    StoreTask.assignIdTask(t);
+
+APPLY;
+
+EXPORT JSON FROM
+    numerator = StoreTask.nameNumeratorTask(),
+    next = curStringValue(StoreTask.numeratorTask()),
+    total = (GROUP SUM 1 IF StoreTask.Task t1 IS StoreTask.Task),
+    noId = (GROUP SUM 1 IF StoreTask.Task t2 IS StoreTask.Task AND NOT StoreTask.id(t2)),
+    first = (GROUP MIN StoreTask.id(StoreTask.Task t3)),
+    last = (GROUP MAX StoreTask.id(StoreTask.Task t4)),
+    applyError = applyMessage();

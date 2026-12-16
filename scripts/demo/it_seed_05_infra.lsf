@@ -1,0 +1,271 @@
+// ===== Демо-база: проект «Развитие инфраструктуры» — у каждой команды свой управляющий =====
+// Пятый шаг цепочки (после it_seed_04_tasks.lsf и sd_demo_numbers.lsf; прогоняет run-it-demo.ps1).
+// Отличие от проекта «ИТ-поддержка», где всеми командами управляет it.lead: здесь в каждой
+// команде проекта — СВОЙ управляющий (ProjectMember.role = manager на своей ProjectTeam).
+// Управляющие — технические специалисты, которые в «ИТ-поддержке» рядовые сотрудники: роль
+// управляющего — роль в проекте, а не глобальная привилегия. Модель различает это самим составом
+// ProjectMember (managesTeam, TaskBoardAccess: управляющий ведёт состав и задачи ТОЛЬКО своей
+// команды) — своего кода не нужно. Только для локального демо-стенда.
+//
+// Что заводит:
+//   роль-право «Руководитель команды ИТ» (infraLead) — переназначать задачи своей команды;
+//     назначается ДОПОЛНИТЕЛЬНОЙ ролью (Security.in: has = in OR mainRole, наследования ролей
+//     в 6.2 нет) четырём управляющим — права роли «ИТ-поддержка: сотрудник» при этом сохраняются;
+//   проект «Развитие инфраструктуры», доска «План работ» (колонки «Бэклог», «В работе»,
+//     «На согласовании», «Готово»);
+//   команды проекта и их управляющие (it.lead — участник, но НЕ управляющий):
+//     IT-SA  «Системные администраторы»         — управляющий Дмитрий Орлов;  сотрудник Ольга Кузнецова;
+//     IT-HW  «Установка и ремонт оборудования»  — управляющий Роман Волков;   сотрудник Павел Морозов;
+//     IT-L1  «Первая линия»                     — управляющий Анна Лебедева;   сотрудник Максим Новик;
+//     IT-NET «Сетевая инфраструктура» (новая)   — управляющий Максим Новик;   сотрудник Ольга Кузнецова;
+//   9 задач на доске: часть назначена командам, часть лично; 3 правила назначения с областью
+//     действия ТОЛЬКО этот проект (по шаблону / типу → команда проекта).
+// Повторный прогон пересоздаёт проект, его задачи и правила; роль, команда, права заводятся,
+// только если их нет. Проект «ИТ-поддержка» не трогается.
+
+// --- очистка прошлого прогона ---
+DELETE StoreTask.Task ot WHERE StoreTask.name[StoreTask.TaskProject](StoreTask.project(StoreTask.board(ot))) = 'Развитие инфраструктуры';
+DELETE StoreTask.TaskProject op WHERE StoreTask.name[StoreTask.TaskProject](op) = 'Развитие инфраструктуры';
+DELETE StoreTask.AssignRule ar WHERE StoreTask.performer(ar) IS StoreTask.TaskUnit
+    AND left(StoreTask.unitId(StoreTask.performer(ar)), 3) = 'IT-'
+    AND NOT StoreTask.value[StoreTask.AssignRule](ar)
+    AND (GROUP SUM 1 IF StoreTask.assignRuleProject(ar, StoreTask.TaskProject p)
+        AND StoreTask.name[StoreTask.TaskProject](p) = 'Развитие инфраструктуры');
+
+// --- роль-право «Руководитель команды ИТ» ---
+IF NOT (GROUP SUM 1 IF Security.sid(UserRole r) = 'infraLead') THEN
+    NEW r = UserRole {
+        Security.sid(r) <- 'infraLead';
+        Security.name[UserRole](r) <- 'Руководитель команды ИТ';
+    }
+LOCAL NESTED leadRole = UserRole ();
+leadRole() <- GROUP MAX UserRole r IF Security.sid(r) = 'infraLead';
+StoreTask.leadTeam(leadRole()) <- TRUE;
+
+// --- новая команда «Сетевая инфраструктура» ---
+IF NOT StoreTask.taskUnit('IT-NET') THEN NEW un = StoreTask.TaskUnit { StoreTask.unitId(un) <- 'IT-NET'; StoreTask.unitName(un) <- 'Сетевая инфраструктура'; }
+
+LOCAL NESTED usr = CustomUser (STRING);
+FOR Authentication.login(CustomUser cu) DO usr(Authentication.login(cu)) <- cu;
+
+// Максим Новик — сотрудник новой команды (в «ИТ-поддержке» он в первой линии, составы не конфликтуют)
+StoreTask.member(StoreTask.taskUnit('IT-NET'), usr('it.maxim')) <- TRUE;
+StoreTask.member(StoreTask.taskUnit('IT-NET'), usr('it.olga')) <- TRUE;
+
+// --- проект, команды с управляющими, доска ---
+LOCAL NESTED brd = StoreTask.TaskBoard (INTEGER);
+// ссылка на проект: нужна в правилах (область действия) и в итоговом отчёте
+LOCAL NESTED project = StoreTask.TaskProject ();
+NEW p = StoreTask.TaskProject {
+    project() <- p;
+    StoreTask.name[StoreTask.TaskProject](p) <- 'Развитие инфраструктуры';
+    StoreTask.sortingOrder[StoreTask.TaskProject](p) <- 20;
+    NEW pt1 = StoreTask.ProjectTeam {
+        StoreTask.project(pt1) <- p;
+        StoreTask.team(pt1) <- StoreTask.taskUnit('IT-SA');
+        NEW m1 = StoreTask.ProjectMember { StoreTask.projectTeam(m1) <- pt1; StoreTask.employee(m1) <- StoreTask.performer(usr('it.dmitry')); StoreTask.role(m1) <- StoreTask.ProjectRole.manager; }
+        NEW m2 = StoreTask.ProjectMember { StoreTask.projectTeam(m2) <- pt1; StoreTask.employee(m2) <- StoreTask.performer(usr('it.olga'));  StoreTask.role(m2) <- StoreTask.ProjectRole.member; }
+        NEW m3 = StoreTask.ProjectMember { StoreTask.projectTeam(m3) <- pt1; StoreTask.employee(m3) <- StoreTask.performer(usr('it.lead'));   StoreTask.role(m3) <- StoreTask.ProjectRole.member; }
+    }
+    NEW pt2 = StoreTask.ProjectTeam {
+        StoreTask.project(pt2) <- p;
+        StoreTask.team(pt2) <- StoreTask.taskUnit('IT-HW');
+        NEW m4 = StoreTask.ProjectMember { StoreTask.projectTeam(m4) <- pt2; StoreTask.employee(m4) <- StoreTask.performer(usr('it.roman')); StoreTask.role(m4) <- StoreTask.ProjectRole.manager; }
+        NEW m5 = StoreTask.ProjectMember { StoreTask.projectTeam(m5) <- pt2; StoreTask.employee(m5) <- StoreTask.performer(usr('it.pavel')); StoreTask.role(m5) <- StoreTask.ProjectRole.member; }
+        NEW m6 = StoreTask.ProjectMember { StoreTask.projectTeam(m6) <- pt2; StoreTask.employee(m6) <- StoreTask.performer(usr('it.lead'));  StoreTask.role(m6) <- StoreTask.ProjectRole.member; }
+    }
+    NEW pt3 = StoreTask.ProjectTeam {
+        StoreTask.project(pt3) <- p;
+        StoreTask.team(pt3) <- StoreTask.taskUnit('IT-L1');
+        NEW m7 = StoreTask.ProjectMember { StoreTask.projectTeam(m7) <- pt3; StoreTask.employee(m7) <- StoreTask.performer(usr('it.anna'));  StoreTask.role(m7) <- StoreTask.ProjectRole.manager; }
+        NEW m8 = StoreTask.ProjectMember { StoreTask.projectTeam(m8) <- pt3; StoreTask.employee(m8) <- StoreTask.performer(usr('it.maxim')); StoreTask.role(m8) <- StoreTask.ProjectRole.member; }
+        NEW m9 = StoreTask.ProjectMember { StoreTask.projectTeam(m9) <- pt3; StoreTask.employee(m9) <- StoreTask.performer(usr('it.lead'));  StoreTask.role(m9) <- StoreTask.ProjectRole.member; }
+    }
+    NEW pt4 = StoreTask.ProjectTeam {
+        StoreTask.project(pt4) <- p;
+        StoreTask.team(pt4) <- StoreTask.taskUnit('IT-NET');
+        NEW m10 = StoreTask.ProjectMember { StoreTask.projectTeam(m10) <- pt4; StoreTask.employee(m10) <- StoreTask.performer(usr('it.maxim')); StoreTask.role(m10) <- StoreTask.ProjectRole.manager; }
+        NEW m11 = StoreTask.ProjectMember { StoreTask.projectTeam(m11) <- pt4; StoreTask.employee(m11) <- StoreTask.performer(usr('it.olga'));  StoreTask.role(m11) <- StoreTask.ProjectRole.member; }
+        NEW m12 = StoreTask.ProjectMember { StoreTask.projectTeam(m12) <- pt4; StoreTask.employee(m12) <- StoreTask.performer(usr('it.lead'));  StoreTask.role(m12) <- StoreTask.ProjectRole.member; }
+    }
+    NEW b = StoreTask.TaskBoard {
+        brd(1) <- b;
+        StoreTask.project(b) <- p;
+        StoreTask.name[StoreTask.TaskBoard](b) <- 'План работ';
+        StoreTask.sortingOrder[StoreTask.TaskBoard](b) <- 1;
+    }
+}
+FOR brd(INTEGER i) DO StoreTask.createColumns(brd(i));
+
+// --- колонки ---
+LOCAL colOf = StoreTask.BoardColumn (INTEGER, STRING);
+FOR brd(INTEGER i) AND StoreTask.board(StoreTask.BoardColumn c) = brd(i) DO
+    colOf(i, StoreTask.id[StoreTask.TaskStatus](StoreTask.status[StoreTask.BoardColumn](c))) <- c;
+StoreTask.name[StoreTask.BoardColumn](colOf(1, 'new')) <- 'Бэклог';
+StoreTask.name[StoreTask.BoardColumn](colOf(1, 'acceptance')) <- 'На согласовании';
+StoreTask.name[StoreTask.BoardColumn](colOf(1, 'done')) <- 'Готово';
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'new')) <- StoreTask.TaskColor.info;
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'in progress')) <- StoreTask.TaskColor.primary;
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'acceptance')) <- StoreTask.TaskColor.secondary;
+StoreTask.color[StoreTask.BoardColumn](colOf(1, 'done')) <- StoreTask.TaskColor.success;
+DELETE colOf(1, 'canceled');
+
+APPLY;
+LOCAL NESTED failed = BOOLEAN ();
+LOCAL NESTED msg = STRING ();
+failed() <- canceled();
+msg() <- applyMessage();
+
+// --- права: четырём управляющим — дополнительная роль «Руководитель команды ИТ» ---
+IF NOT failed() THEN {
+    Security.in(usr('it.dmitry'), leadRole()) <- TRUE;
+    Security.in(usr('it.roman'), leadRole()) <- TRUE;
+    Security.in(usr('it.anna'), leadRole()) <- TRUE;
+    Security.in(usr('it.maxim'), leadRole()) <- TRUE;
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+// --- правила назначения: область действия — только этот проект ---
+IF NOT failed() THEN {
+    LOCAL NESTED rtype = STRING (INTEGER);
+    LOCAL NESTED rtpl = STRING (INTEGER);
+    LOCAL NESTED runit = STRING (INTEGER);
+    rtype(1) <- 'checklist'; rtpl(1) <- 'IT-SW';  runit(1) <- 'IT-SA';
+    rtype(2) <- 'form';      rtpl(2) <- 'IT-PRN'; runit(2) <- 'IT-HW';
+    rtype(3) <- 'issue';                           runit(3) <- 'IT-L1';
+    LOCAL NESTED ruleRef = StoreTask.AssignRule (INTEGER);
+    FOR rtype(INTEGER i) NEW r = StoreTask.AssignRule DO {
+        StoreTask.type[StoreTask.AssignRule](r) <- StoreTask.taskType(rtype(i));
+        StoreTask.template[StoreTask.AssignRule](r) <- StoreTask.template(rtpl(i));
+        StoreTask.performer[StoreTask.AssignRule](r) <- StoreTask.taskUnit(runit(i));
+        ruleRef(i) <- r;
+    }
+    FOR ruleRef(INTEGER i) AND project() DO
+        StoreTask.assignRuleProject(ruleRef(i), project()) <- TRUE;
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+}
+
+// --- задачи: статус, приоритет, тип, шаблон, объект, исполнитель (команда IT-* или логин),
+//     автор, начало/срок (дни от сегодня) ---
+IF NOT failed() THEN {
+    LOCAL NESTED nm = STRING (INTEGER);
+    LOCAL st = STRING (INTEGER);
+    LOCAL pr = STRING (INTEGER);
+    LOCAL ty = STRING (INTEGER);
+    LOCAL tt = STRING (INTEGER);
+    LOCAL obj = STRING (INTEGER);
+    LOCAL asg = STRING (INTEGER);
+    LOCAL NESTED au = STRING (INTEGER);
+    LOCAL s0 = INTEGER (INTEGER);
+    LOCAL dl = INTEGER (INTEGER);
+    LOCAL ds = STRING (INTEGER);
+
+    nm(1) <- 'Миграция файловых серверов на новое хранилище'; st(1) <- 'in progress'; pr(1) <- 'high';   ty(1) <- 'issue';    obj(1) <- 'IT-SRV-01'; asg(1) <- 'IT-SA';   au(1) <- 'it.lead'; s0(1) <- -5; dl(1) <- 10;
+    ds(1) <- 'Перенести общие папки бухгалтерии и кадров на СХД, старый сервер вывести.';
+    nm(2) <- 'Обновить 1С на сервере app-01';                 st(2) <- 'new';         pr(2) <- 'normal'; ty(2) <- 'checklist'; tt(2) <- 'IT-SW';  obj(2) <- 'IT-SRV-01'; asg(2) <- 'IT-SA';   au(2) <- 'it.lead'; s0(2) <- 0;  dl(2) <- 3;
+    nm(3) <- 'Перенести принтер бухгалтерии на новый драйвер'; st(3) <- 'in progress'; pr(3) <- 'normal'; ty(3) <- 'form';      tt(3) <- 'IT-PRN'; obj(3) <- 'IT-PRN-01'; asg(3) <- 'it.roman'; au(3) <- 'it.dmitry'; s0(3) <- -2; dl(3) <- 1;
+    nm(4) <- 'Закупить и установить МФУ для отдела кадров';   st(4) <- 'new';         pr(4) <- 'normal'; ty(4) <- 'issue';    obj(4) <- 'IT-OFFICE'; asg(4) <- 'IT-HW';   au(4) <- 'it.lead'; s0(4) <- 0;  dl(4) <- 7;
+    nm(5) <- 'Настроить резервный канал интернета в офисе';   st(5) <- 'in progress'; pr(5) <- 'high';   ty(5) <- 'issue';                        asg(5) <- 'IT-NET';  au(5) <- 'it.dmitry'; s0(5) <- -3; dl(5) <- 2;
+    ds(5) <- 'Основной канал дважды падал за месяц; нужен LTE-резерв с автоматическим переключением.';
+    nm(6) <- 'Заменить коммутатор в серверной';                st(6) <- 'new';         pr(6) <- 'normal'; ty(6) <- 'issue';    obj(6) <- 'IT-SRV-01'; asg(6) <- 'it.maxim'; au(6) <- 'it.lead'; s0(6) <- 0;  dl(6) <- 4;
+    nm(7) <- 'Собрать регламент обработки обращений';          st(7) <- 'in progress'; pr(7) <- 'low';    ty(7) <- 'issue';                        asg(7) <- 'IT-L1';   au(7) <- 'it.lead'; s0(7) <- -1; dl(7) <- 12;
+    nm(8) <- 'Проверить патч-корды в стойке офиса';           st(8) <- 'acceptance';  pr(8) <- 'normal'; ty(8) <- 'issue';    obj(8) <- 'IT-OFFICE'; asg(8) <- 'it.maxim'; au(8) <- 'it.dmitry'; s0(8) <- -6; dl(8) <- 0;
+    nm(9) <- 'Обновить антивирус на всех ПК офиса';            st(9) <- 'done';        pr(9) <- 'normal'; ty(9) <- 'checklist'; tt(9) <- 'IT-SW';  asg(9) <- 'it.olga';   au(9) <- 'it.dmitry'; s0(9) <- -9; dl(9) <- -5;
+
+    LOCAL NESTED tk = StoreTask.Task (INTEGER);
+    FOR nm(INTEGER i) ORDER i NEW t = StoreTask.Task DO {
+        tk(i) <- t;
+        StoreTask.name(t) <- nm(i);
+        StoreTask.type(t) <- StoreTask.taskType(ty(i));
+        IF tt(i) THEN StoreTask.template[StoreTask.Task](t) <- StoreTask.template(tt(i));
+        IF obj(i) THEN StoreTask.checkObject(t) <- StoreTask.checkAsset(obj(i));
+        StoreTask.board(t) <- brd(1);
+        StoreTask.autoStatus(t) <- TRUE;
+        StoreTask.status(t) <- StoreTask.taskStatus(st(i));
+        StoreTask.priority(t) <- StoreTask.taskPriority(pr(i));
+        StoreTask.assignedTo(t) <- OVERRIDE StoreTask.taskUnit(asg(i)), usr(asg(i));
+        StoreTask.author(t) <- usr(au(i));
+        StoreTask.start(t) <- sum(currentDate(), s0(i));
+        StoreTask.deadline(t) <- sum(currentDate(), dl(i));
+        StoreTask.description(t) <- RICHTEXT(ds(i));
+    }
+    APPLY;
+    failed() <- canceled();
+    msg() <- applyMessage();
+
+    // автор — ещё раз после сохранения: событие создания ставит автором того, кто запустил скрипт
+    IF NOT failed() THEN {
+        FOR nm(INTEGER i) DO
+            StoreTask.author(tk(i)) <- usr(au(i));
+        APPLY;
+        failed() <- canceled();
+        msg() <- applyMessage();
+    }
+
+    // --- переписка: руководители команд отчитываются по своим задачам ---
+    IF NOT failed() THEN {
+        LOCAL mt = INTEGER (INTEGER);
+        LOCAL mu = STRING (INTEGER);
+        LOCAL mh = INTEGER (INTEGER);
+        LOCAL mx = STRING (INTEGER);
+        mt(1) <- 1; mu(1) <- 'it.lead';   mh(1) <- 40; mx(1) <- 'Дмитрий, какой процент миграции? Бухгалтерия ждёт к пятнице.';
+        mt(2) <- 1; mu(2) <- 'it.dmitry'; mh(2) <- 38; mx(2) <- 'Перенесено 60%, папки кадров остались. Завтра тестирую доступы с Ольгой.';
+        mt(3) <- 3; mu(3) <- 'it.dmitry'; mh(3) <- 20; mx(3) <- 'Роман, принтер после обновления не видит драйвер, задача твоя.';
+        mt(4) <- 3; mu(4) <- 'it.roman';  mh(4) <- 18; mx(4) <- 'Принял, откатываю версию и ставлю универсальный. К вечеру проверю.';
+        mt(5) <- 5; mu(5) <- 'it.dmitry'; mh(5) <- 30; mx(5) <- 'Максим, резервный канал согласован с провайдером — настраивай.';
+        mt(6) <- 5; mu(6) <- 'it.maxim';  mh(6) <- 28; mx(6) <- 'Точка доступа LTE пришла, переключение проверю в четверг.';
+        mt(7) <- 7; mu(7) <- 'it.anna';   mh(7) <- 12; mx(7) <- 'Регламент собрала по первым двадцати обращениям, отправляю Ирине на согласование.';
+        FOR mt(INTEGER i) ORDER i NEW c = StoreTask.TaskComment DO {
+            StoreTask.task[StoreTask.TaskComment](c) <- tk(mt(i));
+            StoreTask.user[StoreTask.TaskComment](c) <- usr(mu(i));
+            StoreTask.text[StoreTask.TaskComment](c) <- RICHTEXT(mx(i));
+            StoreTask.dateTime[StoreTask.TaskComment](c) <- sumMinutes(currentDateTime(), -60 * mh(i));
+        }
+        APPLY;
+        failed() <- canceled();
+        msg() <- applyMessage();
+    }
+
+    // --- метки ---
+    IF NOT failed() THEN {
+        StoreTask.in(tk(1), StoreTask.taskTag('it-net')) <- TRUE;
+        StoreTask.in(tk(2), StoreTask.taskTag('it-1c')) <- TRUE;
+        StoreTask.in(tk(3), StoreTask.taskTag('it-print')) <- TRUE;
+        StoreTask.in(tk(4), StoreTask.taskTag('it-hw')) <- TRUE;
+        StoreTask.in(tk(5), StoreTask.taskTag('it-net')) <- TRUE;
+        StoreTask.in(tk(6), StoreTask.taskTag('it-net')) <- TRUE;
+        StoreTask.in(tk(9), StoreTask.taskTag('it-hw')) <- TRUE;
+        APPLY;
+        failed() <- canceled();
+        msg() <- applyMessage();
+    }
+
+    // --- номера новым задачам (тот же нумератор, что sd_demo_numbers) ---
+    IF NOT failed() THEN {
+        FOR StoreTask.Task t IS StoreTask.Task AND NOT StoreTask.id(t)
+                AND StoreTask.name[StoreTask.TaskProject](StoreTask.project(StoreTask.board[StoreTask.Task](t))) = 'Развитие инфраструктуры'
+            ORDER t DO
+            StoreTask.assignIdTask(t);
+        APPLY;
+        failed() <- canceled();
+        msg() <- applyMessage();
+    }
+}
+
+EXPORT JSON FROM
+    failed = failed(),
+    msg = msg(),
+    project = (JSON FROM nm = StoreTask.name[StoreTask.TaskProject](p), boards = (GROUP SUM 1 IF StoreTask.project(StoreTask.TaskBoard b) = p)
+        WHERE StoreTask.name[StoreTask.TaskProject](StoreTask.TaskProject p) = 'Развитие инфраструктуры'),
+    teams = (JSON FROM team = StoreTask.name[StoreTask.TaskUnit](StoreTask.team(pt)),
+        manager = (GROUP MAX StoreTask.name[StoreTask.TaskPerformer](StoreTask.employee(pm)) IF StoreTask.projectTeam(pm) = pt AND StoreTask.role(pm) = StoreTask.ProjectRole.manager),
+        members = (GROUP CONCAT StoreTask.name[StoreTask.TaskPerformer](StoreTask.employee(pm)) IF StoreTask.projectTeam(pm) = pt AND NOT StoreTask.role(pm) = StoreTask.ProjectRole.manager, ', ' ORDER pm)
+        WHERE pt IS StoreTask.ProjectTeam AND StoreTask.project(pt) = project() ORDER StoreTask.team(pt)),
+    tasks = (JSON FROM nm = StoreTask.name[StoreTask.Task](t), status = StoreTask.nameStatus(t),
+        assignee = StoreTask.nameAssignedTo(t), team = StoreTask.name[StoreTask.TaskUnit](StoreTask.assignedTeam(t))
+        WHERE StoreTask.name[StoreTask.TaskProject](StoreTask.project(StoreTask.board[StoreTask.Task](t))) = 'Развитие инфраструктуры'
+        ORDER StoreTask.name[StoreTask.Task](t));
