@@ -1,0 +1,354 @@
+MODULE TaskBoardAutoAssignment;
+
+// TaskBoardModel — проекты, команды проекта и права управления; TaskBoardRights — canEditBoardSettings;
+// TaskBoardTask — доска задачи;
+// TaskBoardTeam — назначение сотрудника или команды; TaskBoardNewTask — маркер автоназначенной команды;
+// TaskBoardDetails — parentTask, чтобы не применять
+// правила автоназначения к подзадачам; AssignRule — маркер автоназначенного исполнителя;
+// StoreTaskAccess — newTask на форме; StoreTaskCore — Task и его поля;
+// TaskPerformer — activePerformer и состав исполнителей; ObjectRole — для сохранности
+// ранее созданных значений; TemplateVersion — перевод правил на новую редакцию; TaskBoardServices и
+// TaskBoardServiceExecution — Service Desk-типы и шаблон услуги.
+REQUIRE TaskBoardModel, TaskBoardTask, TaskBoardTeam, TaskBoardNewTask, TaskBoardDetails, TaskBoardForms,
+        StoreTaskCore, StoreTaskAccess, StoreTaskRights, TaskBoardRights, AssignRule, TaskPerformer, TaskUnit, ObjectRole,
+        StoreTaskType, FormTask, Template, TemplateVersion, TaskBoardServices, TaskBoardServiceExecution;
+
+NAMESPACE StoreTask;
+
+CLASS BoardAssignmentRule 'Правило автоназначения';
+TABLE boardAssignmentRule (BoardAssignmentRule);
+
+boardRuleName '{Name}' = DATA ISTRING[100] (BoardAssignmentRule) NONULL IN id CHARWIDTH 25 TABLE boardAssignmentRule;
+boardRuleProject 'Проект' = DATA TaskProject (BoardAssignmentRule) NONULL DELETE INDEXED TABLE boardAssignmentRule;
+boardRuleType 'Тип задачи' = DATA TaskType (BoardAssignmentRule) TABLE boardAssignmentRule;
+boardRuleTemplate 'Шаблон' = DATA Template (BoardAssignmentRule) TABLE boardAssignmentRule;
+boardRulePerformer 'Команда' = DATA TaskPerformer (BoardAssignmentRule) TABLE boardAssignmentRule;
+// Сохранено для совместимости с уже записанными правилами; роль больше не участвует в автоназначении.
+boardRuleRole 'Роль на объекте' = DATA ObjectRole (BoardAssignmentRule) TABLE boardAssignmentRule;
+boardRuleRank 'Приоритет' = DATA INTEGER (BoardAssignmentRule) CHARWIDTH 5 TABLE boardAssignmentRule;
+boardRuleArchived 'В архиве' = DATA BOOLEAN (BoardAssignmentRule) TABLE boardAssignmentRule;
+
+// При публикации меняем только настройки будущих задач, включая архивные правила.
+rebindTemplate (Template f, Template t) + {
+    boardRuleTemplate(BoardAssignmentRule r) <- t WHERE boardRuleTemplate(r) = f;
+}
+
+nameBoardRuleProject 'Проект' (BoardAssignmentRule r) = name(boardRuleProject(r));
+nameBoardRuleType 'Тип задачи' (BoardAssignmentRule r) = name(boardRuleType(r));
+nameBoardRuleTemplate 'Шаблон' (BoardAssignmentRule r) = name(boardRuleTemplate(r));
+nameBoardRuleTeam 'Команда' (BoardAssignmentRule r) = name(boardRulePerformer(r));
+
+boardRuleServiceType (BoardAssignmentRule r) = OVERRIDE
+    boardRuleType(r), boardTemplateTaskType(family(boardRuleTemplate(r)));
+boardRuleUsesServiceTemplate (BoardAssignmentRule r) = boardRuleTemplate(r)
+    AND boardServiceFillingType(boardRuleServiceType(r));
+boardRuleServiceTemplate (BoardAssignmentRule r) =
+    boardRuleTemplate(r) IF boardRuleUsesServiceTemplate(r);
+// Шаблон услуги фильтрует автоназначение, но не становится шаблоном заполнения подзадачи.
+boardRuleFillingTemplate (BoardAssignmentRule r) =
+    boardRuleTemplate(r) IF NOT boardRuleUsesServiceTemplate(r);
+
+boardRuleProjectTeam (BoardAssignmentRule r) = GROUP MAX ProjectTeam pt
+    IF project(pt) = boardRuleProject(r)
+        AND boardRulePerformer(r) IS TaskUnit
+        AND team(pt) = (boardRulePerformer(r) AS TaskUnit);
+
+changeBoardRuleProject (BoardAssignmentRule r) {
+    INPUT p = boardRuleProject(r) CHANGE LIST name(p)
+        WHERE NOT archived(p) OR p = boardRuleProject(r) DO {
+            boardRuleProject(r) <- p;
+            IF boardRulePerformer(r) AND NOT boardRulePerformer(r) IS TaskUnit THEN
+                boardRulePerformer(r) <- NULL;
+            IF boardRulePerformer(r) IS TaskUnit
+                    AND (archived(boardRulePerformer(r))
+                        OR NOT boardRuleProjectTeam(r)) THEN
+                boardRulePerformer(r) <- NULL;
+            IF boardRuleUsesServiceTemplate(r)
+                    AND NOT boardAvailableService(p, boardRuleTemplate(r)) THEN
+                boardRuleTemplate(r) <- NULL;
+        }
+}
+
+changeBoardRuleType (BoardAssignmentRule r) {
+    INPUT tt = boardRuleType(r) CHANGE LIST name(tt) DO boardRuleType(r) <- tt;
+}
+
+changeBoardRuleTemplate (BoardAssignmentRule r) {
+    INPUT tp = boardRuleTemplate(r) CHANGE LIST name(tp)
+        WHERE tp = boardRuleTemplate(r)
+            OR (published(tp)
+                AND (NOT boardRuleType(r)
+                    OR (usesTemplate(boardRuleType(r))
+                        AND NOT boardServiceFillingType(boardTemplateTaskType(family(tp))))
+                    OR (boardServiceFillingType(boardRuleType(r))
+                        AND boardTemplateTaskType(family(tp)) = boardRuleType(r)
+                        AND boardAvailableService(boardRuleProject(r), tp))))
+        DO boardRuleTemplate(r) <- tp;
+}
+
+changeBoardRuleTeam (BoardAssignmentRule r) {
+    INPUT pt = boardRuleProjectTeam(r) LIST nameTeam(pt)
+        WHERE project(pt) = boardRuleProject(r) AND NOT archived(team(pt))
+        DO boardRulePerformer(r) <- team(pt);
+}
+
+boardRuleActive (BoardAssignmentRule r) = r IS BoardAssignmentRule AND NOT boardRuleArchived(r);
+
+boardRuleTarget (BoardAssignmentRule r, Task t) = boardRulePerformer(r)
+    IF boardRulePerformer(r) IS TaskUnit
+        AND NOT archived(boardRulePerformer(r))
+        AND teamAdded(boardRuleProject(r), boardRulePerformer(r) AS TaskUnit)
+        AND boardRuleProject(r) = project(board(t));
+
+matchedBoardAssignmentRule (Task t) = GROUP LAST BoardAssignmentRule r
+    ORDER (OVERRIDE boardRuleRank(r), 0), r
+    WHERE boardRuleActive(r)
+    AND boardRuleProject(r) = project(board(t))
+    AND (NOT boardRuleType(r) OR boardRuleType(r) = type(t))
+        AND (NOT boardRuleTemplate(r)
+            OR (boardRuleUsesServiceTemplate(r)
+            AND boardServiceFillingType(type(t))
+            AND family(boardRuleTemplate(r)) = family(boardTaskServiceTemplate(t)))
+            OR (NOT boardRuleUsesServiceTemplate(r)
+            AND family(boardRuleTemplate(r)) = family(template(t))))
+        AND boardRulePerformer(r) IS TaskUnit
+        AND NOT archived(boardRulePerformer(r))
+        AND teamAdded(boardRuleProject(r), boardRulePerformer(r) AS TaskUnit);
+
+boardRuleAssigneeCache = DATA LOCAL TaskPerformer (Task);
+boardRuleAssignmentRuleCache = DATA LOCAL BoardAssignmentRule (Task);
+boardRuleAssignmentResolved = DATA LOCAL BOOLEAN (Task);
+boardRuleAssignmentProjectCache = DATA LOCAL TaskProject (Task);
+boardRuleAssignmentTypeCache = DATA LOCAL TaskType (Task);
+boardRuleAssignmentTemplateFamilyCache = DATA LOCAL Template (Task);
+boardRuleAssignmentServiceTemplateFamilyCache = DATA LOCAL Template (Task);
+
+boardRuleAssigneeScopeCache = DATA LOCAL TaskPerformer (Task);
+boardRuleAssignmentRuleScopeCache = DATA LOCAL BoardAssignmentRule (Task);
+boardRuleAssignmentScopeResolved = DATA LOCAL BOOLEAN (Task);
+boardRuleAssignmentScopeProjectCache = DATA LOCAL TaskProject (Task);
+boardRuleAssignmentScopeTypeCache = DATA LOCAL TaskType (Task);
+boardRuleAssignmentScopeTemplateFamilyCache = DATA LOCAL Template (Task);
+boardRuleAssignmentScopeServiceTemplateFamilyCache = DATA LOCAL Template (Task);
+
+boardRuleAssignmentScopeRoot (Task t) = OVERRIDE parentTask(t), t;
+
+boardRuleAssignmentCacheKeyMatches (Task t) =
+    (boardRuleAssignmentProjectCache(t) = project(board(t))
+        OR NOT (boardRuleAssignmentProjectCache(t) OR project(board(t))))
+    AND (boardRuleAssignmentTypeCache(t) = type(t)
+        OR NOT (boardRuleAssignmentTypeCache(t) OR type(t)))
+    AND (boardRuleAssignmentTemplateFamilyCache(t) = family(template(t))
+        OR NOT (boardRuleAssignmentTemplateFamilyCache(t) OR family(template(t))))
+    AND (boardRuleAssignmentServiceTemplateFamilyCache(t) = family(boardTaskServiceTemplate(t))
+        OR NOT (boardRuleAssignmentServiceTemplateFamilyCache(t)
+            OR family(boardTaskServiceTemplate(t))));
+
+boardRuleAssignmentScopeCacheKeyMatches (Task scope, Task t) =
+    (boardRuleAssignmentScopeProjectCache(scope) = project(board(t))
+        OR NOT (boardRuleAssignmentScopeProjectCache(scope) OR project(board(t))))
+    AND (boardRuleAssignmentScopeTypeCache(scope) = type(t)
+        OR NOT (boardRuleAssignmentScopeTypeCache(scope) OR type(t)))
+    AND (boardRuleAssignmentScopeTemplateFamilyCache(scope) = family(template(t))
+        OR NOT (boardRuleAssignmentScopeTemplateFamilyCache(scope) OR family(template(t))))
+    AND (boardRuleAssignmentScopeServiceTemplateFamilyCache(scope)
+            = family(boardTaskServiceTemplate(t))
+        OR NOT (boardRuleAssignmentScopeServiceTemplateFamilyCache(scope)
+            OR family(boardTaskServiceTemplate(t))));
+
+resolveBoardRuleAssignmentNow (Task t) {
+    LOCAL r = BoardAssignmentRule();
+    LOCAL p = TaskPerformer();
+    LOCAL scope = Task();
+
+    scope() <- boardRuleAssignmentScopeRoot(t);
+
+    IF boardRuleAssignmentResolved(scope())
+            AND boardRuleAssignmentCacheKeyMatches(scope())
+            AND boardRuleAssignmentScopeResolved(scope())
+            AND boardRuleAssignmentScopeCacheKeyMatches(scope(), t) THEN {
+        r() <- boardRuleAssignmentRuleScopeCache(scope());
+        p() <- boardRuleAssigneeScopeCache(scope());
+    } ELSE {
+        r() <- matchedBoardAssignmentRule(t);
+        p() <- boardRuleTarget(r(), t);
+
+        boardRuleAssignmentRuleScopeCache(scope()) <- r();
+        boardRuleAssigneeScopeCache(scope()) <- p();
+        boardRuleAssignmentScopeProjectCache(scope()) <- project(board(t));
+        boardRuleAssignmentScopeTypeCache(scope()) <- type(t);
+        boardRuleAssignmentScopeTemplateFamilyCache(scope()) <- family(template(t));
+        boardRuleAssignmentScopeServiceTemplateFamilyCache(scope()) <-
+            family(boardTaskServiceTemplate(t));
+        boardRuleAssignmentScopeResolved(scope()) <- TRUE;
+    }
+
+    boardRuleAssignmentRuleCache(t) <- r();
+    boardRuleAssigneeCache(t) <- p();
+    boardRuleAssignmentProjectCache(t) <- project(board(t));
+    boardRuleAssignmentTypeCache(t) <- type(t);
+    boardRuleAssignmentTemplateFamilyCache(t) <- family(template(t));
+    boardRuleAssignmentServiceTemplateFamilyCache(t) <- family(boardTaskServiceTemplate(t));
+    boardRuleAssignmentResolved(t) <- TRUE;
+}
+
+resolveBoardRuleAssignment (Task t) {
+    IF boardRuleAssignmentResolved(t) THEN {
+        IF NOT boardRuleAssignmentCacheKeyMatches(t) THEN
+            resolveBoardRuleAssignmentNow(t);
+    }
+    ELSE
+        resolveBoardRuleAssignmentNow(t);
+}
+
+boardRuleAssignmentUnchanged (Task t) =
+    (assignedTo(t) = autoAssignee(t) OR NOT (assignedTo(t) OR autoAssignee(t)))
+        AND (assignedTeam(t) = autoAssignedTeam(t) OR NOT (assignedTeam(t) OR autoAssignedTeam(t)));
+
+// autoAssignedTeam заполняет и сама карточка. Сбрасывать можно только результат
+// нашего правила, пока пользователь не менял назначение вручную.
+boardRuleAssignmentApplied = DATA LOCAL BOOLEAN (Task);
+
+assignBoardRule (Task t) {
+    IF NOT boardRuleAssignmentUnchanged(t) THEN {
+        boardRuleAssignmentApplied(t) <- NULL;
+        RETURN;
+    }
+    resolveBoardRuleAssignment(t);
+    IF boardRuleAssigneeCache(t) THEN {
+        assignTaskPerformer(t, boardRuleAssigneeCache(t));
+        boardRuleAssignmentApplied(t) <- TRUE;
+    } ELSE IF boardRuleAssignmentApplied(t) THEN {
+        // Пересчитываем по текущему проекту, не возвращаем команду прежней доски.
+        assignTaskPerformer(t, (OVERRIDE ruleAssignee(t), assignmentDefaultTeam(t)));
+        boardRuleAssignmentApplied(t) <- NULL;
+    } ELSE RETURN;
+    autoAssignee(t) <- assignedTo(t);
+    autoAssignedTeam(t) <- assignedTeam(t);
+}
+
+// Неформенные каналы назначают по значениям, переданным при создании задачи.
+WHEN (CHANGED(board(Task t)) OR CHANGED(type(t)) OR CHANGED(template(t))
+        OR CHANGED(boardTaskServiceTemplate(t)))
+        AND freshTask(t) AND NOT parentTask(t) DO {
+    assignBoardRule(t);
+}
+
+// Новая задача меняет проект, тип и шаблон уже внутри формы; назначаем по итоговым значениям.
+WHEN LOCAL FORMS task (CHANGED(board(Task t)) OR CHANGED(type(t)) OR CHANGED(template(t))
+        OR CHANGED(boardTaskServiceTemplate(t)))
+    AND newTask(t) AND NOT parentTask(t) DO {
+    assignBoardRule(t);
+}
+
+EXTEND FORM task
+    EVENTS ON INIT {
+        IF newTask(t) AND NOT parentTask(t) THEN assignBoardRule(t);
+    }
+    EVENTS ON APPLY {
+        IF newTask(t) AND NOT parentTask(t) THEN assignBoardRule(t);
+    }
+;
+
+CONSTRAINT (SET(BoardAssignmentRule r IS BoardAssignmentRule)
+        OR CHANGED(boardRuleProject(r)) OR CHANGED(boardRuleName(r))
+        OR CHANGED(boardRuleType(r)) OR CHANGED(boardRuleTemplate(r))
+        OR CHANGED(boardRulePerformer(r)) OR CHANGED(boardRuleRole(r))
+        OR CHANGED(boardRuleRank(r)) OR CHANGED(boardRuleArchived(r)))
+        AND r IS BoardAssignmentRule AND byPerson() AND NOT canManage(boardRuleProject(r))
+    MESSAGE 'Править правила автоназначения может роль с правом «Править настройки»';
+
+CONSTRAINT DROPPED(BoardAssignmentRule r IS BoardAssignmentRule)
+        AND byPerson() AND NOT canManage(PREV(boardRuleProject(r)))
+    MESSAGE 'Удалять правила автоназначения может роль с правом «Править настройки»';
+
+CONSTRAINT BoardAssignmentRule r IS BoardAssignmentRule
+        AND NOT boardRuleType(r) AND NOT boardRuleTemplate(r)
+    MESSAGE 'Укажите тип задачи или шаблон';
+
+CONSTRAINT BoardAssignmentRule r IS BoardAssignmentRule
+        AND NOT boardRulePerformer(r)
+    MESSAGE 'Укажите команду проекта';
+
+CONSTRAINT SETCHANGED(boardRulePerformer(BoardAssignmentRule r))
+        AND boardRulePerformer(r) AND NOT boardRulePerformer(r) IS TaskUnit
+    CHECKED BY boardRulePerformer[BoardAssignmentRule]
+    MESSAGE 'Выберите команду проекта, а не отдельного исполнителя';
+
+CONSTRAINT (SETCHANGED(boardRulePerformer(BoardAssignmentRule r)) OR CHANGED(boardRuleProject(r)))
+        AND boardRulePerformer(r) IS TaskUnit
+        AND NOT teamAdded(boardRuleProject(r), boardRulePerformer(r) AS TaskUnit)
+    MESSAGE 'Выберите команду, добавленную в проект правила';
+
+CONSTRAINT SETCHANGED(boardRulePerformer(BoardAssignmentRule r))
+        AND archived(boardRulePerformer(r))
+    CHECKED BY boardRulePerformer[BoardAssignmentRule]
+    MESSAGE 'Нельзя выбрать команду в архиве';
+
+CONSTRAINT boardRuleTemplate(BoardAssignmentRule r) AND boardRuleType(r)
+        AND NOT usesTemplate(boardRuleType(r))
+        AND NOT boardServiceFillingType(boardRuleType(r))
+    MESSAGE 'Для типа задачи, не выполняемого по шаблону, уберите шаблон из правила';
+
+CONSTRAINT boardRuleTemplate(BoardAssignmentRule r) AND boardRuleType(r)
+        AND (boardServiceFillingType(boardRuleType(r))
+            OR boardServiceFillingType(boardTemplateTaskType(family(boardRuleTemplate(r)))))
+        AND (NOT boardTemplateTaskType(family(boardRuleTemplate(r)))
+            OR boardTemplateTaskType(family(boardRuleTemplate(r))) != boardRuleType(r))
+    MESSAGE 'Выберите шаблон услуги, соответствующий типу задачи правила';
+
+CONSTRAINT boardRuleUsesServiceTemplate(BoardAssignmentRule r)
+        AND NOT boardAvailableService(boardRuleProject(r), boardRuleTemplate(r))
+    MESSAGE 'Шаблон услуги не опубликован или не подключён к проекту правила';
+
+CONSTRAINT DROPPED(TaskProject p IS TaskProject)
+        AND PREV(boardRuleProject(BoardAssignmentRule r) = p)
+        AND r IS BoardAssignmentRule
+    MESSAGE 'Проект используется в правиле автоназначения: сначала удалите или перенесите правило';
+
+CONSTRAINT DROPPED(TaskType tt IS TaskType)
+        AND PREV(boardRuleType(BoardAssignmentRule r) = tt)
+        AND r IS BoardAssignmentRule
+    MESSAGE 'Тип задачи используется в правиле автоназначения: сначала уберите его из правила';
+
+CONSTRAINT DROPPED(Template tp IS Template)
+        AND PREV(boardRuleTemplate(BoardAssignmentRule r) = tp)
+        AND r IS BoardAssignmentRule
+    MESSAGE 'Шаблон используется в правиле автоназначения: сначала уберите его из правила';
+
+CONSTRAINT DROPPED(TaskPerformer p IS TaskPerformer)
+        AND PREV(boardRulePerformer(BoardAssignmentRule r) = p)
+        AND r IS BoardAssignmentRule
+    MESSAGE 'Исполнитель используется в правиле автоназначения: сначала уберите его из правила';
+
+FORM boardAssignmentRule 'Правило автоназначения'
+    OBJECTS r = BoardAssignmentRule PANEL
+    PROPERTIES(r) boardRuleName,
+        nameBoardRuleProject ON CHANGE changeBoardRuleProject(r) SELECT 'dropdown',
+        nameBoardRuleType ON CHANGE changeBoardRuleType(r),
+        nameBoardRuleTemplate ON CHANGE changeBoardRuleTemplate(r),
+        nameBoardRuleTeam ON CHANGE changeBoardRuleTeam(r),
+        boardRuleRank, boardRuleArchived
+
+    EDIT BoardAssignmentRule OBJECT r
+;
+
+FORM boardAssignmentRules 'Правила автоназначения'
+    OBJECTS r = BoardAssignmentRule
+    PROPERTIES(r) READONLY nameBoardRuleProject, boardRuleName, nameBoardRuleType,
+        nameBoardRuleTemplate, nameBoardRuleTeam, boardRuleRank, boardRuleArchived
+    PROPERTIES(r) NEWSESSION NEW, EDIT, DELETE
+    ORDERS nameBoardRuleProject(r), boardRuleName(r)
+    FILTERGROUP active
+        FILTER '{Active}' boardRuleActive(r) 'F8' DEFAULT
+
+    LIST BoardAssignmentRule OBJECT r
+;
+
+NAVIGATOR {
+    serviceDesk {
+        NEW FORM sdBoardAssignmentRules 'Правила автоназначения' = boardAssignmentRules
+            AFTER taskProjects IMAGE 'fa-solid fa-user-check'
+            SHOWIF canEditBoardSettings() AND NOT hasServiceDeskUserRole();
+    }
+}

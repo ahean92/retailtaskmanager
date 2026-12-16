@@ -1,0 +1,486 @@
+MODULE TaskBoardAssignmentSubtasks;
+
+// TaskBoardAutoAssignment — правило, его выбор и назначенный исполнитель;
+// TaskBoardModel — проект, от которого отключают услугу;
+// TaskBoardCard — создание задачи на доске; TaskBoardDetails — родительская задача;
+// TaskBoardLinks — связи-предшественники; TaskBoardTeam — назначение исполнителя или команды;
+// TaskBoardServices/TaskBoardServiceExecution — типы Service Desk и шаблоны услуг;
+// StoreTaskCore — Task и его поля; StoreTaskAccess — newTask для черновиков;
+// StoreTaskPriority — приоритеты; StoreTaskType/FormTask —
+// тип задачи и тип по умолчанию; TaskPerformer/ObjectRole — исполнители и роли;
+// TemplateVersion — редакции шаблона; CheckObject — наследование объекта родителя;
+// Time — расчёт срока; SystemEvents — загрузка оформления формы.
+REQUIRE TaskBoardAutoAssignment, TaskBoardModel, TaskBoardTask, TaskBoardCard, TaskBoardDetails, TaskBoardLinks,
+        TaskBoardNewTask, TaskBoardTeam, TaskBoardServices, TaskBoardServiceExecution,
+        StoreTaskCore, StoreTaskAccess, StoreTaskRights, AssignRule, StoreTaskPriority, StoreTaskType,
+        FormTask, TaskPerformer, TaskUnit, ObjectRole, CheckObject, Template, TemplateVersion, Time, SystemEvents;
+
+NAMESPACE StoreTask;
+
+onWebClientInit() + {
+    onWebClientInit('storeTasks/sdassignmentrules.css') <- 3;
+}
+
+CLASS BoardAssignmentSubtask 'Подзадача правила назначения';
+TABLE boardAssignmentSubtask (BoardAssignmentSubtask);
+
+boardSubtaskRule 'Правило назначения' = DATA BoardAssignmentRule (BoardAssignmentSubtask) NONULL DELETE INDEXED TABLE boardAssignmentSubtask;
+boardSubtaskIndex 'Порядок' = DATA INTEGER (BoardAssignmentSubtask) CHARWIDTH 5 TABLE boardAssignmentSubtask;
+boardSubtaskName '{Name}' = DATA ISTRING[150] (BoardAssignmentSubtask) CHARWIDTH 25 TABLE boardAssignmentSubtask;
+boardSubtaskType = DATA TaskType (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
+boardSubtaskTemplate = DATA Template (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
+boardSubtaskPriority = DATA TaskPriority (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
+boardSubtaskDeadlineDays 'Срок, дней' = DATA INTEGER (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
+boardSubtaskPerformer = DATA TaskPerformer (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
+// Сохранено для совместимости с ранее записанными строками; роль больше не используется.
+boardSubtaskRole = DATA ObjectRole (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
+boardSubtaskDependsOn = DATA BoardAssignmentSubtask (BoardAssignmentSubtask) TABLE boardAssignmentSubtask;
+
+// Пустая ссылка остаётся пустой: такая строка наследует редакцию из правила.
+rebindTemplate (Template f, Template t) + {
+    boardSubtaskTemplate(BoardAssignmentSubtask s) <- t WHERE boardSubtaskTemplate(s) = f;
+}
+
+boardRuleSubtaskOrderData = DATA BoardSubtaskOrder (BoardAssignmentRule) TABLE boardAssignmentRule;
+boardRuleSubtaskOrder 'Порядок подзадач' (BoardAssignmentRule r) =
+    OVERRIDE boardRuleSubtaskOrderData(r), BoardSubtaskOrder.subtasksFirst;
+
+boardSubtaskEffectiveType (BoardAssignmentSubtask s) = OVERRIDE
+    boardSubtaskType(s), boardRuleType(boardSubtaskRule(s)), formTaskType();
+boardSubtaskUsesTemplate (BoardAssignmentSubtask s) = CASE
+    WHEN boardSubtaskType(s) THEN usesTemplate(boardSubtaskType(s))
+    WHEN boardRuleType(boardSubtaskRule(s)) THEN usesTemplate(boardRuleType(boardSubtaskRule(s)))
+    ELSE usesTemplate(formTaskType());
+boardSubtaskUsesServiceTemplate (BoardAssignmentSubtask s) =
+    boardServiceFillingType(boardSubtaskEffectiveType(s));
+boardSubtaskHasTemplate (BoardAssignmentSubtask s) =
+    boardSubtaskUsesTemplate(s) OR boardSubtaskUsesServiceTemplate(s);
+boardSubtaskEffectiveTemplate (BoardAssignmentSubtask s) =
+    IF boardSubtaskUsesTemplate(s)
+    THEN OVERRIDE boardSubtaskTemplate(s), boardRuleFillingTemplate(boardSubtaskRule(s));
+boardSubtaskRuleServiceTemplate (BoardAssignmentSubtask s) =
+    boardRuleServiceTemplate(boardSubtaskRule(s))
+        IF boardRuleServiceType(boardSubtaskRule(s)) = boardSubtaskEffectiveType(s);
+boardSubtaskEffectiveServiceTemplate (BoardAssignmentSubtask s) =
+    IF boardSubtaskUsesServiceTemplate(s)
+    THEN OVERRIDE boardSubtaskTemplate(s), boardSubtaskRuleServiceTemplate(s);
+
+// Ограничения на шаблоны действуют и для архивных правил. Каждое правило показываем
+// один раз, даже если его шаблон наследуют несколько подзадач.
+boardRuleHasSubtaskService (BoardAssignmentRule r, Template f) =
+    GROUP MAX TRUE IF boardSubtaskRule(BoardAssignmentSubtask s) = r
+        AND family(boardSubtaskEffectiveServiceTemplate(s)) = f;
+
+boardServiceAssignmentRuleNames (TaskProject p, Template f) += TEXT(GROUP CONCAT
+    ('«' + boardRuleName(BoardAssignmentRule r) + '»' + (IF boardRuleArchived(r) THEN ' (в архиве)' ELSE ''))
+    IF boardRuleProject(r) = p
+        AND (family(boardRuleServiceTemplate(r)) = f OR boardRuleHasSubtaskService(r, f)),
+    '\n' ORDER boardRuleName(r), r);
+
+boardSubtaskSelectedTemplate (BoardAssignmentSubtask s) =
+    OVERRIDE boardSubtaskEffectiveServiceTemplate(s), boardSubtaskEffectiveTemplate(s);
+boardSubtaskHasDeadline (BoardAssignmentSubtask s) =
+    boardSubtaskDeadlineDays(s) = 0 OR boardSubtaskDeadlineDays(s);
+
+nameBoardSubtaskType 'Тип задачи' (BoardAssignmentSubtask s) = name(boardSubtaskEffectiveType(s));
+nameBoardSubtaskTemplate 'Шаблон' (BoardAssignmentSubtask s) = name(boardSubtaskSelectedTemplate(s));
+nameBoardSubtaskPriority 'Приоритет' (BoardAssignmentSubtask s) = name(boardSubtaskPriority(s));
+nameBoardSubtaskPerformer 'Команда' (BoardAssignmentSubtask s) = name(boardSubtaskPerformer(s));
+nameBoardSubtaskDependsOn 'Начать после' (BoardAssignmentSubtask s) = boardSubtaskName(boardSubtaskDependsOn(s));
+
+changeBoardSubtaskType (BoardAssignmentSubtask s) {
+    INPUT tt = boardSubtaskType(s) CHANGE LIST name(tt) DO boardSubtaskType(s) <- tt;
+}
+
+changeBoardSubtaskTemplate (BoardAssignmentSubtask s) {
+    INPUT tp = boardSubtaskSelectedTemplate(s) CHANGE LIST name(tp)
+        WHERE tp = boardSubtaskSelectedTemplate(s)
+            OR (published(tp)
+                AND ((boardSubtaskUsesTemplate(s)
+                        AND NOT boardServiceFillingType(boardTemplateTaskType(family(tp))))
+                    OR (boardSubtaskUsesServiceTemplate(s)
+                        AND boardTemplateTaskType(family(tp)) = boardSubtaskEffectiveType(s)
+                        AND boardAvailableService(boardRuleProject(boardSubtaskRule(s)), tp))))
+        DO boardSubtaskTemplate(s) <- tp;
+}
+
+changeBoardSubtaskPriority (BoardAssignmentSubtask s) {
+    INPUT p = boardSubtaskPriority(s) CHANGE LIST name(p) DO boardSubtaskPriority(s) <- p;
+}
+
+changeBoardSubtaskPerformer (BoardAssignmentSubtask s) {
+    INPUT p = boardSubtaskPerformer(s) CHANGE LIST name(p)
+        WHERE p IS TaskUnit AND (p = boardSubtaskPerformer(s)
+            OR (NOT archived(p)
+                AND teamAdded(boardRuleProject(boardSubtaskRule(s)), p AS TaskUnit)))
+        DO boardSubtaskPerformer(s) <- p;
+}
+
+changeBoardSubtaskDependsOn (BoardAssignmentSubtask s) {
+    INPUT p = boardSubtaskDependsOn(s) CHANGE LIST boardSubtaskName(p)
+        WHERE boardSubtaskRule(p) = boardSubtaskRule(s)
+            AND boardSubtaskIndex(p) < boardSubtaskIndex(s)
+            AND boardSubtaskHasDeadline(p) AND boardSubtaskHasDeadline(s)
+            AND boardSubtaskDeadlineDays(s) > boardSubtaskDeadlineDays(p)
+        DO boardSubtaskDependsOn(s) <- p;
+}
+
+changeBoardRuleSubtaskOrder (BoardAssignmentRule r) {
+    INPUT o = boardRuleSubtaskOrder(r) CHANGE LIST caption(o)
+        DO boardRuleSubtaskOrderData(r) <- o;
+}
+
+boardRuleSubtaskCount (BoardAssignmentRule r) =
+    GROUP SUM 1 IF boardSubtaskRule(BoardAssignmentSubtask s) = r;
+boardSubtaskOrderCount (BoardAssignmentRule r, INTEGER i) =
+    GROUP SUM 1 IF boardSubtaskRule(BoardAssignmentSubtask s) = r AND boardSubtaskIndex(s) = i;
+maxBoardSubtaskIndex (BoardAssignmentRule r) =
+    GROUP MAX boardSubtaskIndex(BoardAssignmentSubtask s) IF boardSubtaskRule(s) = r;
+
+addBoardAssignmentSubtask 'Добавить подзадачу' (BoardAssignmentRule r) {
+    NEW s = BoardAssignmentSubtask {
+        boardSubtaskRule(s) <- r;
+        boardSubtaskIndex(s) <- (OVERRIDE maxBoardSubtaskIndex(r), 0) + 1;
+    }
+}
+
+boardSubtaskDependencyAllowed (BoardAssignmentSubtask s, BoardAssignmentSubtask p) =
+    boardSubtaskRule(s) = boardSubtaskRule(p)
+        AND boardSubtaskIndex(p) < boardSubtaskIndex(s)
+        AND boardSubtaskHasDeadline(p) AND boardSubtaskHasDeadline(s)
+        AND boardSubtaskDeadlineDays(s) > boardSubtaskDeadlineDays(p);
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND (NOT boardSubtaskIndex(s) OR boardSubtaskIndex(s) < 1)
+    MESSAGE 'Укажите положительный порядок подзадачи';
+
+CONSTRAINT boardSubtaskOrderCount(boardSubtaskRule(BoardAssignmentSubtask s), boardSubtaskIndex(s)) > 1
+    MESSAGE 'Порядок подзадач в правиле должен быть уникальным';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask AND NOT boardSubtaskName(s)
+    MESSAGE 'Укажите название подзадачи';
+
+CONSTRAINT boardSubtaskDeadlineDays(BoardAssignmentSubtask s) < 0
+    MESSAGE 'Срок подзадачи не может быть отрицательным (0 — «сегодня»)';
+
+CONSTRAINT boardSubtaskType(BoardAssignmentSubtask s)
+        AND boardSubtaskTemplate(s) AND NOT usesTemplate(boardSubtaskType(s))
+        AND NOT boardServiceFillingType(boardSubtaskType(s))
+    MESSAGE 'Для типа подзадачи, не выполняемого по шаблону, уберите шаблон подзадачи';
+
+CONSTRAINT boardSubtaskType(BoardAssignmentSubtask s)
+        AND boardRuleFillingTemplate(boardSubtaskRule(s)) AND NOT usesTemplate(boardSubtaskType(s))
+    MESSAGE 'Шаблон правила нельзя применить к типу подзадачи, не выполняемому по шаблону';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND NOT boardSubtaskType(s)
+        AND boardRuleType(boardSubtaskRule(s))
+        AND boardSubtaskTemplate(s) AND NOT usesTemplate(boardRuleType(boardSubtaskRule(s)))
+        AND NOT boardServiceFillingType(boardRuleType(boardSubtaskRule(s)))
+    MESSAGE 'Для типа подзадачи, не выполняемого по шаблону, уберите шаблон подзадачи';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND NOT boardSubtaskType(s)
+        AND boardRuleType(boardSubtaskRule(s))
+        AND boardRuleFillingTemplate(boardSubtaskRule(s))
+        AND NOT usesTemplate(boardRuleType(boardSubtaskRule(s)))
+    MESSAGE 'Для типа подзадачи, не выполняемого по шаблону, уберите шаблон правила';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND NOT boardSubtaskType(s)
+        AND NOT boardRuleType(boardSubtaskRule(s))
+        AND boardSubtaskTemplate(s) AND NOT usesTemplate(formTaskType())
+        AND NOT boardServiceFillingType(formTaskType())
+    MESSAGE 'Для типа подзадачи, не выполняемого по шаблону, уберите шаблон подзадачи';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND NOT boardSubtaskType(s)
+        AND NOT boardRuleType(boardSubtaskRule(s))
+        AND boardRuleFillingTemplate(boardSubtaskRule(s)) AND NOT usesTemplate(formTaskType())
+    MESSAGE 'Для типа подзадачи, не выполняемого по шаблону, уберите шаблон правила';
+
+CONSTRAINT boardSubtaskType(BoardAssignmentSubtask s)
+        AND usesTemplate(boardSubtaskType(s))
+        AND NOT boardSubtaskTemplate(s) AND NOT boardRuleFillingTemplate(boardSubtaskRule(s))
+    MESSAGE 'Для типа подзадачи, выполняемого по шаблону, выберите шаблон';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND NOT boardSubtaskType(s)
+        AND boardRuleType(boardSubtaskRule(s))
+        AND usesTemplate(boardRuleType(boardSubtaskRule(s)))
+        AND NOT boardSubtaskTemplate(s) AND NOT boardRuleFillingTemplate(boardSubtaskRule(s))
+    MESSAGE 'Для типа подзадачи, выполняемого по шаблону, выберите шаблон';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND NOT boardSubtaskType(s)
+        AND NOT boardRuleType(boardSubtaskRule(s))
+        AND usesTemplate(formTaskType())
+        AND NOT boardSubtaskTemplate(s) AND NOT boardRuleFillingTemplate(boardSubtaskRule(s))
+    MESSAGE 'Для типа подзадачи, выполняемого по шаблону, выберите шаблон';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND boardSubtaskUsesServiceTemplate(s)
+        AND NOT boardSubtaskEffectiveServiceTemplate(s)
+    MESSAGE 'Для типа услуги выберите шаблон услуги';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND boardSubtaskEffectiveServiceTemplate(s)
+        AND (NOT boardTemplateTaskType(family(boardSubtaskEffectiveServiceTemplate(s)))
+            OR boardTemplateTaskType(family(boardSubtaskEffectiveServiceTemplate(s)))
+                != boardSubtaskEffectiveType(s))
+    MESSAGE 'Шаблон услуги должен соответствовать типу подзадачи';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND boardSubtaskEffectiveServiceTemplate(s)
+        AND NOT boardAvailableService(boardRuleProject(boardSubtaskRule(s)),
+            boardSubtaskEffectiveServiceTemplate(s))
+    MESSAGE 'Шаблон услуги подзадачи не подключён к проекту правила';
+
+CONSTRAINT BoardAssignmentSubtask s IS BoardAssignmentSubtask
+        AND boardSubtaskTemplate(s)
+        AND boardServiceFillingType(boardTemplateTaskType(family(boardSubtaskTemplate(s))))
+        AND NOT boardSubtaskUsesServiceTemplate(s)
+    MESSAGE 'Выберите тип услуги, соответствующий шаблону услуги подзадачи';
+
+CONSTRAINT SETCHANGED(boardSubtaskPerformer(BoardAssignmentSubtask s))
+        AND archived(boardSubtaskPerformer(s))
+    CHECKED BY boardSubtaskPerformer[BoardAssignmentSubtask]
+    MESSAGE 'Нельзя выбрать в шаблон подзадачи исполнителя или команду в архиве';
+
+CONSTRAINT boardSubtaskDependsOn(BoardAssignmentSubtask s)
+        AND NOT boardSubtaskDependencyAllowed(s, boardSubtaskDependsOn(s))
+    CHECKED BY boardSubtaskDependsOn[BoardAssignmentSubtask]
+    MESSAGE 'Предшественник должен быть выше в этом правиле, а срок подзадачи — позже его срока';
+
+CONSTRAINT DROPPED(BoardAssignmentSubtask p IS BoardAssignmentSubtask)
+        AND PREV(boardSubtaskDependsOn(BoardAssignmentSubtask s) = p)
+        AND s IS BoardAssignmentSubtask AND NOT DROPPED(s IS BoardAssignmentSubtask)
+    MESSAGE 'Сначала уберите зависимость от удаляемой подзадачи';
+
+CONSTRAINT (SET(BoardAssignmentSubtask s IS BoardAssignmentSubtask)
+        OR CHANGED(boardSubtaskRule(s)) OR CHANGED(boardSubtaskIndex(s))
+        OR CHANGED(boardSubtaskName(s)) OR CHANGED(boardSubtaskType(s))
+        OR CHANGED(boardSubtaskTemplate(s)) OR CHANGED(boardSubtaskPriority(s))
+        OR CHANGED(boardSubtaskDeadlineDays(s)) OR CHANGED(boardSubtaskPerformer(s))
+        OR CHANGED(boardSubtaskDependsOn(s)))
+        AND s IS BoardAssignmentSubtask AND byPerson()
+        AND NOT canManage(boardRuleProject(boardSubtaskRule(s)))
+    MESSAGE 'Править подзадачи может роль с правом «Править настройки»';
+
+CONSTRAINT CHANGED(boardRuleSubtaskOrderData(BoardAssignmentRule r))
+        AND r IS BoardAssignmentRule AND byPerson()
+        AND NOT canManage(boardRuleProject(r))
+    MESSAGE 'Править правила автоназначения может роль с правом «Править настройки»';
+
+CONSTRAINT DROPPED(BoardAssignmentSubtask s IS BoardAssignmentSubtask)
+        AND byPerson()
+        AND NOT canManage(PREV(boardRuleProject(boardSubtaskRule(s))))
+    MESSAGE 'Удалять подзадачи может роль с правом «Править настройки»';
+
+CONSTRAINT DROPPED(TaskType tt IS TaskType)
+        AND PREV(boardSubtaskType(BoardAssignmentSubtask s) = tt)
+        AND s IS BoardAssignmentSubtask
+    MESSAGE 'Тип задачи используется в подзадаче: сначала уберите его';
+
+CONSTRAINT DROPPED(Template tp IS Template)
+        AND PREV(boardSubtaskTemplate(BoardAssignmentSubtask s) = tp)
+        AND s IS BoardAssignmentSubtask
+    MESSAGE 'Шаблон используется в подзадаче: сначала уберите его';
+
+CONSTRAINT DROPPED(TaskPriority p IS TaskPriority)
+        AND PREV(boardSubtaskPriority(BoardAssignmentSubtask s) = p)
+        AND s IS BoardAssignmentSubtask
+    MESSAGE 'Приоритет используется в подзадаче: сначала уберите его';
+
+CONSTRAINT DROPPED(TaskPerformer p IS TaskPerformer)
+        AND PREV(boardSubtaskPerformer(BoardAssignmentSubtask s) = p)
+        AND s IS BoardAssignmentSubtask
+    MESSAGE 'Исполнитель используется в подзадаче: сначала уберите его';
+
+EXTEND FORM boardAssignmentRule
+    OBJECTS s = BoardAssignmentSubtask
+    PROPERTIES(s) boardSubtaskIndex, boardSubtaskName,
+        nameBoardSubtaskType ON CHANGE changeBoardSubtaskType(s),
+        nameBoardSubtaskTemplate ON CHANGE changeBoardSubtaskTemplate(s)
+            SHOWIF boardSubtaskHasTemplate(s),
+        nameBoardSubtaskPriority ON CHANGE changeBoardSubtaskPriority(s),
+        boardSubtaskDeadlineDays,
+        nameBoardSubtaskPerformer ON CHANGE changeBoardSubtaskPerformer(s),
+        nameBoardSubtaskDependsOn ON CHANGE changeBoardSubtaskDependsOn(s)
+    PROPERTIES(r) boardRuleSubtaskOrder SELECT 'dropdown'
+        ON CHANGE changeBoardRuleSubtaskOrder(r)
+        SHOWIF boardRuleSubtaskCount(r)
+    PROPERTIES(r) addBoardAssignmentSubtask DRAW s TOOLBAR
+    PROPERTIES(s) DELETE
+    FILTERS boardSubtaskRule(s) = r
+    ORDERS boardSubtaskIndex(s)
+;
+
+DESIGN boardAssignmentRule {
+    BOX(r) { class = 'sd-assignment-rule-fields'; }
+    BOX(s) { class = 'sd-assignment-rule-subtasks'; }
+}
+
+boardRuleSubtaskTask = DATA LOCAL Task (Task, BoardAssignmentSubtask);
+boardRuleSubtasksApplied = DATA LOCAL BoardAssignmentRule (Task);
+
+// Только для черновика. Объект, выбранный вручную, не подменяем объектом родителя.
+boardSubtaskInheritedObject = DATA LOCAL CheckObject (Task);
+boardSubtaskObjectFromParent (Task c, CheckObject o) = o
+    IF NOT boardTaskServiceTemplate(c)
+        OR boardProjectServiceObjectAllowed(project(board(c)), family(boardTaskServiceTemplate(c)), o);
+
+syncBoardSubtaskObject (Task t, Task c) {
+    IF checkObject(c) = boardSubtaskInheritedObject(c)
+            OR NOT (checkObject(c) OR boardSubtaskInheritedObject(c)) THEN {
+        boardSubtaskInheritedObject(c) <- boardSubtaskObjectFromParent(c, checkObject(t));
+        checkObject(c) <- boardSubtaskInheritedObject(c);
+    }
+}
+
+boardRuleGeneratedSubtask (Task c) =
+    GROUP SUM 1 IF boardRuleSubtaskTask(Task t, BoardAssignmentSubtask s) = c;
+
+clearBoardSubtaskAutoAssignee (Task c) {
+    IF autoAssignee(c) = assignedTo(c) THEN autoAssignee(c) <- NULL;
+    assignedTo(c) <- NULL;
+}
+
+// Автоправило может подставить пользователя после назначения команды.
+WHEN LOCAL CHANGED(assignedTo[Task](Task c))
+        AND boardRuleGeneratedSubtask(c) > 0
+        AND assignedTeam(c) AND assignedTo(c)
+        AND (assignedTo(c) = currentPerformer()
+            OR NOT assignedTeamAssignee(c, assignedTo(c)))
+    DO clearBoardSubtaskAutoAssignee(c);
+
+WHEN LOCAL CHANGED(assignedTeam[Task](Task c))
+        AND boardRuleGeneratedSubtask(c) > 0
+        AND assignedTeam(c) AND assignedTo(c)
+        AND (assignedTo(c) = currentPerformer()
+            OR NOT assignedTeamAssignee(c, assignedTo(c)))
+    DO clearBoardSubtaskAutoAssignee(c);
+
+createBoardAssignmentSubtasks (Task t, BoardAssignmentRule r) {
+    FOR BoardAssignmentSubtask s AND boardSubtaskRule(s) = r DO
+        boardRuleSubtaskTask(t, s) <- NULL;
+
+    IF boardRuleSubtaskCount(r) THEN
+        boardSubtaskOrderData(t) <- boardRuleSubtaskOrder(r);
+
+    // Сначала пакетно создаём задачи; зависимости связываем после заполнения всей карты строк.
+    FOR BoardAssignmentSubtask s AND boardSubtaskRule(s) = r
+        ORDER boardSubtaskIndex(s), s NEW c = Task DO {
+        parentTask(c) <- t;
+        name(c) <- boardSubtaskName(s);
+        IF board(t) THEN {
+            // Назначение выбирается ниже, чтобы не назначать задачу сначала на автора.
+            manualBoardSubtaskCreation(c) <- TRUE;
+            onBoardCreate(c, board(t));
+            manualBoardSubtaskCreation(c) <- NULL;
+        }
+        type(c) <- boardSubtaskEffectiveType(s);
+        IF boardSubtaskUsesServiceTemplate(s) THEN
+            boardTaskServiceTemplate(c) <- boardSubtaskEffectiveServiceTemplate(s);
+        ELSE
+            template(c) <- boardSubtaskEffectiveTemplate(s);
+        syncBoardSubtaskObject(t, c);
+        priority(c) <- OVERRIDE boardSubtaskPriority(s), priority(t);
+        IF boardSubtaskHasDeadline(s) THEN
+            deadline(c) <- sum(currentDate(), boardSubtaskDeadlineDays(s));
+
+        boardRuleSubtaskTask(t, s) <- c;
+    }
+
+    FOR BoardAssignmentSubtask s AND boardSubtaskRule(s) = r DO
+        FOR Task c AND c = boardRuleSubtaskTask(t, s) DO {
+            LOCAL p = TaskPerformer();
+            IF boardSubtaskPerformer(s) THEN
+                p() <- activePerformer(boardSubtaskPerformer(s));
+            ELSE {
+                resolveBoardRuleAssignment(c);
+                p() <- boardRuleAssigneeCache(c);
+                IF NOT p() THEN p() <- ruleAssignee(c);
+            }
+            IF p() THEN {
+                IF p() IS TaskUnit THEN assignedTo(c) <- NULL;
+                assignTaskPerformer(c, p());
+                autoAssignee(c) <- assignedTo(c);
+                autoAssignedTeam(c) <- assignedTeam(c);
+            }
+
+            IF boardSubtaskDependsOn(s) THEN {
+                start(c) <- sum(deadline(boardRuleSubtaskTask(t, boardSubtaskDependsOn(s))), 1);
+                NEW l = TaskLink {
+                    predecessor(l) <- boardRuleSubtaskTask(t, boardSubtaskDependsOn(s));
+                    successor(l) <- c;
+                    type(l) <- TaskLinkType.fs;
+                }
+            }
+        }
+}
+
+setBoardAssignmentSubtasks (Task t, BoardAssignmentRule r) {
+    FOR BoardAssignmentSubtask s AND boardRuleSubtaskTask(t, s) DO {
+        DELETE Task c WHERE c = boardRuleSubtaskTask(t, s);
+        boardRuleSubtaskTask(t, s) <- NULL;
+    }
+
+    boardRuleSubtasksApplied(t) <- r;
+    IF r THEN createBoardAssignmentSubtasks(t, r);
+}
+
+syncBoardAssignmentSubtasks (Task t) {
+    LOCAL r = BoardAssignmentRule();
+    resolveBoardRuleAssignment(t);
+    r() <- boardRuleAssignmentRuleCache(t);
+
+    IF r() AND boardRuleSubtasksApplied(t) = r() THEN {
+        // Смена объекта не меняет правило. Сохраняем сами подзадачи, сроки и связи.
+        FOR BoardAssignmentSubtask s AND Task c = boardRuleSubtaskTask(t, s)
+                AND newTask(c) AND parentTask(c) = t DO
+            syncBoardSubtaskObject(t, c);
+    } ELSE IF r() THEN
+        setBoardAssignmentSubtasks(t, r());
+    ELSE IF boardRuleSubtasksApplied(t) THEN
+        setBoardAssignmentSubtasks(t, NULL);
+}
+
+// В карточке родителя поля объекта подзадачи нет. Показываем, какая именно
+// подзадача требует другого объекта, до общего ограничения на сохранение.
+validateBoardSubtaskObjects (Task t) {
+    IF NOT newTask(t) OR NOT boardRuleSubtasksApplied(t) OR boardTaskServiceObjectMissing(t) THEN RETURN;
+    FOR BoardAssignmentSubtask s AND Task c = boardRuleSubtaskTask(t, s)
+            AND parentTask(c) = t AND boardTaskServiceObjectMissing(c)
+            ORDER boardSubtaskIndex(s), s TOP 1 DO {
+        MESSAGE CONCAT '', 'Подзадача «', name(c), '» требует объект услуги «',
+            nameBoardTaskServiceTemplate(c), '». Выберите подходящий объект в задаче или измените правило автоназначения.';
+        System.beforeCanceled() <- TRUE;
+    }
+}
+
+WHEN (CHANGED(board(Task t)) OR CHANGED(checkObject(t)) OR CHANGED(type(t)) OR CHANGED(template(t))
+        OR CHANGED(boardTaskServiceTemplate(t)))
+        AND freshTask(t) AND NOT parentTask(t) AND NOT manualAssignmentSubtasksPending(t) DO {
+    syncBoardAssignmentSubtasks(t);
+}
+
+WHEN LOCAL FORMS task (CHANGED(board(Task t)) OR CHANGED(checkObject(t)) OR CHANGED(type(t))
+        OR CHANGED(template(t)) OR CHANGED(boardTaskServiceTemplate(t)))
+    AND newTask(t) AND NOT parentTask(t) DO
+    syncBoardAssignmentSubtasks(t);
+
+EXTEND FORM task
+    EVENTS ON APPLY BEFORE { validateBoardSubtaskObjects(t); }
+    EVENTS ON OK BEFORE { validateBoardSubtaskObjects(t); }
+    EVENTS ON INIT {
+        IF newTask(t) AND NOT parentTask(t) THEN
+            syncBoardAssignmentSubtasks(t);
+    }
+    EVENTS ON APPLY {
+        IF NOT parentTask(t) AND (newTask(t) OR manualAssignmentSubtasksPending(t)) THEN {
+            syncBoardAssignmentSubtasks(t);
+            manualAssignmentSubtasksPending(t) <- NULL;
+        }
+    }
+;

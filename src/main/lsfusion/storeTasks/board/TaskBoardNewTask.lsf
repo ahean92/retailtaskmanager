@@ -1,0 +1,16 @@
+MODULE TaskBoardNewTask;
+
+// Признаки новой задачи доски. Жили в ядре (StoreTaskCore); в HEAD их нет, поэтому объявлены здесь.
+// StoreTaskCore — Task; TaskUnit — команда по умолчанию.
+REQUIRE StoreTaskCore, TaskUnit;
+
+NAMESPACE StoreTask;
+
+// Пропускает неформенную генерацию: подзадачи карточки с доски создаются в её локальной форме.
+manualAssignmentSubtasksPending = DATA LOCAL BOOLEAN (Task);
+autoAssignedTeam = DATA LOCAL TaskUnit (Task);
+assignmentDefaultTeam = ABSTRACT TaskUnit (Task);
+
+// Новый объект задачи в этой сессии — то же, что newTask (StoreTaskAccess), но виден модулям,
+// которые прав доступа не требуют: карточка закрывает «Объект» у сохранённой задачи.
+freshTask (Task t) = t IS Task AND NOT PREV(t IS Task);

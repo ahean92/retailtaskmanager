@@ -1,0 +1,98 @@
+MODULE TaskBoardSearch;
+
+// TaskBoardTask — board/nameBoard/nameColumn задачи; TaskBoardView — доска boardKanban (поле поиска
+// над доской); TaskBoardArchive — archivedTask; TaskBoardCard — openBoardTask; TaskBoardForms —
+// раздел serviceDesk навигатора; StoreTaskCore — Task, idName, description, tags, nameAssignedTo,
+// deadline, start; StoreTaskForms — TaskComment и его text (класс объявляет метакод там);
+// TaskBoardAccess — boardTaskVisible; Utils — isISubstring, trim (транзитивному REQUIRE не доверять)
+REQUIRE TaskBoardTask, TaskBoardView, TaskBoardArchive, TaskBoardCard, TaskBoardForms, TaskBoardAccess,
+        StoreTaskCore, StoreTaskForms, Utils;
+
+NAMESPACE StoreTask;
+
+// Поиск задач Service Desk, как в YouGile: одна строка — и задачи всех досок, которые человек видит,
+// включая закрытые и архивные. Ищется по номеру и названию, меткам, описанию и переписке, без учёта
+// регистра (ILIKE). Тот же поиск — полем над доской, по выбранной доске.
+
+searchText 'Поиск' = DATA LOCAL STRING[100] ();
+searchQuery () = trim(searchText());
+
+foundInName (Task t, TEXT q) = isISubstring(idName(t), q);
+foundInTags (Task t, TEXT q) = isISubstring(tags(t), q);
+foundInDescription (Task t, TEXT q) = isISubstring(STRING(description(t)), q);
+foundInComments (Task t, TEXT q) = GROUP SUM 1 IF task(TaskComment c) = t AND isISubstring(STRING(text(c)), q);
+
+foundAnywhere (Task t, TEXT w) = foundInName(t, w) OR foundInTags(t, w) OR foundInDescription(t, w)
+    OR foundInComments(t, w);
+
+// Строка ищется по словам, как в YouGile: «принтер зал» находит «Настроить принтер ценников в
+// торговом зале» — каждое слово где угодно и в любом порядке. Слов — до пяти (дальше не
+// уточняют), перебор явный, а не рекурсией: запрос остаётся плоским. Лишние пробелы дают пустое
+// слово, оно совпадает со всем и ничего не портит.
+word (TEXT q, INTEGER i) = getWord(q, ' ', i);
+foundWord (Task t, TEXT q, INTEGER i) = NOT word(q, i) OR foundAnywhere(t, word(q, i));
+found (Task t, TEXT q) = word(q, 1) AND foundAnywhere(t, word(q, 1)) AND foundWord(t, q, 2)
+    AND foundWord(t, q, 3) AND foundWord(t, q, 4) AND foundWord(t, q, 5);
+
+// где совпало хоть одно слово строки
+hitName (Task t, TEXT q) = foundInName(t, word(q, 1)) OR foundInName(t, word(q, 2)) OR foundInName(t, word(q, 3))
+    OR foundInName(t, word(q, 4)) OR foundInName(t, word(q, 5));
+hitTags (Task t, TEXT q) = foundInTags(t, word(q, 1)) OR foundInTags(t, word(q, 2)) OR foundInTags(t, word(q, 3))
+    OR foundInTags(t, word(q, 4)) OR foundInTags(t, word(q, 5));
+hitDescription (Task t, TEXT q) = foundInDescription(t, word(q, 1)) OR foundInDescription(t, word(q, 2))
+    OR foundInDescription(t, word(q, 3)) OR foundInDescription(t, word(q, 4)) OR foundInDescription(t, word(q, 5));
+hitComments (Task t, TEXT q) = foundInComments(t, word(q, 1)) OR foundInComments(t, word(q, 2))
+    OR foundInComments(t, word(q, 3)) OR foundInComments(t, word(q, 4)) OR foundInComments(t, word(q, 5));
+foundWhere 'Где найдено' (Task t, TEXT q) = CONCAT ', ', 'номер / название' IF hitName(t, q),
+    'метки' IF hitTags(t, q), 'описание' IF hitDescription(t, q), 'переписка' IF hitComments(t, q);
+
+// по строке, введённой на форме: свойства формы ждут параметры-объекты, а не выражения
+foundNow (Task t) = found(t, searchQuery());
+foundWhereNow 'Где найдено' (Task t) = foundWhere(t, searchQuery());
+
+// --- «Поиск задач» ---
+FORM boardSearch 'Поиск задач'
+    PROPERTIES() searchText
+
+    OBJECTS t = Task
+    PROPERTIES(t) READONLY idName, foundWhereNow, nameBoard, nameColumn, nameStatus, nameAssignedTo, nameAssigneeTeam, tags,
+        deadline, start, archivedTask
+    PROPERTIES(t) openBoardTask TOOLBAR
+    ORDERS start(t) DESC
+    FILTERS board(t), boardTaskVisible(t), foundNow(t)
+
+    FILTERGROUP searchScope
+        FILTER 'Только открытые' opened(t)
+
+    EVENTS ON INIT cacheBoardSessionRights()
+;
+
+DESIGN boardSearch {
+    OBJECTS {
+        NEW searchHeader FIRST {
+            horizontal = TRUE;
+            alignment = STRETCH;
+            MOVE PROPERTY(searchText()) { charWidth = 50; fontSize = 14; }
+            MOVE FILTERGROUPS(t);
+        }
+        MOVE BOX(t) { caption = 'Найденные задачи'; fill = 1; }
+    }
+}
+
+// --- поле поиска над доской: только выбранная доска, её карточки и «Список» ---
+EXTEND FORM boardKanban
+    PROPERTIES() searchText
+    FILTERS NOT searchQuery() OR foundNow(tk), NOT searchQuery() OR foundNow(tl)
+;
+
+DESIGN boardKanban {
+    boardHeader {
+        MOVE PROPERTY(searchText()) AFTER PROPERTY(nameShownBoard()) { charWidth = 18; }
+    }
+}
+
+NAVIGATOR {
+    serviceDesk {
+        NEW boardSearch AFTER myBoardTasks IMAGE 'fa-solid fa-magnifying-glass';
+    }
+}

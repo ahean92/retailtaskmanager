@@ -1,0 +1,145 @@
+MODULE TaskBoardLinks;
+
+// TaskBoardTask — board задачи; TaskBoardModel — project доски; TaskBoardAccess — boardObserverOnly;
+// StoreTaskCore — Task, idName, start,
+// deadline, closed, canceledTask, status; StoreTaskStatus — taskStatus(id): статус «Новый»;
+// StoreTaskForms — форма task (шапка карточки, значок «Ждёт»); TaskBoardAccess — boardTaskVisible;
+// Time — sum(DATE, INTEGER); Utils — toChar (дата в сообщении) (транзитивному REQUIRE не доверять)
+REQUIRE TaskBoardTask, TaskBoardModel, TaskBoardAccess, StoreTaskCore, StoreTaskStatus,
+        StoreTaskForms, StoreTaskAccess, Time, Utils;
+
+NAMESPACE StoreTask;
+
+// Связи задач, как в MS Project (docs/mvp/sd-boards-design.md): предшественник → последователь
+// с типом и задержкой. В отличие от подзадачи (часть целого, TaskBoardDetails) связь — порядок
+// работ: система не даёт начать или закрыть последователя раньше, чем позволяет предшественник,
+// и не даёт поставить сроки, которые связь нарушают. Автосдвига последователей нет — только запрет.
+// Связь — внутри одного проекта.
+
+CLASS TaskLinkType 'Тип связи' {
+    fs 'Окончание → начало',
+    ss 'Начало → начало',
+    ff 'Окончание → окончание',
+    sf 'Начало → окончание'
+}
+
+CLASS TaskLink 'Связь задач';
+TABLE taskLink (TaskLink);
+
+predecessor 'Предшественник' = DATA Task (TaskLink) NONULL DELETE INDEXED;
+successor 'Последователь' = DATA Task (TaskLink) NONULL DELETE INDEXED;
+type 'Тип связи' = DATA TaskLinkType (TaskLink);
+// Задержка в днях: положительная — пауза между работами, отрицательная — перекрытие.
+lag 'Задержка, дн.' = DATA INTEGER (TaskLink);
+
+linkType (TaskLink l) = OVERRIDE type(l), TaskLinkType.fs;
+lagDays (TaskLink l) = OVERRIDE lag(l), 0;
+
+WHEN SET(TaskLink l IS TaskLink) AND NOT type(l) DO type(l) <- TaskLinkType.fs;
+
+describe 'Связь' (TaskLink l) = CONCAT '', idName(predecessor(l)), ' → ', idName(successor(l)),
+    ' (', caption(linkType(l)), ')';
+
+// ===== целостность =====
+CONSTRAINT predecessor(TaskLink l) = successor(l)
+    MESSAGE 'Задача не может быть связана сама с собой';
+
+countLinks (Task p, Task s) = GROUP SUM 1 BY predecessor(TaskLink l), successor(l);
+CONSTRAINT countLinks(Task p, Task s) > 1
+    MESSAGE 'Между этими задачами связь уже есть';
+
+// Задача в цепочке после другой (по связям, через любое число шагов). Цикл (А → Б → В → А)
+// означает, что задача идёт после самой себя.
+linked (Task p, Task s) = TRUE IF countLinks(p, s);
+follows (Task p, Task s) = RECURSION linked(p, s) STEP linked($s, s) CYCLES YES;
+
+CONSTRAINT follows(Task t, t)
+    MESSAGE 'Связи образуют цикл: задача оказалась бы после самой себя';
+
+CONSTRAINT TaskLink l IS TaskLink AND NOT project(board(predecessor(l))) = project(board(successor(l)))
+    MESSAGE 'Связывать можно только задачи одного проекта';
+
+CONSTRAINT (SETCHANGED(predecessor(TaskLink l)) OR SETCHANGED(successor(l)) OR CHANGED(type(l))
+        OR CHANGED(lag(l))) AND (observerOnly(successor(l)) OR observerOnly(predecessor(l)))
+    MESSAGE 'Наблюдатель проекта может только читать задачу и писать в переписке';
+
+// ===== сроки =====
+// Дата последователя, которую связь ограничивает, и самая ранняя допустимая для неё. Сроки — дни:
+// «окончание → начало» — начать можно со следующего дня после срока предшественника.
+linkBound (TaskLink l) = CASE
+    WHEN linkType(l) = TaskLinkType.fs THEN sum(deadline(predecessor(l)), 1 + lagDays(l))
+    WHEN linkType(l) = TaskLinkType.ss THEN sum(start(predecessor(l)), lagDays(l))
+    WHEN linkType(l) = TaskLinkType.ff THEN sum(deadline(predecessor(l)), lagDays(l))
+    WHEN linkType(l) = TaskLinkType.sf THEN sum(start(predecessor(l)), lagDays(l));
+
+linkDate (TaskLink l) = IF linkType(l) = TaskLinkType.fs OR linkType(l) = TaskLinkType.ss
+    THEN start(successor(l)) ELSE deadline(successor(l));
+
+datesBroken (TaskLink l) = linkDate(l) < linkBound(l);
+
+dateMessage (TaskLink l) = CONCAT '', idName(successor(l)),
+    IF linkType(l) = TaskLinkType.fs OR linkType(l) = TaskLinkType.ss THEN ': начало ' ELSE ': срок ',
+    'не раньше ', toChar(linkBound(l), 'DD.MM.YYYY'), ' — связь «', caption(linkType(l)), '» с ',
+    idName(predecessor(l));
+
+// Проверяется при любой смене дат обеих задач и самой связи — и с Ганта, и из карточки.
+CONSTRAINT datesBroken(TaskLink l)
+    MESSAGE 'Сроки нарушают связь задач'
+    PROPERTIES dateMessage(l);
+
+// ===== статусы =====
+notStarted (Task t) = NOT status(t) OR status(t) = taskStatus('new');
+// последователь в работе: не «Новый» и не отменён (отменить можно всегда)
+linkInWork (Task t) = NOT notStarted(t) AND NOT canceledTask(t);
+// последователь завершён: закрыт, но не отменой
+linkFinished (Task t) = closed(t) AND NOT canceledTask(t);
+
+statusBroken (TaskLink l) = CASE
+    WHEN linkType(l) = TaskLinkType.fs THEN linkInWork(successor(l)) AND NOT closed(predecessor(l))
+    WHEN linkType(l) = TaskLinkType.ss THEN linkInWork(successor(l)) AND notStarted(predecessor(l))
+    WHEN linkType(l) = TaskLinkType.ff THEN linkFinished(successor(l)) AND NOT closed(predecessor(l))
+    WHEN linkType(l) = TaskLinkType.sf THEN linkFinished(successor(l)) AND notStarted(predecessor(l));
+
+statusMessage (TaskLink l) = CONCAT '', idName(successor(l)),
+    IF linkType(l) = TaskLinkType.fs OR linkType(l) = TaskLinkType.ss THEN ': начать можно, когда '
+        ELSE ': закрыть можно, когда ',
+    idName(predecessor(l)),
+    IF linkType(l) = TaskLinkType.fs OR linkType(l) = TaskLinkType.ff THEN ' будет закрыта'
+        ELSE ' будет начата';
+
+// Судит смену статуса последователя и заведение/правку связи. Переоткрыть предшественника,
+// когда последователь уже в работе, можно: откатывать чужую работу запрет не должен.
+CONSTRAINT (CHANGED(status(successor(TaskLink l))) OR SETCHANGED(predecessor(l)) OR SETCHANGED(successor(l))
+        OR CHANGED(type(l))) AND statusBroken(l)
+    MESSAGE 'Статус нарушает связь задач'
+    PROPERTIES statusMessage(l);
+
+// ===== для доски и Ганта =====
+// Ждёт: связь не даёт начать задачу сейчас (предшественник «окончание → начало» не закрыт или
+// «начало → начало» не начат). На карточке канбана — значок замка.
+blocksStart (TaskLink l) = (linkType(l) = TaskLinkType.fs AND NOT closed(predecessor(l)))
+    OR (linkType(l) = TaskLinkType.ss AND notStarted(predecessor(l)));
+// номер задачи дают при сохранении — у несохранённой показываем название
+waitingFor 'Ждёт' (Task t) = GROUP CONCAT (OVERRIDE '#' + id(predecessor(TaskLink l)), name(predecessor(l))), ', ' ORDER l
+    WHERE successor(l) = t AND blocksStart(l) AND boardTaskVisible(predecessor(l));
+
+// Стрелки Ганта: id видимых предшественников через запятую.
+ganttPredecessors (Task t) = GROUP CONCAT STRING(LONG(predecessor(TaskLink l))), ',' ORDER l
+    WHERE successor(l) = t AND boardTaskVisible(predecessor(l));
+
+// ===== карточка задачи: значок «Ждёт» в шапке =====
+EXTEND FORM task
+    PROPERTIES(t) READONLY waitingFor SHOWIF waitingFor(t)
+;
+
+DESIGN task {
+    header {
+        // Ряд объявлен здесь: форма task уже загружена через StoreTaskForms,
+        // а TaskBoardCard зависит от TaskBoardLinks и расширит его полями родителя.
+        NEW sdRelations AFTER object {
+            horizontal = TRUE;
+            alignment = STRETCH;
+            MOVE PROPERTY(waitingFor(t)) { flex = 1; }
+        }
+    }
+}

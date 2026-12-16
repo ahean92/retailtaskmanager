@@ -1,0 +1,409 @@
+MODULE FillingDesktopWorkspace;
+
+// Общий экран заполнения для desktop: компактный список пунктов слева и редактор
+// выбранного пункта справа. Базовые формы и правила записи остаются в fillable/.
+REQUIRE Execution, Filling, FillingHeader, Field, FieldType, FillOption,
+        FillRowGrid, FillingDesktopEdit,
+        StoreTaskColor, StoreTaskAccess, Corrective, SystemEvents, TemplateFormLayout;
+
+NAMESPACE StoreTask;
+
+onWebClientInit() + {
+    onWebClientInit('storeTasks/fillingDesktop.js') <- 1;
+    onWebClientInit('storeTasks/fillingDesktop.css') <- 2;
+}
+
+CLASS DesktopBooleanChoice 'Ответ' {
+    yes 'Да',
+    no 'Нет'
+}
+
+nameDesktopBooleanChoice 'Ответ' (DesktopBooleanChoice c) =
+    ISTRING[10](caption(c)) IF c IS DesktopBooleanChoice;
+
+desktopBooleanChoice (Filling e, Field f) = OVERRIDE
+    (DesktopBooleanChoice.yes IF boolValue(e, f) = TTRUE),
+    (DesktopBooleanChoice.no IF boolValue(e, f) = TFALSE);
+
+setDesktopBooleanChoice (Filling e, Field f) {
+    INPUT c = desktopBooleanChoice(e, f) CHANGE LIST nameDesktopBooleanChoice(c)
+        WHERE c IS DesktopBooleanChoice
+        DO boolValue(e, f) <- IF c = DesktopBooleanChoice.yes THEN TTRUE ELSE TFALSE;
+}
+
+desktopNorm 'Норма' (Filling e, Field f) = OVERRIDE norm(f), '—';
+
+desktopPhotoCanDetach (Filling e, Field f, INTEGER i) = TRUE
+    IF fillingDesktopEditable(e);
+
+addDesktopPhotos (Filling e, Field f, JSON files) {
+    IF NOT fillingDesktopEditable(e) THEN {
+        MESSAGE 'Заполнение доступно только для редактирования';
+        RETURN;
+    }
+    IF NOT inFilling(e, f) THEN {
+        MESSAGE 'Поле не относится к текущему заполнению';
+        RETURN;
+    }
+    IMPORT JSON FROM files FIELDS() STRING name, STRING extension, STRING data DO {
+        IF data = '' THEN {
+            MESSAGE 'Не удалось прочитать фото: ' + name;
+        } ELSE {
+            photo(e, f, (OVERRIDE lastPhotoIndex(e, f), 0) + 1) <-
+                IMAGEFILE(decode(data, 'base64'));
+        }
+    }
+}
+
+detachDesktopPhoto 'Открепить фото' (Filling e, Field f, INTEGER i) {
+    ASK 'Открепить это фото от ответа?' HEADER 'Открепить фото' DO {
+        deletePhoto(e, f, i);
+    }
+}
+
+desktopAnswerSummary 'Ответ' (Filling e, Field f) =
+    OVERRIDE (ISTRING[500]('Фото: ' + STRING[10](countPhoto(e, f)))
+        IF type(f) = FieldType.photo AND countPhoto(e, f)),
+        answer(e, f);
+
+desktopFieldState 'Состояние' (Filling e, Field f) =
+    IF needsEvidence(e, f) THEN 'Нужно подтверждение'
+    ELSE IF nonconformity(e, f) THEN 'Несоответствие'
+    ELSE IF answered(e, f) THEN 'Заполнено'
+    ELSE 'Не заполнено';
+
+desktopFieldStateBackground (Filling e, Field f) =
+    OVERRIDE (rgb(TaskColor.warningSubtle) IF needsEvidence(e, f)),
+        (rgb(TaskColor.dangerSubtle) IF nonconformity(e, f)),
+        (rgb(TaskColor.successSubtle) IF answered(e, f)),
+        rgb(TaskColor.lightSubtle);
+
+desktopSectionAnswered (Filling e, Section s) =
+    GROUP SUM 1 IF section(Field f) = s AND inFilling(e, f) AND answered(e, f);
+
+desktopSectionProgress 'Заполнено' (Filling e, Section s) =
+    STRING[30](STRING(desktopSectionAnswered(e, s)) + ' из '
+        + STRING(inFilling(e, s)) + ' заполнено');
+
+desktopSectionProgressBackground (Filling e, Section s) =
+    OVERRIDE (rgb(TaskColor.successSubtle)
+        IF desktopSectionAnswered(e, s) = inFilling(e, s)),
+        (rgb(TaskColor.infoSubtle) IF desktopSectionAnswered(e, s));
+
+firstDesktopUnansweredField (Filling e) =
+    GROUP LAST Field f ORDER DESC index(section(f)), index(f), f
+    WHERE inFilling(e, f) AND NOT answered(e, f);
+
+nextDesktopUnansweredField (Filling e, Field current) =
+    GROUP LAST Field f ORDER DESC index(section(f)), index(f), f
+    WHERE inFilling(e, f) AND NOT answered(e, f)
+        AND (index(section(f)) > index(section(current))
+            OR (section(f) = section(current) AND index(f) > index(current)));
+
+goNextUnanswered 'Следующее незаполненное' (Filling e, Field current) {
+    IF NOT fillingDesktopEditable(e) THEN {
+        MESSAGE 'Заполнение доступно только для редактирования';
+        RETURN;
+    }
+    IF nextDesktopUnansweredField(e, current) THEN {
+        SEEK FIRST filling.fld = nextDesktopUnansweredField(e, current);
+    } ELSE IF firstDesktopUnansweredField(e) THEN {
+        SEEK FIRST filling.fld = firstDesktopUnansweredField(e);
+    } ELSE
+        MESSAGE 'Все пункты заполнены';
+}
+
+EXTEND FORM filling
+    PROPERTIES desktopAnswerSummary(e, fld) READONLY SHOWIF answered(e, fld)
+    PROPERTIES desktopNorm(e, fld) READONLY
+    PROPERTIES desktopFieldState(e, fld) READONLY
+        BACKGROUND desktopFieldStateBackground(e, fld)
+    PROPERTIES desktopSectionProgress(e, sec) READONLY
+        BACKGROUND desktopSectionProgressBackground(e, sec)
+
+    OBJECTS df = Field PANEL NULL
+    FILTERS df = fld
+    PROPERTIES(df) READONLY name
+    PROPERTIES hint(df) READONLY SHOWIF hint(df) != ''
+    OBJECTS photoIndex = INTEGER CUSTOM 'fillingDesktopPhotoGallery'
+    PROPERTIES READONLY photoSrc = photo(e, df, photoIndex)
+    PROPERTIES READONLY canDetachPhoto = desktopPhotoCanDetach(e, df, photoIndex)
+    PROPERTIES GRID detachDesktopPhoto(e, df, photoIndex)
+        READONLYIF fillingDesktopReadOnly(e) SHOWIF NOT finished(e)
+    FILTERS photo(e, df, photoIndex)
+    PROPERTIES desktopNorm(e, df) READONLY
+        SHOWIF norm(df) != '' AND norm(df) != '—' AND norm(df) != '-'
+    PROPERTIES desktopFieldState(e, df) READONLY
+        BACKGROUND desktopFieldStateBackground(e, df)
+    PROPERTIES answer(e, df) READONLY SHOWIF finished(e)
+        BACKGROUND desktopFieldStateBackground(e, df)
+    PROPERTIES nameOptionValue(e, df)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF NOT finished(e) AND (type(df) = FieldType.scale OR type(df) = FieldType.choice)
+        SELECT 'dropdown'
+    PROPERTIES numberValue(e, df)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF NOT finished(e) AND (type(df) = FieldType.number OR type(df) = FieldType.score)
+    PROPERTIES boolValue(e, df)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF NOT finished(e) AND type(df) = FieldType.boolean
+    PROPERTIES textValue(e, df)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF NOT finished(e) AND (type(df) = FieldType.text
+            OR type(df) = FieldType.longtext OR type(df) = FieldType.scan)
+    PROPERTIES dateValue(e, df)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF NOT finished(e) AND type(df) = FieldType.date
+    PROPERTIES desktopBooleanChoice(e, df) ON CHANGE setDesktopBooleanChoice(e, df)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF NOT finished(e) AND type(df) = FieldType.boolean
+        SELECT 'dropdown'
+    PROPERTIES nameRefValue(e, df) READONLY
+        SHOWIF NOT finished(e) AND type(df) = FieldType.objectref AND NOT allowFreeSubject(df)
+    PROPERTIES refName(e, df) ON CHANGE clearFillingFieldRefLink(e, df)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF NOT finished(e) AND type(df) = FieldType.objectref AND allowFreeSubject(df)
+    PROPERTIES chooseFillingFieldRef(e, df)
+        SHOWIF type(df) = FieldType.objectref AND fillingDesktopEditable(e)
+    PROPERTIES clearFillingFieldRef(e, df)
+        SHOWIF type(df) = FieldType.objectref AND fillingDesktopEditable(e)
+            AND (refValue(e, df) OR refName(e, df))
+    PROPERTIES openFillingTable(e, df)
+        SHOWIF type(df) = FieldType.table AND fillingDesktopEditable(e)
+    PROPERTIES comment(e, df) NOIMAGE
+        READONLYIF finished(e) OR fillingDesktopReadOnly(e)
+    PROPERTIES prevAnswer(e, df) READONLY SHOWIF prevFilling(e)
+        BACKGROUND backgroundPrevNonconformity(e, df)
+    PROPERTIES prevNonconformity(e, df) READONLY SHOWIF prevFilling(e)
+    PROPERTIES countPhoto(e, df) ON CHANGE showPhotos(e, df)
+    PROPERTIES desktopAddPhotos = '' CUSTOM 'fillingDesktopPhotoUpload' ON CHANGE {
+        INPUT files = JSON DO addDesktopPhotos(e, df, files);
+    } READONLYIF NOT fillingDesktopEditable(e)
+        SHOWIF NOT finished(e)
+    PROPERTIES needsEvidence(e, df) READONLY SHOWIF needsEvidence(e, df)
+        BACKGROUND backgroundEvidence(e, df)
+    PROPERTIES itemScore(e, df) READONLY SHOWIF scored(df),
+              maxPoints(e, df) READONLY SHOWIF scored(df)
+    PROPERTIES goNextUnanswered(e, df)
+        SHOWIF fillingDesktopEditable(e) AND answeredCount(e) < totalFields(e)
+
+    EVENTS ON INIT {
+        SEEK FIRST filling.sec;
+        EXPAND ALL TOP filling.sec;
+        IF firstDesktopUnansweredField(e) THEN {
+            SEEK FIRST filling.fld = firstDesktopUnansweredField(e);
+            SEEK FIRST filling.df = fld;
+        } ELSE IF totalFields(e) > 0 THEN {
+            SEEK FIRST filling.fld;
+            SEEK FIRST filling.df = fld;
+        }
+    }
+    EVENTS ON CHANGE fld {
+        IF fld THEN SEEK FIRST filling.df = fld;
+    }
+;
+
+DESIGN filling {
+    header {
+        class = 'filling-desktop-header';
+        info {
+            class = 'filling-desktop-meta';
+            infoLine { class = 'filling-desktop-details'; }
+            PROPERTY(nameObject(e)) { fontSize = 16; }
+            PROPERTY(nameTemplate(e)) { fontSize = 14; }
+        }
+        score {
+            class = 'filling-desktop-progress';
+            NEW scoreMetrics {
+                horizontal = TRUE;
+                class = 'filling-desktop-score';
+                MOVE PROPERTY(percent(e)) { fontSize = 22; charWidth = 9; }
+                MOVE PROPERTY(answeredSummary(e)) {
+                    background = rgb(TaskColor.infoSubtle);
+                    fontSize = 14;
+                    charWidth = 14;
+                }
+            }
+            NEW scoreOutcome {
+                horizontal = TRUE;
+                class = 'filling-desktop-outcome';
+                MOVE PROPERTY(nameVerdict(e)) { charWidth = 18; }
+                MOVE PROPERTY(nameResolution(e)) { charWidth = 14; }
+            }
+            NEW scoreActions {
+                horizontal = TRUE;
+                class = 'filling-desktop-actions';
+                MOVE PROPERTY(finish(e));
+                MOVE PROPERTY(transferFilling(e));
+            }
+        }
+        roles {
+            class = 'filling-desktop-roles';
+            BOX(ro) { class = 'filling-desktop-role-grid'; }
+        }
+    }
+    OBJECTS {
+        NEW workspace AFTER header {
+            horizontal = TRUE;
+            fill = 1;
+            class = 'filling-desktop-workspace';
+            MOVE BOX(TREE check) {
+                caption = 'Пункты заполнения';
+                fill = 3;
+                class = 'filling-desktop-list filling-desktop-tree';
+                MOVE FILTERGROUPS(TREE check) FIRST { alignment = START; }
+            }
+            NEW selectedField {
+                fill = 2;
+                class = 'filling-desktop-editor';
+                MOVE BOX(df) {
+                    caption = 'Ответ по выбранному пункту';
+                    fill = 2;
+                    class = 'filling-desktop-answer';
+                    MOVE PROPERTY(name(df)) {
+                        captionVertical = TRUE;
+                        fontSize = 15;
+                    }
+                    MOVE PROPERTY(hint(df)) {
+                        captionVertical = TRUE;
+                    }
+                    NEW stateEvidenceRow {
+                        horizontal = TRUE;
+                        alignment = STRETCH;
+                        class = 'filling-desktop-state-row';
+                        MOVE PROPERTY(desktopFieldState(e, df)) {
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(needsEvidence(e, df)) {
+                            captionVertical = FALSE;
+                            class = 'filling-desktop-needs-evidence';
+                        }
+                    }
+                    MOVE PROPERTY(desktopNorm(e, df)) {
+                        captionVertical = TRUE;
+                    }
+                    MOVE PROPERTY(answer(e, df)) {
+                        captionVertical = TRUE;
+                    }
+                    NEW answerInput {
+                        class = 'filling-desktop-answer-input';
+                        MOVE PROPERTY(nameOptionValue(e, df)) {
+                            caption = 'Ответ';
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(numberValue(e, df)) {
+                            caption = 'Ответ';
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(desktopBooleanChoice(e, df)) {
+                            caption = 'Ответ';
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(textValue(e, df)) {
+                            caption = 'Ответ';
+                            captionVertical = TRUE;
+                            fill = 1;
+                            valueFlex = TRUE;
+                            class = 'filling-desktop-text-answer';
+                        }
+                        MOVE PROPERTY(dateValue(e, df)) {
+                            caption = 'Ответ';
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(nameRefValue(e, df)) {
+                            caption = 'Ответ';
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(refName(e, df)) {
+                            caption = 'Ответ';
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(chooseFillingFieldRef(e, df));
+                        MOVE PROPERTY(clearFillingFieldRef(e, df));
+                        MOVE PROPERTY(openFillingTable(e, df));
+                    }
+                    MOVE PROPERTY(comment(e, df)) {
+                        captionVertical = TRUE;
+                        valueFlex = TRUE;
+                        //valueHeight = 90;
+                        class = 'filling-desktop-comment';
+                    }
+                    NEW answerEvidence {
+                        horizontal = TRUE;
+                        class = 'filling-desktop-evidence';
+                        MOVE PROPERTY(countPhoto(e, df));
+                        MOVE PROPERTY(desktopAddPhotos);
+                    }
+                    NEW attachedPhotos {
+                        caption = 'Прикреплённые фото';
+                        fill = 0;
+                        class = 'filling-desktop-photo-gallery';
+                        showIf = countPhoto(e, df) > 0;
+                        MOVE BOX(photoIndex) {
+                            caption = '';
+                            fill = 0;
+                            class = 'filling-desktop-photo-strip';
+                        }
+                    }
+                    MOVE PROPERTY(prevAnswer(e, df)) {
+                        captionVertical = TRUE;
+                    }
+                    MOVE PROPERTY(prevNonconformity(e, df)) {
+                        captionVertical = TRUE;
+                    }
+                    MOVE PROPERTY(itemScore(e, df));
+                    MOVE PROPERTY(maxPoints(e, df));
+                    MOVE PROPERTY(goNextUnanswered(e, df));
+                }
+                MOVE BOX(r) {
+                    caption = 'Позиции выбранного поля';
+                    fill = 1;
+                    showIf = type(fld) = FieldType.table;
+                    class = 'filling-desktop-rows';
+                }
+            }
+        }
+        corrective { showIf = countCorrective(e) > 0; }
+    }
+    PROPERTY(norm(fld)) { showIf = NULL; }
+    PROPERTY(answer(e, fld)) { showIf = NULL; }
+    PROPERTY(nameOptionValue(e, fld)) { showIf = NULL; }
+    PROPERTY(numberValue(e, fld)) { showIf = NULL; }
+    PROPERTY(boolValue(e, fld)) { showIf = NULL; }
+    PROPERTY(boolValue(e, df)) { showIf = NULL; }
+    PROPERTY(textValue(e, fld)) { showIf = NULL; }
+    PROPERTY(dateValue(e, fld)) { showIf = NULL; }
+    PROPERTY(nameRefValue(e, fld)) { showIf = NULL; }
+    PROPERTY(refName(e, fld)) { showIf = NULL; }
+    PROPERTY(chooseFillingFieldRef(e, fld)) { showIf = NULL; }
+    PROPERTY(clearFillingFieldRef(e, fld)) { showIf = NULL; }
+    PROPERTY(openFillingTable(e, fld)) { showIf = NULL; }
+    PROPERTY(prevAnswer(e, fld)) { showIf = NULL; }
+    PROPERTY(prevNonconformity(e, fld)) { showIf = NULL; }
+    PROPERTY(comment(e, fld)) { showIf = NULL; }
+    PROPERTY(countPhoto(e, fld)) { showIf = NULL; }
+    PROPERTY(needsEvidence(e, fld)) { showIf = NULL; }
+    PROPERTY(itemScore(e, fld)) { showIf = NULL; }
+    PROPERTY(maxPoints(e, fld)) { showIf = NULL; }
+    PROPERTY(desktopAnswerSummary(e, fld)) { charWidth = 32; }
+    PROPERTY(desktopFieldState(e, fld)) { charWidth = 22; }
+    PROPERTY(desktopNorm(e, fld)) { charWidth = 18; }
+    PROPERTY(desktopNorm(e, df)) { charWidth = 24; }
+    PROPERTY(nameVerdict(e)) { wrap = TRUE; wrapWordBreak = TRUE; charWidth = 18; }
+    PROPERTY(nameResolution(e)) { wrap = TRUE; wrapWordBreak = TRUE; charWidth = 14; }
+}
+
+DESIGN fillingPhotos {
+    BOX(i) {
+        fill = 0;
+        class = 'filling-desktop-photo-list';
+        PROPERTY(photo(e, f, i)) { valueHeight = 180; valueWidth = 240; }
+    }
+}

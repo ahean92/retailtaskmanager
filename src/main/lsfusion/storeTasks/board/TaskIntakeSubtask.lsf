@@ -1,0 +1,104 @@
+MODULE TaskIntakeSubtask;
+
+// Строки шаблона подзадач правила приёма (docs/mvp/external-intake-design.md, §3.2): что
+// создавать после задачи по заявке — тип, шаблон, приоритет, срок, исполнитель или роль,
+// предшественник. Само создание подзадач делает опциональный мост Service Desk
+// (board/TaskIntakeBoard), поэтому данные шаблона живут в пакете Service Desk, а не в Intake.
+// IntakeRule — класс и форма intakeRule; StoreTaskType — TaskType; StoreTaskPriority — TaskPriority;
+// Template — Template; TaskPerformer — TaskPerformer, archived; ObjectRole — ObjectRole;
+// FormTask — formTaskType, usesTemplate; StoreTaskRights — catalogsLocked
+// (транзитивному REQUIRE не доверять)
+REQUIRE IntakeRule, StoreTaskType, StoreTaskPriority, Template, TaskPerformer, ObjectRole,
+        FormTask, StoreTaskRights;
+
+NAMESPACE StoreTask;
+
+// Строки шаблона создают непосредственные подзадачи после создания задачи по заявке.
+// Само создание Service Desk реализует отдельным опциональный мост.
+CLASS IntakeSubtask 'Шаблон подзадачи';
+TABLE intakeSubtask (IntakeSubtask);
+
+rule 'Правило приёма' = DATA IntakeRule (IntakeSubtask) NONULL DELETE INDEXED;
+index 'Порядок' = DATA INTEGER (IntakeSubtask) CHARWIDTH 5;
+name '{Name}' = DATA ISTRING[150] (IntakeSubtask) CHARWIDTH 25;
+type = DATA TaskType (IntakeSubtask);
+nameType 'Тип задачи' (IntakeSubtask s) = name(type(s));
+template = DATA Template (IntakeSubtask);
+nameTemplate 'Шаблон' (IntakeSubtask s) = name(template(s));
+priority = DATA TaskPriority (IntakeSubtask);
+namePriority 'Приоритет' (IntakeSubtask s) = name(priority(s));
+deadlineDays 'Срок, дней' = DATA INTEGER (IntakeSubtask);
+assignedTo = DATA TaskPerformer (IntakeSubtask);
+nameAssignedTo 'Исполнитель / команда' (IntakeSubtask s) = name(assignedTo(s));
+assignByRole = DATA ObjectRole (IntakeSubtask);
+nameAssignByRole 'Роль на объекте' (IntakeSubtask s) = name(assignByRole(s));
+dependsOn = DATA IntakeSubtask (IntakeSubtask);
+nameDependsOn 'Начать после' (IntakeSubtask s) = name(dependsOn(s));
+
+subtaskType (IntakeSubtask s) = OVERRIDE type(s), type(rule(s)), formTaskType();
+subtaskTemplate (IntakeSubtask s) = IF usesTemplate(subtaskType(s))
+    THEN OVERRIDE template(s), template(rule(s));
+subtaskOrderCount (IntakeRule r, INTEGER i) =
+    GROUP SUM 1 IF rule(IntakeSubtask s) = r AND index(s) = i;
+maxSubtaskOrder (IntakeRule r) = GROUP MAX index(IntakeSubtask s) IF rule(s) = r;
+subtaskDependencyAllowed (IntakeSubtask s, IntakeSubtask p) =
+    rule(s) = rule(p) AND index(p) < index(s)
+        AND deadlineDays(p) AND deadlineDays(s) AND deadlineDays(s) > deadlineDays(p);
+
+CONSTRAINT IntakeSubtask s IS IntakeSubtask AND (NOT index(s) OR index(s) < 1)
+    MESSAGE 'Укажите положительный порядок подзадачи';
+CONSTRAINT subtaskOrderCount(rule(IntakeSubtask s), index(s)) > 1
+    MESSAGE 'Порядок подзадач в правиле должен быть уникальным';
+CONSTRAINT IntakeSubtask s IS IntakeSubtask AND NOT name(s)
+    MESSAGE 'Укажите название подзадачи';
+CONSTRAINT deadlineDays(IntakeSubtask s) < 0
+    MESSAGE 'Срок подзадачи не может быть отрицательным (0 — «сегодня»)';
+CONSTRAINT template[IntakeSubtask](s) AND type[IntakeSubtask](s)
+        AND NOT usesTemplate(type[IntakeSubtask](s))
+    MESSAGE 'Выберите тип, который выполняется по шаблону, или уберите шаблон подзадачи';
+CONSTRAINT template[IntakeSubtask](s) AND NOT type[IntakeSubtask](s)
+        AND type[IntakeRule](rule(s))
+        AND NOT usesTemplate(type[IntakeRule](rule(s)))
+    MESSAGE 'Выберите тип, который выполняется по шаблону, или уберите шаблон подзадачи';
+CONSTRAINT type[IntakeSubtask](IntakeSubtask s) AND usesTemplate(type[IntakeSubtask](s))
+        AND NOT (template[IntakeSubtask](s) OR template[IntakeRule](rule(s)))
+    MESSAGE 'Для типа подзадачи, выполняемого по шаблону, выберите шаблон';
+CONSTRAINT NOT type[IntakeSubtask](IntakeSubtask s)
+        AND type[IntakeRule](rule(s)) AND usesTemplate(type[IntakeRule](rule(s)))
+        AND NOT (template[IntakeSubtask](s) OR template[IntakeRule](rule(s)))
+    MESSAGE 'Для типа подзадачи, выполняемого по шаблону, выберите шаблон';
+CONSTRAINT assignedTo(IntakeSubtask s) AND assignByRole(s)
+    MESSAGE 'В строке подзадачи укажите либо исполнителя / команду, либо роль на объекте';
+CONSTRAINT SETCHANGED(assignedTo(IntakeSubtask s)) AND archived(assignedTo(s))
+    CHECKED BY assignedTo[IntakeSubtask]
+    MESSAGE 'Нельзя выбрать в шаблон подзадачи исполнителя в архиве';
+CONSTRAINT dependsOn(IntakeSubtask s) AND NOT subtaskDependencyAllowed(s, dependsOn(s))
+    CHECKED BY dependsOn[IntakeSubtask]
+    MESSAGE 'Предшественник должен быть выше в этом правиле, а срок подзадачи — позже его срока';
+CONSTRAINT DROPPED(IntakeSubtask p IS IntakeSubtask) AND PREV(dependsOn(IntakeSubtask s) = p)
+        AND s IS IntakeSubtask AND NOT DROPPED(s IS IntakeSubtask)
+    MESSAGE 'Сначала уберите зависимость от удаляемой подзадачи';
+CONSTRAINT (SET(IntakeSubtask s IS IntakeSubtask) OR DROPPED(s IS IntakeSubtask)
+        OR CHANGED(rule(s)) OR CHANGED(index(s)) OR CHANGED(name(s)) OR CHANGED(type(s))
+        OR CHANGED(template(s)) OR CHANGED(priority(s)) OR CHANGED(deadlineDays(s))
+        OR CHANGED(assignedTo(s)) OR CHANGED(assignByRole(s)) OR CHANGED(dependsOn(s)))
+    AND catalogsLocked()
+    MESSAGE 'Править справочники может роль с правом «Править шаблоны и справочники»';
+
+addIntakeSubtask 'Добавить подзадачу' (IntakeRule r) {
+    NEW s = IntakeSubtask {
+        rule(s) <- r;
+        index(s) <- (OVERRIDE maxSubtaskOrder(r), 0) + 1;
+    }
+}
+
+// Строки шаблона — в карточке правила приёма, под его полями.
+EXTEND FORM intakeRule
+    OBJECTS s = IntakeSubtask
+    PROPERTIES(s) index, name, nameType, nameTemplate, namePriority, deadlineDays,
+        nameAssignedTo, nameAssignByRole, nameDependsOn
+    PROPERTIES(r) addIntakeSubtask DRAW s TOOLBAR
+    PROPERTIES(s) DELETE
+    FILTERS rule(s) = r
+    ORDERS index(s)
+;

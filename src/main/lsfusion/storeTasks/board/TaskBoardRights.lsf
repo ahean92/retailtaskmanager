@@ -1,0 +1,103 @@
+MODULE TaskBoardRights;
+
+// Права, которые Service Desk может реализовать без изменения ограничений ядра.
+// StoreTaskSettings — seedRequiredData; DefaultData — loadDefaultData.
+REQUIRE StoreTaskRights, Security, Authentication, StoreTaskSettings, DefaultData;
+
+NAMESPACE StoreTask;
+
+@addRoleApplicationSetting(seeTeamAuthoredTasks, 'Видеть задачи, созданные сотрудниками своей команды', BOOLEAN);
+@addRoleApplicationSetting(seeAllWorkloads, 'Видеть нагрузку всех команд', BOOLEAN);
+@addRoleApplicationSetting(seeAllProjects, 'Видеть все проекты', BOOLEAN);
+@addRoleApplicationSetting(editBoardSettings, 'Править настройки Service Desk', BOOLEAN);
+
+canSeeAllProjects (User u) = isSystemAdmin(u)
+    OR (GROUP SUM 1 IF seeAllProjects(UserRole r) AND has(u, r));
+canSeeAllProjectsLive () = canSeeAllProjects(currentUser());
+
+canEditBoardSettings (User u) = isSystemAdmin(u)
+    OR (GROUP SUM 1 IF editBoardSettings(UserRole r) AND has(u, r));
+canEditBoardSettings () = canEditOptions() OR canEditBoardSettings(currentUser());
+
+hasServiceDeskUserRole (User u) = has(u, userRoleSID('user'));
+hasServiceDeskUserRole () = hasServiceDeskUserRole(currentUser());
+
+// Видимость пункта определяется ролями политики безопасности независимо от участия в проекте.
+canSeeBoardCheckObjects () = isSystemAdmin()
+    OR has(currentUser(), userRoleSID('employee'))
+    OR has(currentUser(), userRoleSID('manager'));
+
+canSeeAllWorkloads (User u) = isSystemAdmin(u)
+    OR (GROUP SUM 1 IF seeAllWorkloads(UserRole r) AND has(u, r));
+canSeeAllWorkloadsLive () = canSeeAllWorkloads(currentUser());
+
+// Локальный снимок обновляется при открытии форм и перед API-запросами.
+boardSessionRightsCached = DATA LOCAL BOOLEAN ();
+boardSessionCanSeeAllTasksValue = DATA LOCAL BOOLEAN ();
+boardSessionIsSystemAdminValue = DATA LOCAL BOOLEAN ();
+boardSessionCanAssignValue = DATA LOCAL BOOLEAN ();
+boardSessionCanCloseForeignValue = DATA LOCAL BOOLEAN ();
+boardSessionCanSeeAllProjectsValue = DATA LOCAL BOOLEAN ();
+boardSessionCanSeeAllWorkloadsValue = DATA LOCAL BOOLEAN ();
+
+cacheBoardSessionRights () {
+    boardSessionRightsCached() <- NULL;
+    boardSessionCanSeeAllTasksValue() <- canSeeAllTasks();
+    boardSessionIsSystemAdminValue() <- isSystemAdmin();
+    boardSessionCanAssignValue() <- canAssign();
+    boardSessionCanCloseForeignValue() <- canCloseForeign();
+    boardSessionCanSeeAllProjectsValue() <- canSeeAllProjectsLive();
+    boardSessionCanSeeAllWorkloadsValue() <- canSeeAllWorkloadsLive();
+    boardSessionRightsCached() <- TRUE;
+}
+
+boardSessionCanSeeAllTasks () = IF boardSessionRightsCached()
+    THEN boardSessionCanSeeAllTasksValue() ELSE canSeeAllTasks();
+boardSessionIsSystemAdmin () = IF boardSessionRightsCached()
+    THEN boardSessionIsSystemAdminValue() ELSE isSystemAdmin();
+boardSessionCanAssign () = IF boardSessionRightsCached()
+    THEN boardSessionCanAssignValue() ELSE canAssign();
+boardSessionCanCloseForeign () = IF boardSessionRightsCached()
+    THEN boardSessionCanCloseForeignValue() ELSE canCloseForeign();
+boardSessionCanSeeAllProjects () = IF boardSessionRightsCached()
+    THEN boardSessionCanSeeAllProjectsValue() ELSE canSeeAllProjectsLive();
+boardSessionCanSeeAllWorkloads () = IF boardSessionRightsCached()
+    THEN boardSessionCanSeeAllWorkloadsValue() ELSE canSeeAllWorkloadsLive();
+
+canSeeTeamAuthored (User u) = isSystemAdmin(u)
+    OR (GROUP SUM 1 IF seeTeamAuthoredTasks(UserRole r) AND has(u, r));
+canSeeTeamAuthored () = canSeeTeamAuthored(currentUser());
+
+canSeeAllWorkloads () = boardSessionCanSeeAllWorkloads();
+
+seedRequiredData () + {
+    IF NOT userRoleSID('user') THEN
+        NEW r = UserRole {
+            sid(r) <- 'user';
+            name(r) <- 'User';
+        }
+    IF NOT userRoleSID('employee') THEN
+        NEW r = UserRole {
+            sid(r) <- 'employee';
+            name(r) <- 'Сотрудник';
+            seeTeamAuthoredTasks(r) <- TRUE;
+        }
+    IF NOT userRoleSID('manager') THEN
+        NEW r = UserRole {
+            sid(r) <- 'manager';
+            name(r) <- 'Руководитель';
+            seeAllProjects(r) <- TRUE;
+            seeTeamAuthoredTasks(r) <- TRUE;
+            editBoardSettings(r) <- TRUE;
+            closeForeignTask(r) <- TRUE;
+            editTemplates(r) <- TRUE;
+        }
+}
+
+loadDefaultData () + {
+    FOR UserRole r = systemAdminRole() DO {
+        seeTeamAuthoredTasks(r) <- TRUE;
+        seeAllWorkloads(r) <- TRUE;
+        seeAllProjects(r) <- TRUE;
+    }
+}

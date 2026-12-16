@@ -1,0 +1,10 @@
+MODULE StoreTaskServiceDesk;
+
+// Хост стенда «ЕСБ:Задачи + Служба поддержки». Продукт остаётся без правок: его минимальный
+// хост StoreTaskStandalone подключается здесь, а не меняется, — и к нему добавляются пакет
+// Service Desk (проекты, доски, карточка; docs/mvp/sd-boards-design.md) и стык правил приёма
+// с досками. Стенд выбирает этот модуль строкой logics.topModule = StoreTaskServiceDesk
+// (README, «Plugging it into a host»: хост, которому нужны опции, требует их у себя).
+REQUIRE StoreTaskStandalone, StoreTaskBoardLib, TaskIntakeBoard, Eval;
+
+NAMESPACE StoreTask;

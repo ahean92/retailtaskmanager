@@ -1,0 +1,59 @@
+MODULE TaskIntakeBoard;
+
+// Опциональный стык правил приёма с Service Desk: само ядро Intake не зависит от досок.
+// TaskIntake / TaskRequest / IntakeRule — заявка и правило; TaskIntakeSubtask — строки шаблона;
+// StoreTaskCore / StoreTaskType / StoreTaskPriority / FormTask — создаваемые задачи;
+// TaskBoardTask / TaskBoardCard / TaskBoardDetails / TaskBoardLinks — доска, родитель и зависимости;
+// AssignRule — общее назначение; TaskPerformer / TaskUnit / ObjectRole — исполнители;
+// Time — расчёт сроков.
+REQUIRE TaskIntake, TaskRequest, IntakeRule, TaskIntakeSubtask,
+        StoreTaskCore, StoreTaskType, StoreTaskPriority, FormTask,
+        TaskBoardTask, TaskBoardCard, TaskBoardDetails, TaskBoardLinks,
+        AssignRule, TaskPerformer, TaskUnit, ObjectRole, Time;
+
+NAMESPACE StoreTask;
+
+// Созданные дети — локальное соответствие строк шаблона реальным задачам на время одной
+// обработки. Флаг на заявке делает интеграцию идемпотентной в пределах транзакции.
+intakeSubtasksGenerated = DATA BOOLEAN (TaskRequest);
+intakeChild = DATA LOCAL Task (IntakeSubtask);
+
+intakeSubtaskAssignee (IntakeSubtask s, Task t) = CASE
+    WHEN assignedTo(s) THEN activePerformer(assignedTo(s))
+    WHEN assignByRole(s) THEN person(checkObject(t), assignByRole(s))
+    ELSE ruleAssignee(t);
+
+createIntakeSubtasks (Task t, IntakeRule r) {
+    FOR IntakeSubtask s AND rule(s) = r DO intakeChild(s) <- NULL;
+
+    // NOINLINE — как в createAssignmentRuleSubtasks (TaskAssignRuleBoard): связь читает intakeChild
+    // предшественника, при пакетном выполнении тела оно ещё пусто.
+    FOR IntakeSubtask s AND rule(s) = r ORDER index(s), s NOINLINE NEW c = Task DO {
+        parentTask(c) <- t;
+        checkObject(c) <- checkObject(t);
+        name(c) <- name(s);
+        onBoardCreate(c, board(t));
+        type(c) <- subtaskType(s);
+        template(c) <- subtaskTemplate(s);
+        priority(c) <- OVERRIDE priority(s), priority(t);
+        IF deadlineDays(s) THEN
+            deadline(c) <- sum(currentDate(), deadlineDays(s));
+        assignTaskPerformer(c, intakeSubtaskAssignee(s, c));
+
+        intakeChild(s) <- c;
+        IF dependsOn(s) THEN {
+            start(c) <- sum(deadline(intakeChild(dependsOn(s))), 1);
+            NEW l = TaskLink {
+                predecessor(l) <- intakeChild(dependsOn(s));
+                successor(l) <- c;
+                type(l) <- TaskLinkType.fs;
+            }
+        }
+    }
+}
+
+WHEN CHANGED(task(TaskRequest r)) AND task(r) AND rule(r) AND NOT intakeSubtasksGenerated(r) DO {
+    createIntakeSubtasks(task(r), rule(r));
+    intakeSubtasksGenerated(r) <- TRUE;
+}
+

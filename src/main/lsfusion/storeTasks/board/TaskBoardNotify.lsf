@@ -1,0 +1,113 @@
+MODULE TaskBoardNotify;
+
+// Командные адресаты Service Desk дополняют стандартные уведомления, не меняя их ядро.
+// StoreTaskTextUtils — dateText для срока, NotificationComment — commentDigest для ленты.
+REQUIRE StoreTaskNotification, NotificationAcceptance, NotificationComment, StoreTaskAcceptance,
+        StoreTaskCore, StoreTaskForms, TaskComment, TaskPerformer, Authentication, TaskBoardTeam,
+        TaskBoardTask, StoreTaskTextUtils, Time, StoreTaskRegulation, SystemEvents;
+
+NAMESPACE StoreTask;
+
+// NotificationComment уже вызывает notify для автора задачи и личного исполнителя.
+// Сохраняем раскладку notify по inAll, группируя по конечному адресату до записи.
+boardTeamCommentRecipient (Task t, TaskPerformer p) =
+    GROUP SUM 1 IF assignedTeam(t, User u) AND NOT u = currentUser()
+        AND NOT assignedTo(t, u) AND NOT inAll(author(t), u)
+        AND inAll(performer(u), User member) AND performer(member) = p;
+
+// Только taskAssigned и taskComment. Общий body(e, t) разворачивает шаблоны
+// всех событий. Здесь готовим текст и вложение один раз на всю команду.
+notifyBoardTeam (Task t, NotificationEvent e) {
+    LOCAL recipient = BOOLEAN (TaskPerformer);
+    LOCAL headline = ISTRING[100] ();
+    LOCAL detail = ISTRING[500] ();
+    LOCAL picture = TaskFile ();
+
+    IF id(e) = 'taskComment' THEN {
+        recipient(TaskPerformer p) <- TRUE WHERE boardTeamCommentRecipient(t, p);
+        IF NOT (GROUP SUM 1 IF recipient(TaskPerformer p)) THEN RETURN;
+
+        LOCAL latest = TaskComment ();
+        latest() <- lastFeedComment(t);
+        detail() <- ISTRING[500](CONCAT ': ', nameAuthor(latest()), commentDigest(latest()));
+        picture() <- firstImage(latest());
+    } ELSE IF id(e) = 'taskAssigned' THEN {
+        // Как в notifyDaily, включая назначившего, если он входит в команду.
+        recipient(TaskPerformer p) <- TRUE WHERE assignedTeamAssignee(t, p)
+            AND NOT notification(p, e, t, currentDate());
+        IF NOT (GROUP SUM 1 IF recipient(TaskPerformer p)) THEN RETURN;
+
+        detail() <- ISTRING[500](CONCAT ' · ', nameObject(t), 'срок ' + dateText(deadline(t)));
+    } ELSE RETURN;
+    headline() <- title(e, t);
+
+    // Как в notifyThread, одну цепочку меняем лишь раз за сессию, даже если
+    // адресат ещё и наблюдатель. Смена revision запускает штатную доставку.
+    IF threaded(e) THEN {
+        FOR recipient(TaskPerformer p) AND Notification n = openNotification(p, e, t)
+                AND NOT CHANGED(revision(n)) DO {
+            revision(n) <- revision(n) + 1;
+            dateTime(n) <- currentDateTime();
+            title(n) <- headline();
+            body(n) <- ISTRING[500](CONCAT ' · ', mergedCaption(revision(n)), detail());
+            image(n) <- picture();
+            viewed(n) <- NULL;
+        }
+    }
+
+    FOR recipient(TaskPerformer p) AND NOT (threaded(e) AND openNotification(p, e, t))
+            NEW n = Notification DO {
+        performer(n) <- p;
+        event(n) <- e;
+        task(n) <- t;
+        dateTime(n) <- currentDateTime();
+        title(n) <- headline();
+        body(n) <- detail();
+        image(n) <- picture();
+        revision(n) <- 1;
+        openThread(n) <- TRUE IF threaded(e);
+    }
+}
+
+WHEN SETCHANGED(assignedTeam(Task t)) AND assignedTeam(t) AND board(t)
+        AND NOT teamAssignmentMigration() AND NOT suppressAssigned(t) DO {
+    notifyBoardTeam(t, notificationEvent('taskAssigned'));
+}
+
+WHEN SET(AcceptanceStep s IS AcceptanceStep) AND kind(s) = AcceptanceStepKind.returned
+        AND task(s) AND board(task(s)) DO {
+    FOR assignedTeam(task(s), User u) AND TaskPerformer p = performer(u) AND NOT u = currentUser() DO
+        notify(p, notificationEvent('taskReturned'), task(s));
+}
+
+WHEN SET(TaskComment c IS TaskComment) AND (text(c) OR clientId(c)) AND NOT systemMessage(c)
+        AND task(c) AND board(task(c)) AND assignedTeam(task(c)) DO {
+    notifyBoardTeam(task(c), notificationEvent('taskComment'));
+}
+
+onProceed (Task t) + {
+    IF board(t) THEN {
+        IF NOT suppressClosed(t) THEN
+            FOR assignedTeam(t, User u) AND TaskPerformer p = performer(u) AND NOT u = currentUser() DO
+                notify(p, notificationEvent('taskClosed'), t);
+        IF accepted(t) THEN
+            FOR assignedTeam(t, User u) AND TaskPerformer p = performer(u) AND NOT u = currentUser() DO
+                notify(p, notificationEvent('taskAccepted'), t);
+    }
+}
+
+processBoardTeamNotifications 'Напомнить командам о сроках' () {
+    NEWSESSION {
+        FOR opened(Task t) AND board(t) AND assignedTeam(t)
+                AND deadline(t) = sum(currentDate(), 1) AND NOT onAcceptance(t) DO
+            notify(assignedTeam(t), notificationEvent('deadlineNear'), t);
+        FOR opened(Task t) AND board(t) AND assignedTeam(t) AND overdueTask(t) DO
+            notify(assignedTeam(t), notificationEvent('overdue'), t);
+        APPLY;
+    }
+}
+
+onFinallyStarted () + {
+    ensureDailyRegulation('Служба поддержки — уведомления командам',
+        'StoreTask.processBoardTeamNotifications[]', 07:00);
+}

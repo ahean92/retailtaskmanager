@@ -1,0 +1,215 @@
+MODULE TaskBoardComments;
+
+// Переписка задачи доски — над перепиской ядра, без правки её модулей: класс TaskComment, текст,
+// автор, шапка сообщения и сами файлы — ядровые (метакоды StoreTaskCommentUtils разворачиваются
+// в StoreTaskForms), здесь только то, что нужно Service Desk: ответы, общие закрепления,
+// правка и удаление своих сообщений, вложения плитками и скрытие пустых якорей.
+// Композер, отправка и правка — TaskBoardCard, чат на канбан-доске — TaskBoardChat.
+// StoreTaskForms — TaskComment, TaskHistory, TaskFile и их свойства (task, text, user, header,
+// comment, dateTime, nameExtension, countComment); TaskComment — countCommentFiles;
+// StoreTaskCore — Task, newTask; TaskBoardTask — board (своё показывается только задачам досок);
+// TaskBoardAccess — проверка видимости задачи; Authentication — currentUser и имя пользователя;
+// Time — currentDateTime; Utils — escapeXMLValue, badged;
+// SystemEvents — contextUrl и onWebClientInit
+// (транзитивному REQUIRE не доверять)
+REQUIRE StoreTaskForms, TaskComment, StoreTaskCore, TaskBoardTask, TaskBoardAccess,
+        Authentication, Time, Utils, SystemEvents;
+
+NAMESPACE StoreTask;
+
+// --- свои сообщения ---
+// Выравнивание и удаление зависят от автора; кнопки ленты используют этот признак (sdcomments.js).
+isOwnComment (TaskComment c) = user(c) = currentUser();
+
+boardCommentPinned 'Закреплено' = DATA BOOLEAN (TaskComment);
+
+// Счётчик учитывает и удаление закреплённого сообщения. Редакция меняется
+// при замене закреплений и правке содержимого, когда количество осталось прежним.
+boardPinnedCount (Task t) = GROUP SUM 1 IF task[TaskComment](c) = t AND boardCommentPinned(c) MATERIALIZED;
+boardPinnedRevision = DATA INTEGER (Task);
+touchBoardPins (Task t) {
+    boardPinnedRevision(t) <- (OVERRIDE boardPinnedRevision(t), 0) + 1;
+}
+
+// Удаление из ленты карточки — в сессии карточки, как удаление ядра: новая задача сохраняет
+// его вместе с собой, сохранённая — при сохранении карточки.
+deleteBoardComment (TaskComment c) {
+    IF isOwnComment(c) THEN
+        DELETE c;
+    ELSE
+        MESSAGE 'Удалять можно только свои сообщения';
+}
+
+// --- ответ на сообщение ---
+// У комментария — ссылка на исходное; цель запоминает кнопка «Ответить» в ленте (в браузере),
+// при отправке пишется новому сообщению (TaskBoardCard.createBoardComment). Удалённое исходное
+// сообщение обнуляет ссылку, цитата тогда остаётся только с именем.
+replyTo = DATA TaskComment (TaskComment);
+replyToName (TaskComment c) = name(user(replyTo(c)));
+
+// Цитата «в ответ на» — блок перед текстом; клик по ней (скролл к исходному и подсветка)
+// обрабатывает лента в sdcomments.js по data-ref
+replyQuoteHtml (TaskComment c) =
+    HTMLTEXT('<div class="cmt-quote" data-ref="' + LONG(replyTo(c)) +
+        '" title="Перейти к сообщению"><i class="bi bi-reply"></i> ответ на сообщение <b>' +
+        replyToName(c) + '</b></div>') IF replyTo(c);
+header (TaskComment c) += replyQuoteHtml(c);
+
+// --- вложения ---
+// Скачивание — через штатную именованную ручку файла; миниатюры — через общий API.
+commentAttachmentPreviewUrl (TaskFile tf) = contextUrl('/exec/StoreTask.apiTaskFile?id=' + LONG(tf) + '&thumb=1');
+commentAttachmentOpenUrl (TaskFile tf) = contextUrl('/exec/StoreTask.downloadTaskFile?id=' + LONG(tf));
+
+// Вложения сообщения — компактными плитками: у фото миниатюра, у остальных значок по типу.
+// Это подвал сообщения переписки досок; подвал ядра (простой список ссылок) остаётся задачам
+// вне досок, поэтому ядро не подменяется — лента досок берёт boardCommentHtml.
+boardCommentFiles (TaskComment tc) = HTMLTEXT('<ul class="cmt-files">' +
+    (GROUP CONCAT (CASE
+        WHEN lower(extension(tf)) = 'jpg' OR lower(extension(tf)) = 'jpeg'
+            OR lower(extension(tf)) = 'png' OR lower(extension(tf)) = 'gif'
+            OR lower(extension(tf)) = 'webp' OR lower(extension(tf)) = 'bmp'
+        THEN '<li><a class="cmt-attachment cmt-attachment-image" href="' + commentAttachmentOpenUrl(tf)
+            + '" target="_blank" rel="noopener noreferrer"><img src="' + commentAttachmentPreviewUrl(tf)
+            + '" alt="' + escapeXMLValue(nameExtension(tf))
+            + '" title="' + escapeXMLValue(nameExtension(tf)) + '"></a></li>'
+        WHEN lower(extension(tf)) = 'pdf'
+        THEN '<li><a class="cmt-attachment cmt-attachment-file cmt-attachment-preview" href="'
+            + commentAttachmentOpenUrl(tf) + '" target="_blank" rel="noopener noreferrer"><i class="bi bi-file-earmark-pdf"></i><span>'
+            + escapeXMLValue(nameExtension(tf)) + '</span></a></li>'
+        ELSE '<li><a class="cmt-attachment cmt-attachment-file" href="' + commentAttachmentOpenUrl(tf)
+            + '" target="_blank" rel="noopener noreferrer"><i class="bi bi-file-earmark"></i><span>'
+            + escapeXMLValue(nameExtension(tf)) + '</span></a></li>'
+    )
+    IF comment[TaskFile](tf) = tc, '' ORDER tf) + '</ul>')
+    IF countCommentFiles(tc);
+
+// --- страховка для авто-комментария истории без прямой связи с TaskHistory ---
+// История и комментарий-якорь создаются в одной сессии с одинаковым временем.
+chatHistoryFallbackComment (TaskHistory h) = GROUP MAX TaskComment c
+    IF task[TaskComment](c) = task[TaskHistory](h)
+        AND dateTime[TaskComment](c) = dateTime[TaskHistory](h);
+chatHistoryFallbackCount (TaskComment c) = GROUP SUM 1 IF
+    NOT comment[TaskHistory](h) AND task[TaskHistory](h) = task[TaskComment](c)
+        AND dateTime[TaskHistory](h) = dateTime[TaskComment](c)
+        AND chatHistoryFallbackComment(h) = c;
+chatHistoryFallbackRows (TaskComment c) = GROUP CONCAT (
+    '<li><strong>' + escapeXMLValue(STRING(type[TaskHistory](h))) + '</strong>: '
+        + escapeXMLValue(STRING(description[TaskHistory](h))) + '</li>'
+) IF NOT comment[TaskHistory](h) AND task[TaskHistory](h) = task[TaskComment](c)
+    AND dateTime[TaskHistory](h) = dateTime[TaskComment](c)
+    AND chatHistoryFallbackComment(h) = c, '' ORDER h;
+chatHistoryFallbackHtml (TaskComment c) = HTMLTEXT(
+    '<div class="sd-chat-system-history"><strong>Изменения задачи</strong><ul style="color:#959595">'
+        + chatHistoryFallbackRows(c) + '</ul></div>') IF chatHistoryFallbackCount(c);
+
+// Прямая ссылка приоритетна. Для старых записей без неё ищем комментарий по задаче и времени.
+boardHistoryComment (TaskHistory h) = IF comment[TaskHistory](h)
+    THEN comment[TaskHistory](h) ELSE chatHistoryFallbackComment(h);
+
+// Счётчик общий для всех пользователей. При обновлении канбана не собираем историю заново.
+boardCommentHistoryCount (TaskComment c) = GROUP SUM 1 BY boardHistoryComment(TaskHistory h) MATERIALIZED;
+
+boardChatUnreadComment (TaskComment c, User u) = TRUE IF board[Task](task[TaskComment](c))
+    AND (boardCommentHistoryCount(c) OR (inFeed(c) AND (NOT user(c) = u OR systemMessage(c))))
+    AND (NOT commentsReadAt(task[TaskComment](c), u)
+        OR dateTime[TaskComment](c) > commentsReadAt(task[TaskComment](c), u));
+boardFirstUnreadComment (Task t, User u) = GROUP MIN TaskComment c
+    IF task[TaskComment](c) = t AND boardChatUnreadComment(c, u);
+
+// В открытой ленте браузер подтверждает показ конкретного сообщения. Более новые
+// сообщения, ещё не попавшие на экран, и прочтение в другой сессии не затрагиваем.
+boardCommentUnreadNow (TaskComment c) = boardChatUnreadComment(c, currentUser());
+markVisibleBoardCommentRead (TaskComment c) {
+    IF boardTaskVisible(task[TaskComment](c)) AND NOT newTask(task[TaskComment](c)) THEN
+        NEWSESSION {
+            IF dateTime[TaskComment](c) AND boardCommentUnreadNow(c) THEN {
+                commentsReadAt(task[TaskComment](c), currentUser()) <- dateTime[TaskComment](c);
+                APPLY;
+            }
+        }
+}
+
+// Системная запись может иметь автора текущего пользователя: кроме systemMessage, это также
+// комментарии истории задачи, распознаваемые по boardCommentHistoryCount.
+canEditBoardComment (TaskComment c) = isOwnComment(c) AND NOT systemMessage(c)
+    AND NOT boardCommentHistoryCount(c);
+
+boardCommentHistoryRow (TaskHistory h) = CONCAT '',
+    '<li><strong>', escapeXMLValue(STRING(type[TaskHistory](h))), '</strong>: ',
+    escapeXMLValue(STRING(description[TaskHistory](h))), '</li>';
+boardCommentHistoryRows (TaskComment c) = GROUP CONCAT (boardCommentHistoryRow(h))
+    IF boardHistoryComment(h) = c, '' ORDER h;
+boardCommentHistoryHtml (TaskComment c) = HTMLTEXT(CONCAT '',
+    '<div class="sd-chat-system-history"><strong>Изменения задачи</strong><ul style="color:#959595">',
+    boardCommentHistoryRows(c), '</ul></div>')
+    IF NOT text(c) AND boardCommentHistoryCount(c);
+
+boardCommentMarker (TaskComment c) =
+    HTMLTEXT('<span class="sd-board-comment"></span>')
+        IF board[Task](task[TaskComment](c));
+
+// Сообщение ленты досок: цитата и системная история выводятся явно, вложения — плитками.
+// Строки истории показываем только для пустого якоря, чтобы не повторять их в тексте события.
+boardCommentHtml (TaskComment c) = CONCAT '', replyQuoteHtml(c), boardCommentHistoryHtml(c),
+    boardCommentMarker(c), text(c), boardCommentFiles(c);
+
+// Та же страховка — в «Переписке» карточки задачи. Лента карточки рисует html(c) = header + text
+// + footer. Якорь без связи с историей не получает ни списка изменений в header (changes), ни
+// текста — выходил пустой пузырь, например после смены исполнителя. Теперь комментарию задачи
+// доски без текста список изменений приходит в header; у комментария с текстом (его заполняет
+// writeBoardSystemComment) список не повторяется.
+header (TaskComment tc) += chatHistoryFallbackHtml(tc) IF NOT text(tc)
+    AND board[Task](task[TaskComment](tc));
+
+// Якорь, которому нечего показать: нет ни текста, ни файлов, ни строк истории — связанных с ним
+// или найденных по времени. Из переписки убирается, как из ленты телефона (TaskComment.inFeed),
+// а не висит пустым пузырём.
+emptyBoardComment (TaskComment c) = board[Task](task[TaskComment](c)) AND NOT text(c)
+    AND NOT countCommentFiles(c) AND NOT boardCommentHistoryCount(c);
+
+toggleBoardCommentPin 'Закрепить / открепить сообщение' (TaskComment c) {
+    IF board[Task](task[TaskComment](c)) AND boardTaskVisible(task[TaskComment](c)) THEN {
+        IF emptyBoardComment(c) THEN {
+            MESSAGE 'Нельзя закрепить пустое сообщение';
+            RETURN;
+        }
+        NEWSESSION {
+            IF boardCommentPinned(c) THEN
+                boardCommentPinned(c) <- NULL;
+            ELSE
+                boardCommentPinned(c) <- TRUE;
+            touchBoardPins(task[TaskComment](c));
+            APPLY;
+        }
+    } ELSE {
+        MESSAGE 'Нет доступа к переписке этой задачи';
+    }
+}
+
+countBoardComment 'Сообщений' (Task t) = GROUP SUM 1 IF task[TaskComment](c) = t
+    AND NOT emptyBoardComment(c);
+
+markBoardTaskCommentsRead (Task t) {
+    IF board(t) AND NOT newTask(t) THEN
+        NEWSESSION {
+            commentsReadAt(t, currentUser()) <- currentDateTime();
+            APPLY;
+        }
+}
+
+// Счётчик в подписи «Переписки»: у задач досок — по сообщениям, которые карточка показывает,
+// у остальных задач — как в ядре (все комментарии).
+DESIGN task {
+    comments {
+        caption = badged('{storeTask.comments}', IF board(t) THEN countBoardComment(t) ELSE countComment(t));
+    }
+}
+
+// Лента и композер Service Desk — свои копии компонентов web/storeTasks/taskComments.{js,css}
+// (имена sdTaskComments / sdTaskCommentEditor): ядро остаётся прежним, а у задач вне досок
+// переписка — ядровая. Грузятся после taskComments.* (1): стили дополняют ядровые и действуют
+// только внутри своих компонентов (области .comments-field и .comment-editor-field).
+onWebClientInit() + {
+    onWebClientInit('storeTasks/sdcomments.js') <- 2;
+    onWebClientInit('storeTasks/sdcomments.css') <- 2;
+}

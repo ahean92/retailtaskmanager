@@ -1,0 +1,416 @@
+/* Доска Service Desk (sdkanban.js): оформление «как YouGile» поверх общих стилей kanban.css.
+   Всё — под .sd-board, чтобы доска списка задач (kanban.js) не менялась.
+   YouGile: светлые колонки со скруглением, белые плоские карточки с лёгкой тенью, крупный
+   заголовок колонки с цветной полосой, счётчик справа. */
+
+.sd-board {
+    gap: 0.6rem;
+    background-color: var(--bs-tertiary-bg, #f4f5f7);
+}
+
+/* Реестр задач на вкладке «Список» использует тот же ритм строк и статусные плашки,
+   что и список задач ЕСБ. Приоритет — узкая цветная полоса, а не заливка ячейки. */
+.sd-board-task-list .data-grid-row > .data-grid-cell.data-grid-first-cell {
+    padding: 0;
+    color: transparent;
+}
+
+.sd-board-task-list .data-grid-row > .data-grid-cell.data-grid-first-cell.cell-with-background {
+    background-color: transparent;
+    box-shadow: inset 4px 0 0 var(--bs-table-bg);
+}
+
+.sd-board-task-list .lsf-table {
+    border-spacing: 0 3px;
+}
+
+.sd-board-task-list .data-grid-cell {
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+
+.sd-board .kanban-status {
+    border: none !important;
+    border-radius: 10px;
+    background-color: var(--bs-secondary-bg, #ebecf0);
+}
+
+.sd-board .kanban-status-header {
+    border-radius: 8px 8px 0 0;
+    padding-top: 0.45rem;
+}
+
+.sd-board .kanban-status-header .kanban-status-name {
+    font-weight: 600;
+}
+
+.sd-board .kanban-status-count {
+    margin-left: auto;
+    background-color: transparent;
+    color: var(--bs-secondary-color, #6b778c);
+    font-weight: 500;
+}
+
+/* «+» колонки — новая задача в этой колонке */
+.sd-board .kanban-status-new.btn {
+    margin-left: 0.25rem;
+    padding: 0 0.35rem;
+    line-height: 1.2;
+}
+
+/* WIP-лимит превышен */
+.sd-board .kanban-status-count.sd-over-limit {
+    background-color: var(--bs-danger, #dc3545);
+    color: #fff;
+}
+
+.sd-board .kanban-card {
+    border: none;
+    border-radius: 8px;
+    box-shadow: 0 1px 2px rgba(9, 30, 66, 0.2);
+    background-color: var(--bs-body-bg, #fff);
+}
+
+.sd-board .kanban-card:hover {
+    box-shadow: 0 3px 8px rgba(9, 30, 66, 0.25);
+}
+
+.sd-board .kanban-card-header {
+    background: transparent;
+    border-bottom: none;
+    font-size: 0.75rem;
+    color: var(--bs-secondary-color, #6b778c);
+    padding-bottom: 0;
+}
+
+/* ---- дорожки по исполнителю: CSS grid, колонки задаёт sdkanban.js ---- */
+
+.sd-board.sd-lanes {
+    display: grid;
+    grid-auto-rows: auto;
+    align-items: stretch;
+    align-content: start;
+    overflow: auto;
+    row-gap: 0;
+    column-gap: 0.6rem;
+}
+
+.sd-board.sd-lanes .sd-head-cell {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    border-radius: 10px 10px 0 0;
+    min-height: auto;
+}
+
+/* высота по содержимому: иначе строка дорожки остаётся по min-height, а карточки налезают на следующую дорожку */
+.sd-board.sd-lanes .sd-lane-cell {
+    border-radius: 0;
+    height: max-content;
+    min-height: 3rem;
+    padding-top: 0.35rem;
+    padding-bottom: 0.35rem;
+}
+
+.sd-board.sd-lanes .sd-lane-cell .kanban-status-body {
+    overflow: visible;
+}
+
+/* дорожки: карточка сжата до кода и названия; при наведении раскрывается целиком */
+.sd-board.sd-lanes .kanban-card:not(:hover) .kanban-card-header,
+.sd-board.sd-lanes .kanban-card:not(:hover) .kanban-card-created,
+.sd-board.sd-lanes .kanban-card:not(:hover) .kanban-card-subtitle,
+.sd-board.sd-lanes .kanban-card:not(:hover) .sd-card-parent,
+.sd-board.sd-lanes .kanban-card:not(:hover) .sd-card-waiting,
+.sd-board.sd-lanes .kanban-card:not(:hover) .sd-card-subtasks,
+.sd-board.sd-lanes .kanban-card:not(:hover) .kanban-card-tags,
+.sd-board.sd-lanes .kanban-card:not(:hover) .kanban-card-assigned,
+.sd-board.sd-lanes .kanban-card:not(:hover) .kanban-card-due {
+    display: none;
+}
+
+.sd-board.sd-lanes .kanban-card:not(:hover) .kanban-card-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.sd-board .sd-lane-title {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.6rem 0.25rem 0.3rem;
+    font-weight: 600;
+    border-top: 1px solid var(--bs-border-color, #dfe1e6);
+}
+
+.sd-board .sd-lane-count {
+    color: var(--bs-secondary-color, #6b778c);
+    font-weight: 400;
+}
+
+/* «В архив» во всплывающем окне карточки доски Service Desk — правый верхний угол. Окно
+   (.kanban-pop) висит в <body>, вне .sd-board, поэтому классы свои (sd-pop-*): старой доске
+   они не встречаются. */
+.kanban-pop .kanban-pop-btn.sd-pop-archive {
+    position: absolute;
+    top: 0.45rem;
+    right: 0.45rem;
+    margin: 0;
+    padding: 0.1rem 0.45rem;
+    font-size: 0.72rem;
+    gap: 0.25rem;
+}
+/* шапку окна не залезать под кнопку */
+.kanban-pop.sd-pop-has-archive .kanban-pop-type,
+.kanban-pop.sd-pop-has-archive .kanban-pop-badges {
+    padding-right: 5.5rem;
+}
+
+.kanban-pop .kanban-pop-pinned {
+    margin-top: 0.45rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--bs-border-color, #dfe1e6);
+}
+.kanban-pop .kanban-pop-pinned-header,
+.kanban-pop .kanban-pop-pinned-navigation {
+    display: flex;
+    align-items: center;
+}
+.kanban-pop .kanban-pop-pinned-header {
+    justify-content: space-between;
+    gap: 0.4rem;
+    margin-bottom: 0.2rem;
+}
+.kanban-pop .kanban-pop-pinned-title {
+    color: var(--bs-secondary-color, #6b778c);
+    font-size: 0.68rem;
+    font-weight: 700;
+}
+.kanban-pop .kanban-pop-pinned-navigation {
+    flex: 0 0 auto;
+    gap: 0.15rem;
+}
+.kanban-pop .kanban-pop-pinned-nav {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.35rem;
+    height: 1.35rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: var(--bs-primary, #0d6efd);
+    cursor: pointer;
+}
+.kanban-pop .kanban-pop-pinned-nav:hover,
+.kanban-pop .kanban-pop-pinned-nav:focus-visible {
+    background: color-mix(in srgb, var(--bs-primary, #0d6efd) 10%, transparent);
+}
+.kanban-pop .kanban-pop-pinned-count {
+    min-width: 2rem;
+    color: var(--bs-secondary-color, #6b778c);
+    font-size: 0.65rem;
+    text-align: center;
+}
+.kanban-pop .kanban-pop-pinned-message {
+    margin-top: 0;
+}
+
+.kanban-pop .sd-pop-assignee-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-top: 0.3rem;
+}
+.kanban-pop .sd-pop-assignee-choice {
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    padding: 0.1rem;
+    line-height: 0;
+    cursor: pointer;
+}
+.kanban-pop .sd-pop-assignee-choice .kanban-card-avatar {
+    width: 1.8rem;
+    height: 1.8rem;
+}
+.kanban-pop .sd-pop-assignee-choice:hover .kanban-card-avatar,
+.kanban-pop .sd-pop-assignee-choice:focus-visible .kanban-card-avatar,
+.kanban-pop .sd-pop-assignee-choice.sd-pop-assignee-choice-current .kanban-card-avatar {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 1px;
+}
+.kanban-pop .sd-pop-team-avatar {
+    font-size: 0.8rem;
+}
+.kanban-pop .sd-pop-comment {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.35rem;
+    margin-top: 0.55rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--bs-border-color);
+}
+.kanban-pop .sd-pop-comment textarea {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 2.2rem;
+    max-height: 6rem;
+    resize: vertical;
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 0.4rem;
+    background: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    font: inherit;
+    line-height: 1.35;
+}
+.kanban-pop .sd-pop-comment textarea:focus {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 1px;
+}
+.kanban-pop .sd-pop-comment .sd-pop-comment-send {
+    flex: 0 0 auto;
+    padding: 0.32rem 0.55rem;
+}
+.kanban-pop .sd-pop-comment .sd-pop-comment-send:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+/* Архив колонки (как в YouGile): свёрнутый раздел под карточками колонки — «Архив (n)»;
+   раскрытый — приглушённые карточки, не перетаскиваются; длинный — прокручивается сам. */
+.sd-board .sd-archive {
+    flex: 0 0 auto;
+    margin-top: 0.35rem;
+    border-top: 1px dashed var(--bs-border-color, #c1c7d0);
+    padding-top: 0.25rem;
+}
+.sd-board .sd-archive-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 0.15rem 0.25rem;
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color, #6b778c);
+    text-align: left;
+    cursor: pointer;
+}
+.sd-board .sd-archive-toggle:hover {
+    color: var(--bs-body-color);
+}
+.sd-board .sd-archive-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    max-height: 40vh;
+    overflow-y: auto;
+    padding: 0.25rem 0.1rem;
+}
+.sd-board .sd-archive-list .kanban-card {
+    opacity: 0.65;
+    cursor: pointer;
+}
+.sd-board .sd-archive-list .kanban-card:hover {
+    opacity: 0.9;
+}
+
+/* Подзадачи на карточке, как в YouGile: у родительской — значок со счётчиком «закрыто / всего»
+   (все закрыты — зелёный), у подзадачи — строка с родительской задачей. */
+.sd-board .sd-card-subtasks {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    font-weight: 500;
+    color: var(--bs-secondary-color, #6c757d);
+    background-color: var(--bs-secondary-bg, #e9ecef);
+}
+.sd-board .sd-card-subtasks.sd-done {
+    color: var(--bs-success-text-emphasis, #0a3622);
+    background-color: var(--bs-success-bg-subtle, #d1e7dd);
+}
+/* клик по счётчику: доска сужается до задачи и её подзадач (sdkanban.js, toggleFamily) */
+.sd-board .sd-card-subtasks {
+    cursor: pointer;
+}
+.sd-board .sd-card-subtasks.sd-family-on {
+    box-shadow: 0 0 0 2px var(--bs-primary, #0d6efd);
+}
+.sd-board .kanban-card.sd-family-hidden {
+    display: none;
+}
+.sd-board .sd-card-parent {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    font-size: 0.85em;
+    color: var(--bs-secondary-color, #6c757d);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.sd-board .sd-card-parent:hover {
+    color: var(--bs-primary, #0d6efd);
+}
+.sd-board .sd-card-parent span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Подсветка связей при наведении на карточку (sdkanban.js, markLinked): синяя — сама карточка,
+   зелёная — её подзадачи, голубая — родитель наведённой подзадачи. */
+.sd-board .kanban-card.sd-link-src {
+    box-shadow: 0 0 0 2px var(--bs-primary, #0d6efd), 0 3px 8px rgba(9, 30, 66, 0.25);
+}
+.sd-board .kanban-card.sd-link-sub {
+    box-shadow: 0 0 0 2px var(--bs-success, #198754), 0 1px 2px rgba(9, 30, 66, 0.2);
+}
+.sd-board .kanban-card.sd-link-parent {
+    box-shadow: 0 0 0 2px var(--bs-info, #0dcaf0), 0 1px 2px rgba(9, 30, 66, 0.2);
+}
+
+/* Связь задач не даёт начать (TaskBoardLinks): замок «ждёт #41» */
+.sd-board .sd-card-waiting {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    margin-right: 4px;
+    font-weight: 500;
+    color: var(--bs-warning-text-emphasis, #664d03);
+    background-color: var(--bs-warning-bg-subtle, #fff3cd);
+}
+
+/* Задача, созданная сотрудником вне его команды (storetaskboard.js: badge, muted) */
+.sd-board .sd-card-authored {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 6px;
+    margin-right: 4px;
+    font-weight: 500;
+    color: var(--bs-info-text-emphasis, #055160);
+    background-color: var(--bs-info-bg-subtle, #cff4fc);
+}
+.sd-board .sd-card-watch {
+    display: inline-flex;
+    align-items: center;
+    margin-top: 6px;
+    margin-right: 4px;
+    color: var(--bs-secondary-text-emphasis, #41464b);
+    background-color: var(--bs-secondary-bg-subtle, #e2e3e5);
+}
+.sd-board .kanban-card.sd-card-muted {
+    opacity: 0.8;
+}
+

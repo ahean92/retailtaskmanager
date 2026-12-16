@@ -1,0 +1,218 @@
+MODULE FillingDesktopEdit;
+
+// Filling and its desktop form; Field and FieldType — reference fields; FillRow, Column,
+// ColumnCalc and FillOption — editable table rows and cells; StoreTaskAccess — task visibility.
+REQUIRE Execution, Filling, Field, FieldType, FillRow, Column, ColumnCalc, FillOption,
+        RefValue, StoreTaskAccess, FillRowGrid;
+
+NAMESPACE StoreTask;
+
+fillingDesktopReadOnly = ABSTRACT CASE BOOLEAN (Filling);
+
+fillingDesktopEditable (Filling e) = taskVisible(task(e)) AND NOT finished(e)
+    AND IF fillingDesktopReadOnly(e) THEN NULL ELSE TRUE;
+
+clearFillingFieldRefLink (Filling e, Field f) {
+    refValue(e, f) <- NULL;
+}
+
+chooseFillingFieldRef (Filling e, Field f) {
+    IF NOT taskVisible(task(e)) THEN {
+        MESSAGE 'Нет доступа к задаче';
+        RETURN;
+    }
+    IF finished(e) THEN {
+        MESSAGE 'Завершённое заполнение доступно только для просмотра';
+        RETURN;
+    }
+    IF fillingDesktopReadOnly(e) THEN {
+        MESSAGE 'Бланк может заполнять только назначенный исполнитель';
+        RETURN;
+    }
+    IF NOT inFilling(e, f) OR type(f) != FieldType.objectref THEN {
+        MESSAGE 'Поле не является ссылочным полем этого заполнения';
+        RETURN;
+    }
+    INPUT v = refValue(e, f) CHANGE LIST name(v)
+        WHERE kind(v) = refKind(f) AND NOT retired(v)
+        DO {
+            refName(e, f) <- name(v);
+            refValue(e, f) <- v;
+        }
+}
+
+clearFillingFieldRef (Filling e, Field f) {
+    IF NOT taskVisible(task(e)) THEN {
+        MESSAGE 'Нет доступа к задаче';
+        RETURN;
+    }
+    IF finished(e) THEN {
+        MESSAGE 'Завершённое заполнение доступно только для просмотра';
+        RETURN;
+    }
+    IF fillingDesktopReadOnly(e) THEN {
+        MESSAGE 'Бланк может заполнять только назначенный исполнитель';
+        RETURN;
+    }
+    IF NOT inFilling(e, f) OR type(f) != FieldType.objectref THEN {
+        MESSAGE 'Поле не является ссылочным полем этого заполнения';
+        RETURN;
+    }
+    refValue(e, f) <- NULL;
+    refName(e, f) <- NULL;
+}
+
+clearFillingRowSubjectLink (FillRow r) {
+    subject(r) <- NULL;
+}
+
+addFillingTableRow 'Добавить строку' (Filling e, Field f) {
+    IF NOT taskVisible(task(e)) THEN {
+        MESSAGE 'Нет доступа к задаче';
+        RETURN;
+    }
+    IF finished(e) THEN {
+        MESSAGE 'Завершённое заполнение доступно только для просмотра';
+        RETURN;
+    }
+    IF fillingDesktopReadOnly(e) THEN {
+        MESSAGE 'Бланк может заполнять только назначенный исполнитель';
+        RETURN;
+    }
+    IF NOT inFilling(e, f) OR type(f) != FieldType.table THEN {
+        MESSAGE 'Поле не является табличным полем этого заполнения';
+        RETURN;
+    }
+    IF NOT allowManual(f) THEN {
+        MESSAGE 'В этом табличном поле нельзя добавлять строки вручную';
+        RETURN;
+    }
+    NEW r = FillRow {
+        filling(r) <- e;
+        tableField(r) <- f;
+        rowKey(r) <- 'desk' + STRING[19](LONG(r));
+    }
+}
+
+chooseFillingRowSubject 'Выбрать предмет' (FillRow r) {
+    IF NOT taskVisible(task(filling(r))) THEN {
+        MESSAGE 'Нет доступа к задаче';
+        RETURN;
+    }
+    IF finished(filling(r)) THEN {
+        MESSAGE 'Завершённое заполнение доступно только для просмотра';
+        RETURN;
+    }
+    IF fillingDesktopReadOnly(filling(r)) THEN {
+        MESSAGE 'Бланк может заполнять только назначенный исполнитель';
+        RETURN;
+    }
+    INPUT v = subject(r) CHANGE LIST name(v)
+        WHERE kind(v) = subjectKind(tableField(r)) AND NOT retired(v)
+        DO {
+            subjectName(r) <- name(v);
+            subject(r) <- v;
+        }
+}
+
+deleteFillingTableRow 'Удалить строку' (FillRow r) {
+    IF NOT taskVisible(task(filling(r))) THEN {
+        MESSAGE 'Нет доступа к задаче';
+        RETURN;
+    }
+    IF finished(filling(r)) THEN {
+        MESSAGE 'Завершённое заполнение доступно только для просмотра';
+        RETURN;
+    }
+    IF fillingDesktopReadOnly(filling(r)) THEN {
+        MESSAGE 'Бланк может заполнять только назначенный исполнитель';
+        RETURN;
+    }
+    DELETE r;
+}
+
+DESIGN filling {
+    PROPERTY(nameRefValue(e, fld)) {
+        showIf = NOT finished(e) AND NOT allowFreeSubject(fld);
+    }
+}
+
+FORM fillingDesktopTable 'Табличное поле'
+    OBJECTS e = Filling PANEL, fld = Field PANEL
+    PROPERTIES(e) READONLY nameObject, nameTemplate, dateTime, nameExecutor
+    PROPERTIES(fld) READONLY name, hint
+    PROPERTIES addFillingTableRow(e, fld)
+        SHOWIF allowManual(fld) AND fillingDesktopEditable(e)
+
+    OBJECTS c = Column
+    PROPERTIES(c) READONLY index, name
+    FILTERS tableField(c) = fld
+    ORDERS index(c)
+
+    OBJECTS r = FillRow
+    PROPERTIES(r) READONLY index, name,
+        subjectCode READONLYIF fillingDesktopReadOnly(e) OR finished(e),
+        subjectName ON CHANGE clearFillingRowSubjectLink(r)
+            READONLYIF fillingDesktopReadOnly(e) OR finished(e) OR NOT allowFreeSubject(fld)
+            SHOWIF allowFreeSubject(fld),
+        chooseFillingRowSubject SHOWIF subjectKind(fld) AND fillingDesktopEditable(e),
+        deleteFillingTableRow TOOLBAR SHOWIF fillingDesktopEditable(e)
+    PROPERTIES READONLY cellDisplay(r, c) COLUMNS (c) HEADER name(c)
+        SHOWIF readonly(c) OR calcKind(c)
+            OR NOT (type(c) = FieldType.number OR type(c) = FieldType.text OR type(c) = FieldType.scan
+                OR type(c) = FieldType.scale OR type(c) = FieldType.choice OR type(c) = FieldType.date)
+    PROPERTIES cellNumber(r, c) COLUMNS (c) HEADER name(c)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF type(c) = FieldType.number AND NOT readonly(c) AND NOT calcKind(c)
+    PROPERTIES cellText(r, c) COLUMNS (c) HEADER name(c)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF (type(c) = FieldType.text OR type(c) = FieldType.scan) AND NOT readonly(c) AND NOT calcKind(c)
+    PROPERTIES nameCellOption(r, c) COLUMNS (c) HEADER name(c)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF (type(c) = FieldType.scale OR type(c) = FieldType.choice) AND NOT readonly(c) AND NOT calcKind(c)
+    PROPERTIES cellDate(r, c) COLUMNS (c) HEADER name(c)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF type(c) = FieldType.date AND NOT readonly(c) AND NOT calcKind(c)
+    FILTERS filling(r) = e AND tableField(r) = fld
+    ORDERS index(r)
+
+    EDIT FillRow OBJECT r
+;
+
+openFillingTable (Filling e, Field f) {
+    IF NOT taskVisible(task(e)) THEN {
+        MESSAGE 'Нет доступа к задаче';
+        RETURN;
+    }
+    IF finished(e) THEN {
+        MESSAGE 'Завершённое заполнение доступно только для просмотра';
+        RETURN;
+    }
+    IF fillingDesktopReadOnly(e) THEN {
+        MESSAGE 'Бланк может заполнять только назначенный исполнитель';
+        RETURN;
+    }
+    IF NOT inFilling(e, f) OR type(f) != FieldType.table THEN {
+        MESSAGE 'Поле не является табличным полем этого заполнения';
+        RETURN;
+    }
+    SHOW fillingDesktopTable OBJECTS e = e, fld = f;
+}
+
+EXTEND FORM filling
+    PROPERTIES refName(e, fld) ON CHANGE clearFillingFieldRefLink(e, fld)
+        READONLYIF fillingDesktopReadOnly(e) OR finished(e)
+        SHOWIF type(fld) = FieldType.objectref AND allowFreeSubject(fld)
+    PROPERTIES chooseFillingFieldRef(e, fld)
+        SHOWIF type(fld) = FieldType.objectref AND fillingDesktopEditable(e)
+    PROPERTIES clearFillingFieldRef(e, fld)
+        SHOWIF type(fld) = FieldType.objectref AND fillingDesktopEditable(e)
+            AND (refValue(e, fld) OR refName(e, fld))
+    PROPERTIES openFillingTable(e, fld)
+        SHOWIF type(fld) = FieldType.table AND fillingDesktopEditable(e)
+;
+
+CONSTRAINT SETCHANGED(cellOption(FillRow r, Column c))
+        AND NOT optionSet(cellOption(r, c)) = optionSet(c)
+    CHECKED BY cellOption[FillRow, Column]
+    MESSAGE 'Выбранный вариант не относится к набору колонки';

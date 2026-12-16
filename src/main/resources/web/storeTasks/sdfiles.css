@@ -1,0 +1,15 @@
+/* Вкладка «Файлы» карточки задачи (sdfiles.js, board/TaskBoardFiles.lsf) */
+/* кнопка «+ Файлы» — в панели кнопок списка, в одну строку с «Просмотр» */
+.sd-files-zone {
+    display: flex;
+    align-items: center;
+    margin-right: 6px;
+}
+.sd-files-zone .btn { white-space: nowrap; }
+.sd-files-readonly { opacity: 0.6; }
+/* подсветка вкладки, когда над ней тащат файлы */
+.sd-files.sd-files-over {
+    outline: 2px dashed var(--bs-primary, #0d6efd);
+    outline-offset: -4px;
+    background: rgba(13, 110, 253, 0.06);
+}

@@ -1,0 +1,256 @@
+MODULE TaskBoardReports;
+
+// TaskBoardModel — проект, доска, колонка, index колонки; TaskBoardTask — board/column задачи;
+// TaskBoardForms — раздел serviceDesk навигатора; TaskBoardAccess — boardTaskVisible;
+// TaskBoardCard — openBoardTask; StoreTaskCore — Task, assignedTo, deadline, overdueTask, opened,
+// closed; StoreTaskForms — closedAt (по истории статусов); StoreTaskAcceptance — completedDate;
+// TaskBoardAccess — canSeeWorkload;
+// StoreTaskPriority — namePriority; TaskPerformer — исполнитель;
+// SystemEvents — onStarted; Authentication — currentUser; Time — currentDate/currentDateTime,
+// toDate, subtractSeconds, daysBetweenDates; Utils — round2 (транзитивному REQUIRE не доверять)
+REQUIRE TaskBoardModel, TaskBoardTask, TaskBoardForms, TaskBoardAccess, TaskBoardCard, StoreTaskCore,
+        StoreTaskForms, StoreTaskAcceptance, TaskBoardAccess,
+        StoreTaskPriority, TaskPerformer,
+        SystemEvents, Authentication, Time, Utils, TaskUnit;
+
+NAMESPACE StoreTask;
+
+// Отчёты Service Desk (docs/mvp/sd-boards-design.md, этап 5): сводка задач сводной таблицей,
+// нагрузка и просрочки по исполнителям и командам, время в колонках досок. Все — только по
+// задачам, которые пользователь видит на досках (boardTaskVisible).
+
+// --- Журнал колонок ---------------------------------------------------------------------------
+// История статусов в ядре есть (TaskStatusChange), но колонок одного статуса может быть
+// несколько («В работе» и «Ждём ответа»), и по ней их не различить. Поэтому — свой журнал:
+// строка на каждое попадание задачи в колонку. Колонка задачи вычисляемая (column), и событие
+// ловит любую причину смены: перенос на доске, смену статуса с телефона, приёмку, перестановку
+// колонок.
+
+CLASS BoardColumnStay 'Пребывание в колонке';
+TABLE boardColumnStay (BoardColumnStay);
+
+task = DATA Task (BoardColumnStay) NONULL DELETE INDEXED;
+// NULL — задача ушла туда, где колонки нет (на доске нет колонки её статуса), или колонку
+// удалили: время там не считается ни за одной колонкой
+column = DATA BoardColumn (BoardColumnStay) INDEXED;
+nameColumn 'Колонка' (BoardColumnStay s) = name(column(s));
+dateTime 'С' = DATA DATETIME (BoardColumnStay);
+user = DATA User (BoardColumnStay);
+nameUser 'Кто' (BoardColumnStay s) = name(user(s));
+
+INDEX task(BoardColumnStay s), dateTime(s), s;
+
+WHEN CHANGED(column(Task t)) AND t IS Task DO
+    NEW s = BoardColumnStay {
+        task(s) <- t;
+        column(s) <- column(t);
+        dateTime(s) <- currentDateTime();
+        user(s) <- currentUser();
+    }
+
+nextStay (BoardColumnStay s) = PARTITION PREV s ORDER DESC dateTime(s), s BY task(s);
+dateTimeTo 'По' (BoardColumnStay s) = dateTime(nextStay(s));
+// Текущее пребывание считается до «сейчас»
+seconds (BoardColumnStay s) = subtractSeconds(dateTime(s), OVERRIDE dateTimeTo(s), currentDateTime());
+hours 'Часов' (BoardColumnStay s) = round2(seconds(s) / 3600.0);
+
+nameTask 'Задача' (BoardColumnStay s) = idName(task(s));
+nameAssignedTo 'Назначена на' (BoardColumnStay s) = nameAssignedTo(task(s));
+nameAssigneeTeam 'Команда' (BoardColumnStay s) = nameAssigneeTeam(task(s));
+
+hasStay (Task t) = GROUP SUM 1 IF task(BoardColumnStay s) = t;
+
+// Задачи, которые стоят в колонке, но в журнале их нет (до подключения отчётов), получают
+// строку с момента последней смены статуса — точнее не узнать. Каждый старт, условие гасится
+// само. Задачи, у которых колонка меняется в этой же сессии, пропускаются: строку им заведёт
+// событие выше.
+onStarted () + {
+    FOR column(Task t) AND NOT hasStay(t) AND NOT CHANGED(column(t)) NEW s = BoardColumnStay DO {
+        task(s) <- t;
+        column(s) <- column(t);
+        dateTime(s) <- OVERRIDE dateTimeLastChange(t, status(t)), currentDateTime();
+    }
+}
+
+// --- Общее ------------------------------------------------------------------------------------
+
+nameProject 'Проект' (Task t) = name(project(board(t)));
+reportTask (Task t) = boardTaskVisible(t);
+
+quantity 'Задач' (Task t) = 1 IF t IS Task;
+overdueQuantity 'Просрочено' (Task t) = 1 IF overdueTask(t) AND opened(t);
+overdueDays 'Дней просрочки' (Task t) = daysBetweenDates(currentDate(), deadline(t)) IF overdueTask(t) AND opened(t);
+
+closedIn (Task t, DATE dFrom, DATE dTo) = closed(t) AND toDate(closedAt(t)) >= dFrom AND toDate(closedAt(t)) <= dTo;
+createdIn (Task t, DATE dFrom, DATE dTo) = start(t) >= dFrom AND start(t) <= dTo;
+// В срок — выполнена (сдана на приёмку или закрыта) не позже срока; без срока — в срок
+onTime (Task t) = closed(t) AND NOT canceledTask(t) AND (NOT deadline(t) OR completedDate(t) <= deadline(t));
+
+// --- Сводка задач -----------------------------------------------------------------------------
+// Сводная таблица, как отчёты YouGile: строки, колонки и показатели человек переставляет сам
+// (исполнитель × колонка, проект × приоритет и т.д.). Начальный вид — исполнитель × колонка.
+
+FORM boardSummary 'Сводка задач'
+    OBJECTS dFrom = DATE PANEL
+    OBJECTS dTo = DATE PANEL
+    PROPERTIES periodFrom 'Период с' = VALUE(dFrom), periodTo 'по' = VALUE(dTo)
+
+    OBJECTS t = Task PIVOT
+    PROPERTIES(t) READONLY nameProject, nameBoard, nameColumn, nameStatus, nameAssignedTo, namePriority,
+        nameAuthor, quantity, overdueQuantity
+    FILTERS reportTask(t)
+    FILTERGROUP scope
+        FILTER 'Открытые' opened(t) DEFAULT
+        FILTER 'Созданные за период' createdIn(t, dFrom, dTo)
+        FILTER 'Закрытые за период' closedIn(t, dFrom, dTo)
+
+    PIVOT ROWS nameAssignedTo(t) COLUMNS nameColumn(t) MEASURES quantity(t), overdueQuantity(t)
+
+    EVENTS ON INIT {
+        cacheBoardSessionRights();
+        ACTIVATE boardSummary.dFrom = firstDayOfMonth(currentDate());
+        ACTIVATE boardSummary.dTo = currentDate();
+    }
+;
+
+DESIGN boardSummary {
+    OBJECTS {
+        NEW range FIRST {
+            horizontal = TRUE;
+            MOVE PROPERTY(periodFrom);
+            MOVE PROPERTY(periodTo);
+            MOVE FILTERGROUPS(t);
+        }
+    }
+}
+
+// --- Нагрузка и просрочки ---------------------------------------------------------------------
+// По исполнителям и командам (на кого назначена задача): сколько открыто, сколько просрочено,
+// сколько закрыто за период и какая доля в срок. Внизу — открытые задачи выбранного.
+
+openOnBoards 'Открыто' (TaskPerformer p) = GROUP SUM 1 IF
+    (assignedTo(Task t) = p OR assignedTeam(t) = p) AND opened(t) AND reportTask(t);
+overdueOnBoards 'Просрочено' (TaskPerformer p) =
+    GROUP SUM 1 IF (assignedTo(Task t) = p OR assignedTeam(t) = p)
+        AND opened(t) AND overdueTask(t) AND reportTask(t);
+closedOnBoards 'Закрыто за период' (TaskPerformer p, DATE dFrom, DATE dTo) =
+    GROUP SUM 1 IF (assignedTo(Task t) = p OR assignedTeam(t) = p)
+        AND closedIn(t, dFrom, dTo) AND NOT canceledTask(t) AND reportTask(t);
+onTimeOnBoards 'Из них в срок' (TaskPerformer p, DATE dFrom, DATE dTo) =
+    GROUP SUM 1 IF (assignedTo(Task t) = p OR assignedTeam(t) = p)
+        AND closedIn(t, dFrom, dTo) AND onTime(t) AND reportTask(t);
+onTimeShare 'В срок, %' (TaskPerformer p, DATE dFrom, DATE dTo) =
+    INTEGER(round(NUMERIC[16,4](OVERRIDE onTimeOnBoards(p, dFrom, dTo), 0) * 100 / closedOnBoards(p, dFrom, dTo), 0));
+
+FORM performerLoad 'Нагрузка и просрочки'
+    OBJECTS dFrom = DATE PANEL
+    OBJECTS dTo = DATE PANEL
+    PROPERTIES periodFrom 'Период с' = VALUE(dFrom), periodTo 'по' = VALUE(dTo)
+
+    OBJECTS p = TaskPerformer
+    PROPERTIES(p) READONLY name, openOnBoards,
+        overdueOnBoards BACKGROUND RGB(255, 210, 210) IF overdueOnBoards(p)
+    PROPERTIES(p, dFrom, dTo) READONLY closedOnBoards, onTimeOnBoards, onTimeShare
+    FILTERS canSeeWorkload(p)
+    FILTERS openOnBoards(p) OR closedOnBoards(p, dFrom, dTo)
+    ORDERS overdueOnBoards(p) DESC, openOnBoards(p) DESC
+
+    OBJECTS ot = Task
+    PROPERTIES(ot) READONLY idName, nameBoard, nameColumn, nameAssignedTo, nameAssigneeTeam, namePriority, deadline,
+        overdueDays BACKGROUND RGB(255, 210, 210) IF overdueDays(ot)
+    PROPERTIES(ot) openBoardTask TOOLBAR
+    FILTERS (assignedTo(ot) = p OR assignedTeam(ot) = p), opened(ot), reportTask(ot)
+    ORDERS deadline(ot)
+    FILTERGROUP overdueOnly
+        FILTER 'Только просроченные' overdueTask(ot) DEFAULT
+
+    EVENTS ON INIT {
+        cacheBoardSessionRights();
+        ACTIVATE performerLoad.dFrom = firstDayOfMonth(currentDate());
+        ACTIVATE performerLoad.dTo = currentDate();
+    }
+;
+
+DESIGN performerLoad {
+    OBJECTS {
+        NEW range FIRST {
+            horizontal = TRUE;
+            MOVE PROPERTY(periodFrom);
+            MOVE PROPERTY(periodTo);
+        }
+        MOVE BOX(p) { caption = 'Исполнители и команды'; fill = 2; }
+        MOVE BOX(ot) { caption = 'Открытые задачи'; fill = 1; }
+    }
+}
+
+// --- Время в колонках -------------------------------------------------------------------------
+// Где задачи застревают: по каждой колонке доски — сколько раз в неё попадали за период, среднее
+// и наибольшее время в ней (текущее пребывание — до «сейчас»), сколько задач в ней сейчас.
+// Внизу — попадания в выбранную колонку.
+
+stayIn (BoardColumnStay s, DATE dFrom, DATE dTo) =
+    toDate(dateTime(s)) >= dFrom AND toDate(dateTime(s)) <= dTo AND boardTaskVisible(task(s));
+staysIn 'Попаданий' (BoardColumn c, DATE dFrom, DATE dTo) =
+    GROUP SUM 1 IF column(BoardColumnStay s) = c AND stayIn(s, dFrom, dTo);
+avgHours 'Среднее, ч' (BoardColumn c, DATE dFrom, DATE dTo) =
+    round2((GROUP SUM seconds(BoardColumnStay s) IF column(s) = c AND stayIn(s, dFrom, dTo))
+        / 3600.0 / staysIn(c, dFrom, dTo));
+maxHours 'Наибольшее, ч' (BoardColumn c, DATE dFrom, DATE dTo) =
+    round2((GROUP MAX seconds(BoardColumnStay s) IF column(s) = c AND stayIn(s, dFrom, dTo)) / 3600.0);
+tasksNow 'Сейчас задач' (BoardColumn c) = GROUP SUM 1 IF column(Task t) = c AND boardTaskVisible(t);
+
+FORM columnTime 'Время в колонках'
+    OBJECTS dFrom = DATE PANEL
+    OBJECTS dTo = DATE PANEL
+    PROPERTIES periodFrom 'Период с' = VALUE(dFrom), periodTo 'по' = VALUE(dTo)
+
+    OBJECTS b = TaskBoard
+    PROPERTIES(b) READONLY fullName
+    FILTERS active(b), boardProjectVisible(project(b))
+    ORDERS fullName(b)
+
+    OBJECTS c = BoardColumn
+    PROPERTIES(c) READONLY index, name, nameStatus, tasksNow
+    PROPERTIES(c, dFrom, dTo) READONLY staysIn, avgHours, maxHours
+    FILTERS board(c) = b
+    ORDERS index(c)
+
+    OBJECTS s = BoardColumnStay
+    PROPERTIES(s) READONLY dateTime, dateTimeTo, hours, nameUser
+    PROPERTIES(s) READONLY nameTask, nameAssignedTo, nameAssigneeTeam
+    FILTERS column(s) = c, stayIn(s, dFrom, dTo)
+    ORDERS dateTime(s) DESC
+
+    EVENTS ON INIT {
+        cacheBoardSessionRights();
+        ACTIVATE columnTime.dFrom = firstDayOfMonth(currentDate());
+        ACTIVATE columnTime.dTo = currentDate();
+    }
+;
+
+DESIGN columnTime {
+    OBJECTS {
+        NEW range FIRST {
+            horizontal = TRUE;
+            MOVE PROPERTY(periodFrom);
+            MOVE PROPERTY(periodTo);
+        }
+        NEW top {
+            horizontal = TRUE;
+            fill = 2;
+            MOVE BOX(b) { caption = 'Доски'; fill = 1; }
+            MOVE BOX(c) { caption = 'Колонки'; fill = 3; }
+        }
+        MOVE BOX(s) { caption = 'Попадания в колонку'; fill = 1; }
+    }
+}
+
+NAVIGATOR {
+    serviceDesk {
+        NEW FOLDER sdReports 'Отчёты' IMAGE 'fa-solid fa-chart-column' {
+            NEW boardSummary IMAGE 'fa-solid fa-table-cells';
+            NEW performerLoad IMAGE 'fa-solid fa-user-clock';
+            NEW columnTime IMAGE 'fa-solid fa-hourglass-half';
+        }
+    }
+}

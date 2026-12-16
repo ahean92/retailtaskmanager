@@ -1,0 +1,123 @@
+MODULE TaskBoardArchive;
+
+// TaskBoardTask — board/nameBoard/nameColumn задачи; TaskBoardView — доска boardKanban,
+// «Мои задачи» myBoardTasks; TaskBoardPlanning — календарь и Гант; TaskBoardCard —
+// openBoardTask; TaskBoardAccess — observerOnly; TaskBoardForms — раздел
+// serviceDesk навигатора; StoreTaskCore — Task, closed, tags, idName; StoreTaskForms — closedAt,
+// actual, класс TaskComment (task, text); TaskBoardAccess — boardTaskVisible; TaskComment —
+// systemMessage (строка архива в переписке) (транзитивному REQUIRE не доверять)
+REQUIRE TaskBoardTask, TaskBoardView, TaskBoardPlanning, TaskBoardCard, TaskBoardAccess, TaskBoardForms,
+        StoreTaskCore, StoreTaskForms, TaskComment;
+
+NAMESPACE StoreTask;
+
+// Архив задач Service Desk, как в YouGile: задачу убирают с доски кнопкой «В архив» в её
+// карточке — закрытую, чтобы колонка «Готово» не разрасталась, или открытую, ставшую ненужной, —
+// и находят потом в «Архиве задач». Закрытые задачи и без того уходят с доски через неделю
+// (actual); архив — убрать сразу.
+//
+// Телефон о досках и архиве не знает: открытую задачу из архива он продолжает показывать, как и
+// раньше. Закрытую задачу, которую вернули в работу (с телефона, сменой статуса), архив
+// отпускает сам — она снова на доске.
+
+inArchive 'В архиве' = DATA BOOLEAN (Task);
+archivedTask 'В архиве' (Task t) = inArchive(t);
+
+WHEN DROPPED(closed(Task t)) AND inArchive(t) DO inArchive(t) <- NULL;
+
+// В переписке задачи — строкой «перенесена в архив / возвращена из архива», как шаги приёмки
+// (StoreTaskAcceptance.feedLine): хронология задачи видна и в карточке, и на телефоне. Кто —
+// автор строки (пользователь сессии). Системное сообщение (systemMessage): уведомления «новый
+// комментарий» на него нет — архив задачу не меняет, будить участников незачем.
+WHEN CHANGED(inArchive(Task t)) AND t IS Task DO
+    NEW tc = TaskComment {
+        task(tc) <- t;
+        text(tc) <- RICHTEXT(IF inArchive(t) THEN '<p>Задача перенесена в архив</p>'
+                                             ELSE '<p>Задача возвращена из архива</p>');
+        systemMessage(tc) <- TRUE;
+    }
+
+CONSTRAINT CHANGED(inArchive(Task t)) AND t IS Task AND observerOnly(t)
+    MESSAGE 'Наблюдатель проекта может только читать задачу и писать в переписке';
+
+// Из карточки: сначала сохранить карточку, потом отдельной транзакцией — та же схема, что у
+// «Следить» (TaskWatcher): кнопка, срабатывающая «после сохранения», читалась бы как
+// несработавшая.
+toArchive 'В архив' (Task t) {
+    APPLY;
+    IF canceled() THEN RETURN;
+    NEWSESSION {
+        inArchive(t) <- TRUE;
+        APPLY;
+    }
+}
+
+fromArchive 'Вернуть из архива' (Task t) {
+    APPLY;
+    IF canceled() THEN RETURN;
+    NEWSESSION {
+        inArchive(t) <- NULL;
+        APPLY;
+    }
+}
+
+// С доски — кнопкой «В архив» во всплывающем окне карточки (sdkanban.js): отметка ставится
+// сразу своей транзакцией и не зависит от изменений в карточке задачи.
+archiveOnBoard 'В архив' (Task t) {
+    NEWSESSION {
+        inArchive(t) <- TRUE;
+        APPLY;
+    }
+}
+
+unarchiveOnBoard 'Вернуть из архива' (Task t) {
+    NEWSESSION {
+        inArchive(t) <- NULL;
+        APPLY;
+    }
+}
+
+// --- доска: архив — свёрнутым разделом внизу каждой колонки, как в YouGile ---
+// Архивные карточки приходят на доску вместе с остальными (и закрытые давно — keptOnBoard), с
+// признаком archived; sdkanban.js кладёт их в раздел «Архив» своей колонки: не перетаскиваются,
+// в счётчик и лимит колонки не входят. «Список», календарь, Гант, «Мои задачи» архивных не
+// показывают.
+keptOnBoard (Task t) += archivedTask(t);
+
+EXTEND FORM boardKanban
+    // имена, которых ждёт sdkanban.js (config.archive / unarchive / archived в storetaskboard.js)
+    PROPERTIES(tk) READONLY archived = archivedTask
+    PROPERTIES(tk) GRID archive = archiveOnBoard, unarchive = unarchiveOnBoard
+    FILTERS NOT archivedTask(tl)
+;
+
+EXTEND FORM myBoardTasks FILTERS NOT archivedTask(t);
+EXTEND FORM boardCalendar FILTERS NOT archivedTask(tc);
+EXTEND FORM boardGantt FILTERS NOT archivedTask(tg);
+
+// --- «Архив задач» ---
+// Только задачи, убранные в архив (и открытые); закрытые давно, но не убранные, сюда не попадают.
+// Найти — фильтром таблицы (по названию, доске, исполнителю, метке); открыть — двойным щелчком по
+// строке или кнопкой «Открыть»; вернуть — «Вернуть из архива».
+FORM boardArchive 'Архив задач'
+    OBJECTS t = Task
+    PROPERTIES(t) READONLY idName, nameBoard, nameColumn, nameStatus, nameAssignedTo, nameAssigneeTeam, tags, nameAuthor,
+        closedAt
+    PROPERTIES(t) openBoardTask TOOLBAR
+    PROPERTIES(t) fromArchive TOOLBAR READONLYIF observerOnly(t)
+    ORDERS closedAt(t) DESC
+    FILTERS board(t), boardTaskVisible(t), archivedTask(t)
+    EVENTS ON INIT cacheBoardSessionRights()
+;
+
+DESIGN boardArchive {
+    // двойной щелчок по любой строке таблицы — «Открыть» (привязка мыши действует на всю форму)
+    PROPERTY(openBoardTask(t)) { changeMouse = 'DBLCLK'; }
+    PROPERTY(nameBoard(t)) { caption = 'Проект / доска'; }
+}
+
+NAVIGATOR {
+    serviceDesk {
+        NEW boardArchive AFTER boardGantt IMAGE 'fa-solid fa-box-archive';
+    }
+}

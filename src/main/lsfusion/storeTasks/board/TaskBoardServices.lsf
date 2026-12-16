@@ -1,0 +1,766 @@
+MODULE TaskBoardServices;
+
+// Service Desk: шаблон — конкретная услуга, TaskType — её категория; проект выбирает,
+// какие шаблоны доступны, и на каких объектах их можно выполнять.
+// TaskBoardModel — TaskProject/canManage; TaskBoardRights — canEditBoardSettings/canSeeBoardCheckObjects;
+// TaskBoardForms — карточка проекта;
+// TaskBoardAccess — доступ к проектам в отдельном каталоге;
+// StoreTaskType — TaskType/id; FormTask — usesTemplate; StoreTaskSettings — seedRequiredData;
+// Template/TemplateVersion — семейство, опубликованная редакция;
+// CheckObject — выбор объектов услуги; CheckAsset — редактируемый справочник checkAssets.
+REQUIRE TaskBoardModel, TaskBoardRights, TaskBoardForms, TaskBoardAccess, StoreTaskType, StoreTaskSettings,
+        FormTask, Template, TemplateVersion, CheckObject, CheckAsset, StoreTaskRights, Utils, SystemEvents;
+
+NAMESPACE StoreTask;
+
+boardServiceTaskTypeEnabled 'Тип услуги Service Desk' = DATA BOOLEAN (TaskType);
+// Тип уже известен. Сравниваем его код напрямую, без трёх обратных поисков GROUP AGGR.
+boardServiceTaskType (TaskType tt) = (id(tt) = 'sd_pc'
+    OR id(tt) = 'sd_software'
+    OR id(tt) = 'sd_printing'
+    OR boardServiceTaskTypeEnabled(tt))
+    AND NOT usesTemplate(tt);
+
+WHEN LOCAL SET(TaskType tt IS TaskType) AND byPerson()
+    DO boardServiceTaskTypeEnabled(tt) <- TRUE;
+
+CONSTRAINT CHANGED(boardServiceTaskTypeEnabled(TaskType tt)) AND tt IS TaskType
+        AND byPerson() AND NOT canEditBoardSettings()
+    MESSAGE 'Менять настройки может роль с правом «Править настройки»';
+
+CONSTRAINT CHANGED(boardServiceTaskTypeEnabled(TaskType tt)) AND tt IS TaskType
+        AND boardServiceTaskTypeEnabled(tt) AND usesTemplate(tt)
+    MESSAGE 'Этот тип уже использует общий механизм заполнения по шаблону';
+
+// Категория хранится на семействе, поэтому сохраняется при выпуске новых редакций шаблона.
+boardTemplateTaskType = DATA TaskType (Template);
+nameBoardTemplateTaskType 'Категория' (Template t) = name(boardTemplateTaskType(family(t)));
+
+changeBoardTemplateTaskType (Template t) {
+    INPUT tt = boardTemplateTaskType(family(t)) CHANGE LIST name(tt)
+        WHERE boardServiceTaskType(tt) OR tt = boardTemplateTaskType(family(t))
+        DO boardTemplateTaskType(family(t)) <- tt;
+}
+
+EXTEND FORM templates
+    PROPERTIES(t) nameBoardTemplateTaskType ON CHANGE changeBoardTemplateTaskType(t)
+        SHOWIF family(t) = t
+;
+
+DESIGN templates 'Услуги' {
+}
+
+CONSTRAINT CHANGED(boardTemplateTaskType(Template t)) AND t IS Template AND family(t) = t
+        AND catalogsLocked()
+    MESSAGE 'Править шаблоны может роль с правом «Править шаблоны и справочники»';
+
+boardProjectTemplate 'Услуга проекта' = DATA BOOLEAN (TaskProject, Template);
+boardProjectServiceObjectMode = DATA BoardServiceObjectMode (TaskProject, Template);
+
+// Реализация в TaskBoardAssignmentSubtasks, который уже зависит от каталога услуг.
+boardServiceAssignmentRuleNames = ABSTRACT TEXT (TaskProject, Template);
+
+warnBoardServiceInUse (TEXT ruleNames) {
+    MESSAGE CONCAT '\n', 'Услуга используется в автоназначении.', ruleNames,
+        'Сначала уберите услугу из указанных правил или их подзадач.';
+}
+
+boardTemplateProjectDialogTemplate = DATA LOCAL Template();
+nameBoardTemplateProjects 'Проекты' (Template t) =
+    OVERRIDE (GROUP CONCAT name(TaskProject p)
+        IF boardProjectTemplate(p, family(t)) AND canAccess(p),
+        ', ' ORDER name(p)), 'Выбрать проекты';
+
+FORM boardTemplateProjectPicker 'Проекты шаблона'
+    OBJECTS serviceProjects = (serviceProject = TaskProject, serviceFamily = Template)
+    PROPERTIES(serviceProject) READONLY name
+    PROPERTIES boardProjectTemplate(serviceProject, serviceFamily)
+        READONLYIF NOT canManage(serviceProject)
+    FILTERS serviceFamily = boardTemplateProjectDialogTemplate(),
+        canAccess(serviceProject)
+    ORDERS name(serviceProject)
+;
+
+// В карточке услуги ту же связь можно снять флажком в списке проектов.
+WHEN LOCAL FORMS boardTemplateProjectPicker DROPPED(boardProjectTemplate(TaskProject p, Template f))
+        AND f = boardTemplateProjectDialogTemplate() DO {
+    LOCAL ruleNames = TEXT ();
+    ruleNames() <- boardServiceAssignmentRuleNames(p, f);
+    IF ruleNames() THEN {
+        boardProjectTemplate(p, f) <- TRUE;
+        warnBoardServiceInUse(ruleNames());
+    }
+}
+
+openBoardTemplateProjects (Template t) {
+    boardTemplateProjectDialogTemplate() <- family(t);
+    DIALOG boardTemplateProjectPicker DO { } ELSE { };
+    boardTemplateProjectDialogTemplate() <- NULL;
+}
+
+EXTEND FORM template
+    PROPERTIES(t) nameBoardTemplateTaskType ON CHANGE changeBoardTemplateTaskType(t)
+        SHOWIF family(t) = t
+    PROPERTIES(t) nameBoardTemplateProjects ON CHANGE openBoardTemplateProjects(t)
+        SHOWIF family(t) = t
+;
+
+CLASS BoardProjectServiceType 'Тип задачи проекта';
+TABLE boardProjectServiceType (BoardProjectServiceType);
+
+FORM boardServiceCategories 'Категория'
+    OBJECTS tt = TaskType
+    PROPERTIES(tt) READONLY name, id
+    PROPERTIES(tt) NEWSESSION NEW, EDIT, DELETE
+;
+
+// Старая связь оставлена для сохранности ранее записанных данных. Подключение типа теперь
+// определяется наличием хотя бы одной выбранной услуги этого типа.
+boardServiceTypeProject 'Проект' = DATA TaskProject (BoardProjectServiceType)
+    NONULL DELETE INDEXED TABLE boardProjectServiceType;
+boardServiceType 'Тип задачи' = DATA TaskType (BoardProjectServiceType)
+    NONULL INDEXED TABLE boardProjectServiceType;
+
+boardProjectServiceTypeCount (TaskProject p, TaskType tt) =
+    GROUP SUM 1 IF boardProjectTemplate(p, Template f) AND family(f) = f
+        AND boardTemplateTaskType(f) = tt;
+boardProjectServiceTypeLinked (TaskProject p, TaskType tt) =
+    boardProjectServiceTypeCount(p, tt) > 0;
+
+CLASS BoardServiceObjectMode 'Привязка объекта' {
+    noObject 'Без объекта',
+    optionalObject 'Объект необязателен',
+    requiredObject 'Объект обязателен'
+}
+
+name (BoardServiceObjectMode m) = staticCaption(m) IN id;
+
+boardProjectServiceObjectModeValue (TaskProject p, Template f) =
+    OVERRIDE boardProjectServiceObjectMode(p, f), BoardServiceObjectMode.optionalObject;
+nameBoardProjectServiceObjectMode 'Правило объекта' (TaskProject p, Template f) =
+    name(boardProjectServiceObjectModeValue(p, f));
+
+changeBoardProjectServiceObjectMode (TaskProject p, Template f) {
+    IF NOT canManage(p) OR NOT boardProjectTemplate(p, f) THEN RETURN;
+    INPUT m = boardProjectServiceObjectModeValue(p, f) CHANGE LIST name(m)
+        DO boardProjectServiceObjectMode(p, f) <- m;
+}
+
+CLASS BoardProjectServiceObject 'Объект услуги';
+TABLE boardProjectServiceObject (BoardProjectServiceObject);
+
+boardServiceProject 'Проект' = DATA TaskProject (BoardProjectServiceObject)
+    NONULL DELETE INDEXED TABLE boardProjectServiceObject;
+boardServiceTemplate 'Услуга' = DATA Template (BoardProjectServiceObject)
+    NONULL DELETE INDEXED TABLE boardProjectServiceObject;
+boardServiceObject 'Объект' = DATA CheckObject (BoardProjectServiceObject)
+    NONULL DELETE INDEXED TABLE boardProjectServiceObject;
+
+nameBoardServiceObject 'Объект' (BoardProjectServiceObject s) = name(boardServiceObject(s));
+
+boardServiceObjectCount (TaskProject p, Template f) =
+    GROUP SUM 1 IF boardServiceProject(BoardProjectServiceObject s) = p
+        AND boardServiceTemplate(s) = f;
+boardServiceMissingRequiredObjects (TaskProject p, Template f) =
+    boardProjectTemplate(p, f)
+    AND boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.requiredObject
+    AND NOT boardServiceObjectCount(p, f);
+boardServiceObjectLinked (TaskProject p, Template f, CheckObject o) =
+    GROUP SUM 1 IF boardServiceProject(BoardProjectServiceObject s) = p
+        AND boardServiceTemplate(s) = f AND boardServiceObject(s) = o;
+
+boardServiceObjectPickerProject = DATA LOCAL TaskProject();
+boardServiceObjectGridSelected 'Выбрано' = DATA LOCAL BOOLEAN (CheckObject);
+CLASS BoardServiceObjectFilterRow 'Поле выбора объекта' {
+    objectCode 'Код',
+    objectName 'Объект',
+    objectAddress 'Адрес'
+}
+
+// Фильтры хранят значения полей, а галочки — выбранные для привязки объекты.
+boardServiceObjectFilterValues = DATA LOCAL TEXT (BoardServiceObjectFilterRow);
+nameBoardServiceObjectFilterRow 'Поиск по' (BoardServiceObjectFilterRow f) = staticCaption(f) IN id;
+boardServiceObjectFilterSuggestions = DATA LOCAL TEXT (BoardServiceObjectFilterRow);
+boardServiceObjectFilterName (BoardServiceObjectFilterRow f, CheckObject o) =
+    IF f = BoardServiceObjectFilterRow.objectName THEN canonicalName(o)
+    ELSE IF f = BoardServiceObjectFilterRow.objectCode THEN id(o)
+    ELSE address(o);
+boardServiceObjectFilterPrefix (BoardServiceObjectFilterRow f) =
+    IF f = BoardServiceObjectFilterRow.objectName THEN 'O:'
+    ELSE IF f = BoardServiceObjectFilterRow.objectCode THEN 'C:' ELSE 'A:';
+boardServiceObjectFilterNameInList = FORMULA NULL BOOLEAN
+    'CASE WHEN btrim(regexp_replace(CAST($1 AS text), \'[[:space:]]+\', \' \', \'g\')) = ANY(string_to_array(CAST($2 AS text), chr(10))) THEN 1 ELSE NULL END';
+boardServiceObjectMatchesField (BoardServiceObjectFilterRow f, CheckObject o) =
+    NOT boardServiceObjectFilterValues(f)
+    OR boardServiceObjectFilterNameInList(boardServiceObjectFilterName(f, o), boardServiceObjectFilterValues(f));
+boardServiceObjectFilterVisible (CheckObject o) =
+    NOT boardServiceObjectPickerProject()
+    OR (boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectName, o)
+        AND boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectCode, o)
+        AND boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectAddress, o));
+
+boardServiceObjectFilterValue 'Значения фильтра' (BoardServiceObjectFilterRow f) =
+    CONCAT '', boardServiceObjectFilterPrefix(f), (OVERRIDE boardServiceObjectFilterValues(f), ''),
+        '\n\n', (OVERRIDE boardServiceObjectFilterSuggestions(f), '');
+
+clearBoardServiceObjectSuggestions () {
+    FOR boardServiceObjectFilterSuggestions(BoardServiceObjectFilterRow f) DO
+        boardServiceObjectFilterSuggestions(f) <- NULL;
+}
+
+clearBoardServiceObjectSelection () {
+    FOR CheckObject o AND boardServiceObjectGridSelected(o) DO
+        boardServiceObjectGridSelected(o) <- NULL;
+    FOR boardServiceObjectFilterValues(BoardServiceObjectFilterRow f) DO
+        boardServiceObjectFilterValues(f) <- NULL;
+    clearBoardServiceObjectSuggestions();
+}
+
+// В подсказках учитываем соседние поля, чтобы можно было добавить второе значение текущего поля.
+boardServiceObjectFilterCandidate (BoardServiceObjectFilterRow f, CheckObject o) =
+    (f = BoardServiceObjectFilterRow.objectName OR boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectName, o))
+    AND (f = BoardServiceObjectFilterRow.objectCode OR boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectCode, o))
+    AND (f = BoardServiceObjectFilterRow.objectAddress OR boardServiceObjectMatchesField(BoardServiceObjectFilterRow.objectAddress, o));
+boardServiceObjectFilterOption = GROUP MAX TRUE
+    IF boardServiceObjectFilterCandidate(BoardServiceObjectFilterRow f, CheckObject o)
+    BY f, boardServiceObjectFilterName(f, o);
+
+fillBoardServiceObjectFilterSuggestions (BoardServiceObjectFilterRow f, TEXT q) {
+    LOCAL res = TEXT ();
+    FOR boardServiceObjectFilterOption(f, ISTRING v)
+            AND isISubstring(v, OVERRIDE trim(q), '')
+            AND NOT boardServiceObjectFilterNameInList(v, boardServiceObjectFilterValues(f))
+        ORDER lower(v), v TOP 30 DO
+        res() <- CONCAT '\n', res(), v;
+    boardServiceObjectFilterSuggestions(f) <- OVERRIDE res(), '';
+}
+
+changeBoardServiceObjectFilter (BoardServiceObjectFilterRow f) {
+    INPUT s = TEXT DO {
+        IF s LIKE '?%' THEN
+            fillBoardServiceObjectFilterSuggestions(f, replace(s, '?', ''));
+        ELSE {
+            boardServiceObjectFilterValues(f) <- s;
+            clearBoardServiceObjectSuggestions();
+            fillBoardServiceObjectFilterSuggestions(f, '');
+        }
+    }
+}
+
+boardPublishedServiceFamily (Template f) = f = family(f) AND publishedVersion(f);
+boardPublishedServiceName 'Услуга' (Template f) = name(publishedVersion(f));
+// В каталоге проект выбирают в шапке, в карточке он задан при открытии.
+// NESTED сохраняет выбор после применения изменений.
+boardServiceCatalogProject = DATA LOCAL NESTED TaskProject();
+boardServiceTypeFilterSelected = DATA LOCAL BOOLEAN (TaskType);
+boardServiceTypeFilterSuggestions = DATA LOCAL TEXT ();
+boardServiceFilterSelected = DATA LOCAL BOOLEAN (Template);
+boardServiceFilterSuggestions = DATA LOCAL TEXT ();
+boardServiceFilterExpandRequest = DATA LOCAL INTEGER ();
+boardServiceTypeFilterActive() = GROUP MAX TRUE IF boardServiceTypeFilterSelected(TaskType tt);
+boardServiceTypeFilterSelectedNames() =
+    OVERRIDE (GROUP CONCAT name(TaskType tt) IF boardServiceTypeFilterSelected(tt),
+        '\n' ORDER lower(name(tt)), name(tt)), '';
+boardServiceFilterActive() = GROUP MAX TRUE IF boardServiceFilterSelected(Template f);
+boardServiceFilterSelectedNames() =
+    OVERRIDE (GROUP CONCAT boardPublishedServiceName(Template f)
+        IF boardServiceFilterSelected(f), '\n' ORDER lower(boardPublishedServiceName(f)), boardPublishedServiceName(f)), '';
+boardServiceFilterNameInList = FORMULA NULL BOOLEAN
+    'CASE WHEN CAST($1 AS text) = ANY(string_to_array(CAST($2 AS text), chr(10))) THEN 1 ELSE NULL END';
+
+boardServiceTypeMatchesFilter (TaskType tt) =
+    NOT boardServiceTypeFilterActive() OR boardServiceTypeFilterSelected(tt);
+boardServiceTreeTypeVisible (TaskType tt) =
+    boardServiceTaskType(tt) AND boardServiceTypeMatchesFilter(tt);
+
+// При чтении корней TREE проверяет наличие дочерних строк. Принадлежность типа
+// к Service Desk уже проверена на корне. Фильтр пользователя нужен и здесь,
+// поскольку при смене фильтра lsFusion сохраняет ранее раскрытые ветки.
+boardServiceTreeTemplateVisible (TaskType tt, Template f) =
+    boardTemplateTaskType(f) = tt
+        AND boardServiceTypeMatchesFilter(tt)
+        AND boardPublishedServiceFamily(f)
+        AND (NOT boardServiceFilterActive() OR boardServiceFilterSelected(f));
+
+boardServiceTypeFilterCandidate (TaskType tt) =
+    boardServiceTaskType(tt);
+// Одинаковое ограничение для дерева, подсказок и выбора по имени.
+// Только в общем каталоге без проекта доступны все опубликованные услуги.
+boardServiceMatchesProject (TaskProject p, Template f) =
+    NOT p OR boardProjectTemplate(p, f);
+boardServiceFilterCandidate (Template f) =
+    boardPublishedServiceFamily(f)
+        AND boardServiceMatchesProject(boardServiceCatalogProject(), f)
+        AND boardServiceTreeTypeVisible(boardTemplateTaskType(f));
+
+refreshBoardServiceFilter () {
+    boardServiceFilterSuggestions() <- NULL;
+    FOR Template f AND boardServiceFilterSelected(f)
+            AND NOT boardServiceFilterCandidate(f)
+        DO boardServiceFilterSelected(f) <- NULL;
+}
+
+fillBoardServiceTypeFilterSuggestions (TEXT q) {
+    LOCAL res = TEXT ();
+    FOR TaskType tt AND boardServiceTypeFilterCandidate(tt)
+            AND isISubstring(name(tt), OVERRIDE trim(q), '')
+            AND NOT boardServiceTypeFilterSelected(tt)
+        ORDER lower(name(tt)), name(tt) TOP 30 DO
+        res() <- CONCAT '\n', res(), name(tt);
+    boardServiceTypeFilterSuggestions() <- OVERRIDE res(), '';
+}
+
+changeBoardServiceTypeFilter () {
+    INPUT s = TEXT DO {
+        IF s LIKE '?%' THEN
+            fillBoardServiceTypeFilterSuggestions(replace(s, '?', ''));
+        ELSE {
+            FOR TaskType tt AND boardServiceTypeFilterSelected(tt)
+                DO boardServiceTypeFilterSelected(tt) <- NULL;
+            FOR TaskType tt AND boardServiceTypeFilterCandidate(tt)
+                    AND boardServiceFilterNameInList(name(tt), s)
+                DO boardServiceTypeFilterSelected(tt) <- TRUE;
+            refreshBoardServiceFilter();
+            fillBoardServiceTypeFilterSuggestions('');
+        }
+    }
+}
+
+fillBoardServiceFilterSuggestions (TEXT q) {
+    boardServiceFilterSuggestions() <- OVERRIDE
+        (GROUP CONCAT boardPublishedServiceName(Template f)
+            IF boardServiceFilterCandidate(f) AND NOT boardServiceFilterSelected(f)
+                AND isISubstring(boardPublishedServiceName(f), OVERRIDE trim(q), ''),
+            '\n' ORDER lower(boardPublishedServiceName(f)), boardPublishedServiceName(f)), '';
+}
+
+changeBoardServiceFilter () {
+    INPUT s = TEXT DO {
+        IF s LIKE '?%' THEN
+            fillBoardServiceFilterSuggestions(replace(s, '?', ''));
+        ELSE {
+            FOR Template f AND boardServiceFilterSelected(f)
+                DO boardServiceFilterSelected(f) <- NULL;
+            FOR Template f AND boardServiceFilterCandidate(f)
+                    AND boardServiceFilterNameInList(boardPublishedServiceName(f), s)
+                DO boardServiceFilterSelected(f) <- TRUE;
+            // Поле сохраняет фокус после выбора. Возвращаем оставшиеся варианты сразу.
+            fillBoardServiceFilterSuggestions('');
+            IF s THEN
+                boardServiceFilterExpandRequest() <-
+                    (OVERRIDE boardServiceFilterExpandRequest(), 0) + 1;
+        }
+    }
+}
+
+CLASS BoardServiceFilterField 'Фильтр услуги' {
+    taskType 'Тип задачи',
+    service 'Услуга'
+}
+
+nameBoardServiceFilterField 'Тип' (BoardServiceFilterField f) = staticCaption(f) IN id;
+boardServiceFilterValue 'Выбранное значение' (BoardServiceFilterField f) =
+    IF f = BoardServiceFilterField.taskType
+    THEN CONCAT '', 'T:', boardServiceTypeFilterSelectedNames(), '\n\n',
+        OVERRIDE boardServiceTypeFilterSuggestions(), ''
+    ELSE CONCAT '', 'S:', boardServiceFilterSelectedNames(), '\n\n',
+        OVERRIDE boardServiceFilterSuggestions(), '';
+
+changeBoardServiceFilterValue (BoardServiceFilterField f) {
+    IF f = BoardServiceFilterField.taskType THEN
+        changeBoardServiceTypeFilter();
+    ELSE
+        changeBoardServiceFilter();
+}
+
+boardAvailableService (TaskProject p, Template t) =
+    boardProjectServiceTypeLinked(p, boardTemplateTaskType(family(t)))
+    AND boardProjectTemplate(p, family(t)) AND published(t);
+
+boardProjectServiceObjectAllowed (TaskProject p, Template f, CheckObject o) =
+    (boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.noObject AND NOT o)
+    OR (boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.optionalObject
+        AND (NOT boardServiceObjectCount(p, f) OR NOT o OR boardServiceObjectLinked(p, f, o)))
+    OR (boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.requiredObject
+        AND o AND boardServiceObjectLinked(p, f, o));
+
+boardProjectServiceObjectCompatibleWhenChosen (TaskProject p, Template f, CheckObject o) =
+    NOT o
+    OR (boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.optionalObject
+        AND (NOT boardServiceObjectCount(p, f) OR boardServiceObjectLinked(p, f, o)))
+    OR (boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.requiredObject
+        AND boardServiceObjectLinked(p, f, o));
+
+boardProjectServiceAvailable (TaskProject p, Template f, CheckObject o) =
+    boardAvailableService(p, f)
+    AND boardProjectServiceObjectCompatibleWhenChosen(p, family(f), o);
+
+addBoardServiceObject 'Выбрать объекты' (TaskProject p, Template f) {
+    IF NOT canManage(p) OR NOT boardProjectTemplate(p, f) THEN RETURN;
+
+    boardServiceObjectPickerProject() <- p;
+    FOR BoardProjectServiceObject s AND boardServiceProject(s) = p
+            AND boardServiceTemplate(s) = f DO
+        boardServiceObjectGridSelected(boardServiceObject(s)) <- TRUE;
+
+    DIALOG checkObjects DO {
+        // Учитываем и отмеченные строки, временно скрытые фильтром.
+        IF boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.requiredObject
+                AND NOT (GROUP MAX TRUE IF boardServiceObjectGridSelected(CheckObject o)) THEN {
+            MESSAGE 'Выбор не изменён. Оставьте хотя бы один объект. Чтобы снять все привязки, сначала выберите правило «Объект необязателен».';
+        } ELSE {
+            FOR BoardProjectServiceObject s AND boardServiceProject(s) = p
+                    AND boardServiceTemplate(s) = f
+                    AND NOT boardServiceObjectGridSelected(boardServiceObject(s))
+                DO DELETE s;
+
+            FOR CheckObject o AND boardServiceObjectGridSelected(o)
+                    AND NOT boardServiceObjectLinked(p, f, o) DO {
+                NEW s = BoardProjectServiceObject {
+                    boardServiceProject(s) <- p;
+                    boardServiceTemplate(s) <- f;
+                    boardServiceObject(s) <- o;
+                }
+            }
+        }
+    } ELSE { };
+    clearBoardServiceObjectSelection();
+    boardServiceObjectPickerProject() <- NULL;
+}
+
+EXTEND FORM checkObjects
+    FILTERS boardServiceObjectFilterVisible(o)
+    ORDERS id(o)
+
+    OBJECTS objectFilterRow = BoardServiceObjectFilterRow
+    PROPERTIES(objectFilterRow) READONLY nameBoardServiceObjectFilterRow
+    PROPERTIES(objectFilterRow) boardServiceObjectFilterValue
+        CUSTOM 'sdBoardServiceFilterTags' ON CHANGE changeBoardServiceObjectFilter(objectFilterRow)
+    FILTERS boardServiceObjectPickerProject()
+    ORDERS nameBoardServiceObjectFilterRow(objectFilterRow)
+    PROPERTIES(o) boardServiceObjectGridSelected BEFORE id(o)
+        SHOWIF boardServiceObjectPickerProject()
+;
+
+DESIGN checkObjects {
+    OBJECTS {
+        NEW content {
+            fill = 1;
+            horizontal = FALSE;
+            MOVE BOX(o) { fill = 1; height = 500; }
+            MOVE BOX(objectFilterRow) {
+                caption = 'Объекты для услуги';
+                fill = 1;
+                height = 100;
+                showIf = boardServiceObjectPickerProject();
+            }
+        }
+    }
+}
+
+CONSTRAINT (SET(BoardProjectServiceObject s IS BoardProjectServiceObject)
+        OR CHANGED(boardServiceProject(s)) OR CHANGED(boardServiceTemplate(s)))
+        AND s IS BoardProjectServiceObject
+        AND NOT boardProjectTemplate(boardServiceProject(s), boardServiceTemplate(s))
+    MESSAGE 'Сначала включите услугу в проект';
+
+CONSTRAINT SET(BoardProjectServiceObject s IS BoardProjectServiceObject)
+        AND s IS BoardProjectServiceObject AND NOT boardServiceObject(s)
+    MESSAGE 'Выберите объект для услуги';
+
+CONSTRAINT boardServiceObjectLinked(boardServiceProject(BoardProjectServiceObject s),
+            boardServiceTemplate(s), boardServiceObject(s)) > 1
+    MESSAGE 'Этот объект уже привязан к услуге проекта';
+
+CONSTRAINT CHANGED(boardProjectTemplate(TaskProject p, Template f))
+        AND PREV(boardProjectTemplate(p, f)) AND NOT boardProjectTemplate(p, f)
+        AND boardServiceObjectCount(p, f)
+    MESSAGE 'Сначала удалите привязанные к услуге объекты';
+
+CONSTRAINT CHANGED(boardProjectServiceObjectMode(TaskProject p, Template f))
+        AND boardProjectServiceObjectMode(p, f) = BoardServiceObjectMode.noObject
+        AND boardServiceObjectCount(p, f)
+    MESSAGE 'Уберите объекты услуги или выберите другое правило объекта';
+
+// Проверяем итоговое состояние, в том числе при удалении объекта из справочника
+// и при повторном подключении услуги с сохранённым правилом.
+CONSTRAINT boardServiceMissingRequiredObjects(TaskProject p, Template f)
+    MESSAGE 'Для услуги с правилом «Объект обязателен» нужен хотя бы один объект';
+
+CONSTRAINT (SET(boardProjectTemplate(TaskProject p, Template f))
+        OR CHANGED(boardProjectTemplate(p, f)))
+        AND p IS TaskProject AND byPerson() AND NOT canManage(p)
+    MESSAGE 'Настраивать услуги проекта может роль с правом «Править настройки»';
+
+CONSTRAINT (SET(BoardProjectServiceObject s IS BoardProjectServiceObject)
+        OR CHANGED(boardServiceProject(s)) OR CHANGED(boardServiceTemplate(s))
+        OR CHANGED(boardServiceObject(s)))
+        AND s IS BoardProjectServiceObject AND byPerson() AND NOT canManage(boardServiceProject(s))
+    MESSAGE 'Настраивать объекты услуг проекта может роль с правом «Править настройки»';
+
+CONSTRAINT DROPPED(BoardProjectServiceObject s IS BoardProjectServiceObject)
+        AND byPerson() AND NOT canManage(PREV(boardServiceProject(s)))
+    MESSAGE 'Настраивать объекты услуг проекта может роль с правом «Править настройки»';
+
+CONSTRAINT (SET(boardProjectServiceObjectMode(TaskProject p, Template f))
+        OR CHANGED(boardProjectServiceObjectMode(p, f)))
+        AND p IS TaskProject AND byPerson() AND NOT canManage(p)
+    MESSAGE 'Настраивать услуги проекта может роль с правом «Править настройки»';
+
+nameBoardServiceCatalogProject 'Проект' () = name(boardServiceCatalogProject());
+
+changeBoardServiceCatalogProject () {
+    INPUT p = boardServiceCatalogProject() CHANGE LIST name(p)
+        WHERE canAccess(p)
+        DO boardServiceCatalogProject() <- p;
+}
+
+boardAddServiceProject = DATA LOCAL TaskProject();
+boardAddServiceType = DATA LOCAL TaskType();
+boardAddServiceSelected 'Добавить' = DATA LOCAL BOOLEAN (Template);
+
+clearBoardAddServiceSelection() {
+    FOR Template f AND boardAddServiceSelected(f) DO
+        boardAddServiceSelected(f) <- NULL;
+}
+
+FORM boardAddServicePicker 'Доступные услуги'
+    OBJECTS f = Template
+    PROPERTIES(f) READONLY boardPublishedServiceName
+    PROPERTIES(f) boardAddServiceSelected
+    FILTERS boardAddServiceProject(), boardAddServiceType(),
+        boardPublishedServiceFamily(f),
+        boardServiceTaskType(boardTemplateTaskType(f)),
+        boardTemplateTaskType(f) = boardAddServiceType(),
+        NOT boardProjectTemplate(boardAddServiceProject(), f)
+    ORDERS boardPublishedServiceName(f)
+;
+
+boardServiceCanAdd (TaskProject p, TaskType tt) =
+    GROUP MAX TRUE IF boardPublishedServiceFamily(Template f)
+        AND boardTemplateTaskType(f) = tt AND NOT boardProjectTemplate(p, f);
+
+addBoardService 'Добавить услугу' (TaskProject p, TaskType tt) {
+    IF NOT p OR NOT boardServiceTaskType(tt) THEN RETURN;
+    IF NOT canManage(p) THEN {
+        MESSAGE 'Настраивать услуги проекта может роль с правом «Править настройки»';
+        RETURN;
+    }
+
+    boardAddServiceProject() <- p;
+    boardAddServiceType() <- tt;
+    clearBoardAddServiceSelection();
+    DIALOG boardAddServicePicker DO {
+        FOR Template f AND boardAddServiceSelected(f) AND boardPublishedServiceFamily(f)
+                AND boardTemplateTaskType(f) = tt DO
+            boardProjectTemplate(p, f) <- TRUE;
+        boardServiceFilterSuggestions() <- NULL;
+        clearBoardAddServiceSelection();
+    } ELSE clearBoardAddServiceSelection();
+    boardAddServiceProject() <- NULL;
+    boardAddServiceType() <- NULL;
+}
+
+disconnectBoardService 'Отключить услугу' (TaskProject p, Template f) {
+    IF NOT canManage(p) OR NOT boardProjectTemplate(p, f) THEN RETURN;
+    LOCAL ruleNames = TEXT ();
+    ruleNames() <- boardServiceAssignmentRuleNames(p, f);
+    IF ruleNames() THEN {
+        warnBoardServiceInUse(ruleNames());
+        RETURN;
+    }
+    IF boardServiceObjectCount(p, f) THEN {
+        MESSAGE 'Сначала снимите привязки через «Выбрать объекты»';
+        RETURN;
+    }
+    ASK 'Отключить выбранную услугу от проекта? В общем каталоге она останется.'
+            HEADER 'Отключение услуги' DO {
+        boardProjectTemplate(p, f) <- NULL;
+        boardServiceFilterSelected(f) <- NULL;
+        boardServiceFilterSuggestions() <- NULL;
+    }
+}
+
+createBoardService 'Создать услугу' (TaskProject p, TaskType tt) {
+    IF NOT p OR NOT boardServiceTaskType(tt) THEN RETURN;
+    IF NOT canManage(p) THEN {
+        MESSAGE 'Настраивать услуги проекта может роль с правом «Править настройки»';
+        RETURN;
+    }
+    IF catalogsLocked() THEN {
+        MESSAGE 'Править шаблоны может роль с правом «Править шаблоны и справочники»';
+        RETURN;
+    }
+
+    // Вложенная сессия видит и новый проект. ОК передаёт изменения родительской
+    // форме, отмена диалога отбрасывает и шаблон, и привязку.
+    NESTEDSESSION {
+        NEW f = Template {
+            boardTemplateTaskType(f) <- tt;
+            boardProjectTemplate(p, f) <- TRUE;
+            DIALOG template OBJECTS t = f DOCKED NOMANAGESESSION DO {
+                APPLY;
+            }
+        }
+    }
+    boardServiceFilterSuggestions() <- NULL;
+}
+
+// В каталоге p следует за выбором в шапке. В карточке p уже задан формой taskProject.
+FORM boardServiceCatalog 'Каталог услуг'
+    PROPERTIES nameBoardServiceCatalogProject()
+        ON CHANGE changeBoardServiceCatalogProject() SELECT 'dropdown'
+    OBJECTS p = TaskProject PANEL
+    FILTERS p = boardServiceCatalogProject(), canAccess(p)
+    EVENTS ON INIT cacheBoardSessionRights()
+;
+
+DESIGN boardServiceCatalog {
+    OBJECTS {
+        NEW boardServiceCatalogProjectHeader FIRST {
+            horizontal = TRUE;
+            alignment = STRETCH;
+            MOVE PROPERTY(nameBoardServiceCatalogProject());
+        }
+        NEW servicesTab AFTER boardServiceCatalogProjectHeader {
+            fill = 1;
+        }
+    }
+}
+
+EXTEND FORM taskProject
+    EVENTS ON INIT { boardServiceCatalogProject() <- p; }
+;
+
+DESIGN taskProject {
+    OBJECTS {
+        tabs {
+            NEW servicesTab AFTER membersTab {
+                caption = 'Услуги';
+                fill = 1;
+            }
+        }
+    }
+}
+
+// «Все» — единственный корень дерева на форме, без записи в справочнике категорий.
+boardServiceRootName 'Услуга' (INTEGER n) = 'Все' IF n = 1;
+boardServiceCategoryRoot (TaskType tt) = 1 IF boardServiceTreeTypeVisible(tt);
+
+// Ограничиваем проектом только услуги. Пустая категория нужна для добавления первой услуги.
+META defineBoardServiceTree(formName)
+    EXTEND FORM formName
+        TREE projectServices serviceRoot = INTEGER, tt = TaskType, f = Template
+        PROPERTIES(serviceRoot) READONLY boardServiceRootName
+        FILTERS serviceRoot = 1
+
+        PROPERTIES READONLY name(tt) CUSTOM 'sdBoardServiceCategoryName'
+        PROPERTIES createBoardService(p, tt) TOOLBAR
+            SHOWIF p AND tt AND canManage(p) AND NOT catalogsLocked()
+        PROPERTIES addBoardService(p, tt) TOOLBAR
+            SHOWIF p AND tt AND canManage(p) AND boardServiceCanAdd(p, tt)
+        FILTERS boardServiceCategoryRoot(tt) = serviceRoot
+        ORDERS name(tt)
+
+        PROPERTIES(f) READONLY boardPublishedServiceName CUSTOM 'sdBoardServiceTreeName'
+        PROPERTIES nameBoardProjectServiceObjectMode(p, f)
+            ON CHANGE changeBoardProjectServiceObjectMode(p, f)
+            READONLYIF NOT canManage(p) SHOWIF p IS TaskProject
+        PROPERTIES addBoardServiceObject(p, f) TOOLBAR
+            READONLYIF NOT canManage(p)
+            SHOWIF p AND f AND NOT (boardProjectServiceObjectModeValue(p, f) = BoardServiceObjectMode.noObject)
+        PROPERTIES disconnectBoardService(p, f) TOOLBAR
+            SHOWIF p AND f AND canManage(p) AND boardProjectTemplate(p, f)
+        FILTERS boardServiceTreeTemplateVisible(tt, f), boardServiceMatchesProject(p, f)
+        ORDERS boardPublishedServiceName(f)
+
+        OBJECTS s = BoardProjectServiceObject
+        PROPERTIES(s) READONLY nameBoardServiceObject
+        FILTERS boardServiceProject(s) = p, boardServiceTemplate(s) = f
+        ORDERS nameBoardServiceObject(s)
+
+        OBJECTS serviceFilterRow = BoardServiceFilterField
+        PROPERTIES(serviceFilterRow) READONLY nameBoardServiceFilterField
+        PROPERTIES(serviceFilterRow) boardServiceFilterValue
+            CUSTOM 'sdBoardServiceFilterTags' ON CHANGE changeBoardServiceFilterValue(serviceFilterRow)
+        ORDERS nameBoardServiceFilterField(serviceFilterRow)
+
+        // Раскрываем только «Все», чтобы каждая категория открывалась отдельно.
+        EVENTS ON INIT { EXPAND DOWN formName.serviceRoot OBJECTS serviceRoot = 1; }
+    ;
+
+    WHEN LOCAL FORMS formName SET(boardServiceTypeFilterSelected(TaskType selectedType)) DO {
+        EXPAND DOWN formName.serviceRoot OBJECTS serviceRoot = 1;
+        EXPAND DOWN formName.tt OBJECTS serviceRoot = 1, tt = selectedType;
+    }
+
+    WHEN LOCAL FORMS formName SETCHANGED(boardServiceFilterExpandRequest()) DO {
+        EXPAND DOWN formName.serviceRoot OBJECTS serviceRoot = 1;
+        FOR Template f AND boardServiceFilterSelected(f) DO {
+            EXPAND DOWN formName.tt OBJECTS serviceRoot = 1, tt = boardTemplateTaskType(f);
+        }
+    }
+
+    DESIGN formName {
+        servicesTab {
+            horizontal = FALSE;
+            NEW serviceContent {
+                horizontal = TRUE;
+                wrap = FALSE;
+                fill = 1;
+                MOVE BOX(TREE projectServices) {
+                    caption = 'Типы и услуги проекта';
+                    fill = 2;
+                    NEW serviceFilters BEFORE TOOLBARBOX(TREE projectServices) {
+                        caption = 'Фильтры';
+                        collapsible = TRUE;
+                        fill = 0;
+                        height = 160;
+                        alignment = STRETCH;
+                        overflowVert = 'hidden';
+                        MOVE GRID(serviceFilterRow) { fill = 1; height = 90; shrink = TRUE; }
+                    }
+                }
+                MOVE BOX(s) {
+                    caption = 'Объекты услуги';
+                    showIf = p IS TaskProject;
+                    fill = 1;
+                }
+            }
+        }
+        REMOVE BOX(serviceFilterRow);
+        PROPERTY(nameBoardServiceFilterField(serviceFilterRow)) { charWidth = 18; flex = 0; }
+        PROPERTY(boardServiceFilterValue(serviceFilterRow)) { flex = 1; }
+        PROPERTY(nameBoardProjectServiceObjectMode(p, f)) { charWidth = 22; }
+    }
+END
+
+@defineBoardServiceTree(boardServiceCatalog);
+@defineBoardServiceTree(taskProject);
+
+WHEN LOCAL FORMS boardServiceCatalog CHANGED(boardServiceCatalogProject()) DO {
+    refreshBoardServiceFilter();
+    EXPAND DOWN boardServiceCatalog.serviceRoot OBJECTS serviceRoot = 1;
+}
+
+NAVIGATOR {
+    serviceDesk {
+        NEW FORM sdServiceCategories 'Категория' = boardServiceCategories
+            AFTER sdTemplates IMAGE 'fa-solid fa-tags' SHOWIF NOT hasServiceDeskUserRole();
+        NEW FORM sdServiceCatalog 'Каталог услуг' = boardServiceCatalog
+            AFTER sdTaskPerformers IMAGE 'fa-solid fa-list' SHOWIF NOT hasServiceDeskUserRole();
+        NEW FORM sdCheckObjects 'Объекты проверки' = checkAssets
+            AFTER sdServiceCatalog IMAGE 'fa-solid fa-store' SHOWIF canSeeBoardCheckObjects();
+    }
+}
+
+NAVIGATOR {
+    storeTask SHOWIF NOT hasServiceDeskUserRole();
+    catalogs SHOWIF canEditCatalogs() AND NOT hasServiceDeskUserRole();
+}
+
+onWebClientInit() + {
+    onWebClientInit('storeTasks/sdservicefiltertags.js') <- 3;
+    onWebClientInit('storeTasks/sdservicefiltertags.css') <- 3;
+}
+

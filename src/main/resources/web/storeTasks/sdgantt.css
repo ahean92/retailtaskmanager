@@ -1,0 +1,42 @@
+/* Гант Service Desk (sdgantt.js): цвета полос по состоянию задачи — как на доске YouGile.
+   Веха (задача с подзадачами) — состояние с суффиксом -milestone: тот же цвет, жирная рамка и подпись. */
+.sd-gantt { height: 100%; overflow: auto; }
+/* Оставляем место под «Четверть дня» и стрелку раскрытия при любом размере шрифта. */
+.sd-gantt .gantt-container .side-header .today-button,
+.sd-gantt .gantt-container .side-header .viewmode-select {
+    box-sizing: border-box;
+    flex: none;
+    min-height: 2.25em;
+    white-space: nowrap;
+}
+.sd-gantt .gantt-container .side-header .today-button {
+    min-width: 6.5em;
+}
+.sd-gantt .gantt-container .side-header .viewmode-select {
+    width: 10.5em;
+    padding-inline: 0.75em 2em;
+}
+.sd-gantt.sd-gantt-empty::after {
+    content: "Нет задач с датой начала на выбранной доске";
+    display: block; padding: 24px; color: #8a8f98;
+}
+.sd-gantt .gantt .bar-wrapper.sd-gantt-open .bar,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-open-milestone .bar { fill: #9fc3f7; }
+.sd-gantt .gantt .bar-wrapper.sd-gantt-open .bar-progress,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-open-milestone .bar-progress { fill: #3b82f6; }
+.sd-gantt .gantt .bar-wrapper.sd-gantt-overdue .bar,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-overdue-milestone .bar { fill: #f8b4b4; }
+.sd-gantt .gantt .bar-wrapper.sd-gantt-overdue .bar-progress,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-overdue-milestone .bar-progress { fill: #e5484d; }
+.sd-gantt .gantt .bar-wrapper.sd-gantt-closed .bar,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-closed-milestone .bar { fill: #c9e7cf; }
+.sd-gantt .gantt .bar-wrapper.sd-gantt-closed .bar-progress,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-closed-milestone .bar-progress { fill: #30a46c; }
+.sd-gantt .gantt .bar-wrapper.sd-gantt-open-milestone .bar,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-overdue-milestone .bar,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-closed-milestone .bar { stroke: #1f2937; stroke-width: 2; }
+.sd-gantt .gantt .bar-wrapper.sd-gantt-open-milestone .bar-label,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-overdue-milestone .bar-label,
+.sd-gantt .gantt .bar-wrapper.sd-gantt-closed-milestone .bar-label { font-weight: 700; }
+.sd-gantt .gantt .bar-wrapper.current .bar { stroke: #1f2937; stroke-width: 2; }
+.sd-gantt .gantt .bar-wrapper { cursor: pointer; }

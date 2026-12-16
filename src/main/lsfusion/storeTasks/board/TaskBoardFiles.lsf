@@ -1,0 +1,125 @@
+MODULE TaskBoardFiles;
+
+// StoreTaskForms — карточка task и её вкладка «Файлы» (TaskFile, task, file, name, extension,
+// open, readonly — метакод StoreTaskFileUtils); StoreTaskCore — Task, readonly(Task);
+// TaskBoardAccess — boardObserverOnly: наблюдатель смотрит и прикрепляет файлы, но не меняет
+// и не удаляет существующие; StoreTaskRights — isSystemAdmin (закрытую задачу трогает только админ);
+// Utils — decode и wordToPdf; SystemEvents — onWebClientInit (свой js/css);
+// TaskBoardCardLayout — boardTaskCreationActive (в форме создания с доски вкладка не нужна)
+// (транзитивному REQUIRE не доверять)
+REQUIRE StoreTaskForms, StoreTaskCore, TaskBoardAccess, TaskBoardCardLayout, StoreTaskRights, Utils, SystemEvents;
+
+NAMESPACE StoreTask;
+
+readonly(Task t) += WHEN boardObserverOnly(t) THEN TRUE;
+
+// readonly наблюдателя запрещает правку и удаление файлов, прикрепление он получает отдельно;
+// к закрытой задаче прикреплять нельзя, как и раньше
+canAttachFile (Task t) = (boardObserverOnly(t) OR NOT readonly(t))
+    AND NOT (prevClosed(t) AND NOT boardSessionIsSystemAdmin());
+
+// Вкладка «Файлы» карточки задачи для Service Desk: сразу несколько файлов — кнопкой «+ Файлы»
+// (множественный выбор) или перетаскиванием на вкладку; предпросмотра справа нет,
+// файл смотрят кнопкой «Просмотр». Метакод вкладки (StoreTaskFileUtils) не трогаем: свою
+// загрузку ставим рядом, штатные «Файл» (по одному) и невидимую зону inputFile снимаем с вида.
+// Компонент — web/storeTasks/sdfiles.js: каждый файл приходит отдельным JSON
+// {name, extension, data(base64)}, как у платформенного inputFile.
+
+addTaskFiles (Task t, JSON f) {
+    IF NOT canAttachFile(t) THEN RETURN;
+    IMPORT JSON FROM f FIELDS() STRING name, STRING extension, STRING data DO
+        NEW uof = TaskFile {
+            task(uof) <- t; // в метакоде «object(…)» — параметр, у задачи это task(TaskFile)
+            file(uof) <- decode(data, 'base64');
+            name(uof) <- name;
+            extension(uof) <- extension;
+        }
+}
+
+makeBoardWordPdf (TaskFile f) {
+    wordToPdf(file(f));
+}
+
+openBoardWordPreview (TaskFile f) {
+    makeBoardWordPdf(f);
+    IF exportPdfFile() THEN
+        open(RAWFILE(exportPdfFile()), CONCAT '.', name(f), 'pdf');
+    ELSE
+        MESSAGE 'Не удалось преобразовать файл Word в PDF';
+}
+
+// Word открывается в новой вкладке как PDF; остальные файлы — штатным способом.
+viewTaskFile 'Просмотр' (TaskFile f) {
+    IF lower(extension(f)) = 'doc' OR lower(extension(f)) = 'docx' THEN
+        openBoardWordPreview(f);
+    ELSE
+        open(f);
+} IMAGE 'open.png';
+
+previewBoardWordFile (LONG id) {
+    FOR LONG(TaskFile f AS TaskFile) = id DO {
+        IF NOT canDownload(f) THEN {
+            statusHttpTo() <- 403;
+            EXPORT JSON FROM error = 'forbidden', message = 'Нет доступа к файлу';
+            RETURN;
+        }
+        IF NOT file(f) THEN {
+            statusHttpTo() <- 404;
+            EXPORT JSON FROM error = 'notFound', message = 'Файл не найден';
+            RETURN;
+        }
+        IF lower(extension(f)) != 'doc' AND lower(extension(f)) != 'docx' THEN {
+            statusHttpTo() <- 400;
+            EXPORT JSON FROM error = 'unsupported', message = 'Предпросмотр доступен только для DOC и DOCX';
+            RETURN;
+        }
+        makeBoardWordPdf(f);
+        IF NOT exportPdfFile() THEN {
+            statusHttpTo() <- 500;
+            EXPORT JSON FROM error = 'conversionFailed', message = 'Не удалось преобразовать файл Word в PDF';
+            RETURN;
+        }
+        exportNamedFile() <- namedFile(RAWFILE(exportPdfFile()), name(f), 'pdf');
+        RETURN;
+    }
+    statusHttpTo() <- 403;
+    EXPORT JSON FROM error = 'forbidden', message = 'Нет доступа к файлу';
+} @@api;
+
+officePreviewUrl (TaskFile f) = contextUrl('/exec/StoreTask.previewBoardWordFile?id=' + LONG(f));
+officePreview 'Предпросмотр' (TaskFile f) = HTMLTEXT(
+    '<a class="sd-office-preview-link" target="_blank" rel="noopener noreferrer" data-extension="' + lower(extension(f))
+        + '" data-file-name="' + escapeXMLValue(nameExtension(f))
+        + '" href="' + officePreviewUrl(f) + '">Предпросмотр</a>')
+    IF lower(extension(f)) = 'doc' OR lower(extension(f)) = 'docx';
+
+EXTEND FORM task
+    PROPERTIES sdAddFiles = '' CUSTOM 'sdInputFiles' ON CHANGE {
+        INPUT f = JSON DO addTaskFiles(t, f);
+    } READONLYIF NOT canAttachFile(t)
+    PROPERTIES(of) GRID officePreview
+    PROPERTIES(of) viewTaskFile TOOLBAR
+;
+
+onWebClientInit() + {
+    onWebClientInit('storeTasks/sdfiles.css') <- 3;
+    onWebClientInit('storeTasks/sdfiles.js') <- 3;
+}
+
+DESIGN task {
+    files {
+        showIf = NOT boardTaskCreationActive(t);
+        // без панели предпросмотра список во всю ширину
+        horizontal = FALSE;
+        height = -1;
+        class = 'sd-files';
+        BOX(of) { width = -1; fill = 1; }
+    }
+    // «+ Файлы» — в панель кнопок списка, рядом с «Просмотр»: одна строка кнопок
+    TOOLBAR(of) {
+        MOVE PROPERTY(sdAddFiles) FIRST { caption = ''; }
+    }
+    REMOVE preview;
+    REMOVE PROPERTY(inputFile);
+    REMOVE PROPERTY(newFile(t));
+}

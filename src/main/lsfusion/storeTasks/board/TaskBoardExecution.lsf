@@ -1,0 +1,54 @@
+MODULE TaskBoardExecution;
+
+// TaskBoardAccess — роль наблюдателя; TaskBoardTask — связь задачи с доской;
+// TaskBoardCardLayout — boardTaskCreationActive (кнопка не нужна в форме создания с доски);
+// FillingDesktopEdit — общий desktop-редактор и точка расширения прав.
+REQUIRE TaskBoardCard, TaskBoardAccess, TaskBoardTask, TaskBoardCardLayout, StoreTaskForms, StoreTaskAccess,
+        StoreTaskCore, Execution, Filling, TaskPerformer, FillingDesktopEdit, FillingDesktopWorkspace;
+
+NAMESPACE StoreTask;
+
+// На доске бланк редактирует только назначенный исполнитель. Остальные видят его
+// через просмотр выполнения, а не изменяют ответы.
+boardFillingReadOnly (Filling e) = board(task(e))
+    AND (boardObserverOnly(task(e)) OR executor(e) != currentPerformer());
+boardFillingEditable (Filling e) = board(task(e)) AND NOT boardFillingReadOnly(e) AND NOT finished(e);
+fillingDesktopReadOnly (Filling e) += WHEN boardFillingReadOnly(e) THEN TRUE;
+
+openBoardFilling 'Заполнить шаблон' (Task t) {
+    IF NOT taskVisible(t) THEN {
+        MESSAGE 'Нет доступа к задаче';
+        RETURN;
+    }
+    IF NOT (lastExecution(t) IS Filling) THEN {
+        MESSAGE 'Сначала начните выполнение задачи';
+        RETURN;
+    }
+    IF boardFillingReadOnly(lastExecution(t) AS Filling) THEN {
+        MESSAGE 'Бланк может заполнять только назначенный исполнитель';
+        RETURN;
+    }
+    openFilling(lastExecution(t) AS Filling);
+}
+
+EXTEND FORM task
+    PROPERTIES(t) openBoardFilling SHOWIF board(t) AND NOT boardTaskCreationActive(t)
+        AND lastExecution(t) IS Filling AND NOT finished(lastExecution(t) AS Filling)
+        AND NOT boardFillingReadOnly(lastExecution(t) AS Filling)
+;
+
+DESIGN task {
+    header {
+        actions {
+            MOVE PROPERTY(openBoardFilling(t)) AFTER PROPERTY(beginExecution(t));
+        }
+    }
+}
+
+DESIGN filling {
+    header {
+        roles { showIf = NULL; }
+    }
+}
+
+

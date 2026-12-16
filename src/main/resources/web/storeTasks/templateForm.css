@@ -1,0 +1,173 @@
+/* Изолированное оформление редактора шаблона. */
+
+[lsfusion-form="StoreTask.template"] .template-form-card {
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 0.45rem 0.65rem;
+    border: 1px solid color-mix(in srgb, var(--text-color) 13%, transparent);
+    border-radius: 8px;
+    background: var(--background-color);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--text-color) 7%, transparent);
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-basics {
+    border-color: color-mix(in srgb, var(--link-color) 17%, transparent);
+    background:
+        linear-gradient(115deg,
+            color-mix(in srgb, var(--link-color) 7%, var(--background-color)),
+            var(--background-color) 58%);
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-header,
+[lsfusion-form="StoreTask.template"] .template-form-basics,
+[lsfusion-form="StoreTask.template"] .template-form-basics-columns,
+[lsfusion-form="StoreTask.template"] .template-form-action-row,
+[lsfusion-form="StoreTask.template"] .template-form-structure {
+    width: 100% !important;
+    max-width: 100%;
+    min-width: 0 !important;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-basic-column {
+    min-width: 0;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-basics-columns {
+    gap: 0.8rem;
+    align-items: start;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-compact-row {
+    gap: 0.45rem;
+    align-items: end;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-projects-field .panel-renderer-value {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    min-height: 1.75rem;
+    padding: 0.2rem 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--text-color) 20%, transparent);
+    border-radius: 6px;
+    background: var(--background-color);
+    color: var(--text-color);
+    line-height: 1.2;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-projects-field .panel-renderer-value a {
+    color: inherit;
+    text-decoration: none;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-projects-field .panel-renderer-value:hover {
+    border-color: var(--link-color);
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-action-row {
+    margin-top: 0.4rem;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-corrective .display-grid,
+[lsfusion-form="StoreTask.template"] .template-form-effort .display-grid {
+    align-content: start;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-card .panel-property-label {
+    margin: 0.2rem 0 0.1rem;
+    font-size: 0.72rem;
+    color: color-mix(in srgb, var(--text-color) 62%, var(--background-color));
+    font-weight: 600;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-card .panel-renderer-value.form-control,
+[lsfusion-form="StoreTask.template"] .template-form-card .panel-renderer-value.form-select {
+    min-height: 1.9rem;
+    border-radius: 6px;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-card .panel-renderer-value.form-control:focus,
+[lsfusion-form="StoreTask.template"] .template-form-card .panel-renderer-value.form-select:focus {
+    border-color: var(--link-color);
+    box-shadow: 0 0 0 0.2rem color-mix(in srgb, var(--link-color) 18%, transparent);
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-structure {
+    margin-top: 0.55rem;
+    min-height: 20rem;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-structure > .display-flex {
+    width: 100%;
+    min-height: 18rem;
+    min-width: 0;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-sections,
+[lsfusion-form="StoreTask.template"] .template-form-field-details {
+    min-width: 0;
+    max-width: 100%;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-field-details > .display-flex {
+    display: flex !important;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.7rem;
+    width: 100%;
+    min-width: 0;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-fields {
+    flex: 1 1 auto;
+    min-height: 10rem;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-sections,
+[lsfusion-form="StoreTask.template"] .template-form-columns,
+[lsfusion-form="StoreTask.template"] .template-form-rows {
+    overflow-x: auto;
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-sections .data-grid-header-row,
+[lsfusion-form="StoreTask.template"] .template-form-fields .data-grid-header-row,
+[lsfusion-form="StoreTask.template"] .template-form-columns .data-grid-header-row,
+[lsfusion-form="StoreTask.template"] .template-form-rows .data-grid-header-row {
+    background: color-mix(in srgb, var(--link-color) 5%, var(--background-color));
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-sections .data-grid-header-cell,
+[lsfusion-form="StoreTask.template"] .template-form-fields .data-grid-header-cell,
+[lsfusion-form="StoreTask.template"] .template-form-columns .data-grid-header-cell,
+[lsfusion-form="StoreTask.template"] .template-form-rows .data-grid-header-cell {
+    padding: 0.45rem 0.55rem;
+    color: color-mix(in srgb, var(--text-color) 62%, var(--background-color));
+    font-size: 0.72rem;
+    font-weight: 600;
+    white-space: nowrap !important;
+    word-break: normal !important;
+    overflow-wrap: normal !important;
+    hyphens: none !important;
+    border-bottom: 1px solid color-mix(in srgb, var(--text-color) 13%, transparent);
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-sections .data-grid-row > .data-grid-cell,
+[lsfusion-form="StoreTask.template"] .template-form-fields .data-grid-row > .data-grid-cell,
+[lsfusion-form="StoreTask.template"] .template-form-columns .data-grid-row > .data-grid-cell,
+[lsfusion-form="StoreTask.template"] .template-form-rows .data-grid-row > .data-grid-cell {
+    padding: 0.45rem 0.55rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--text-color) 8%, transparent);
+}
+
+[lsfusion-form="StoreTask.template"] .template-form-sections .data-grid-row:hover > .data-grid-cell:not(.cell-with-background),
+[lsfusion-form="StoreTask.template"] .template-form-fields .data-grid-row:hover > .data-grid-cell:not(.cell-with-background),
+[lsfusion-form="StoreTask.template"] .template-form-columns .data-grid-row:hover > .data-grid-cell:not(.cell-with-background),
+[lsfusion-form="StoreTask.template"] .template-form-rows .data-grid-row:hover > .data-grid-cell:not(.cell-with-background) {
+    background: color-mix(in srgb, var(--link-color) 6%, var(--background-color));
+}
+

@@ -1,0 +1,830 @@
+/* Service Desk comments - styles of the two components from sdcomments.js.
+   A copy of the product's taskComments.css restricted to those components: every selector of
+   the list is scoped to its root .comments-field, of the editor - to .comment-editor-field
+   (both classes are added only by sdcomments.js). :where() keeps the selectors' own weight, so
+   the cascade is the same as before scoping: these rules add to taskComments.css (loaded first)
+   and never touch the product comment look of tasks outside the boards. */
+/* ---- comment list ---- */
+.comments-field {
+    display: block;
+    flex: 1 1 0;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+}
+
+:where(.comments-field) .comments {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 2px;
+    color: #1f2937;
+    font-size: 13px;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+}
+:where(.comments-field) .comments * { box-sizing: border-box; }
+
+/* Закреплённые сообщения остаются сверху ленты; несколько карточек прокручиваются горизонтально. */
+:where(.comments-field) .sd-pinned-bar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    flex: 0 0 auto;
+    min-width: 0;
+    margin: 0 2px 5px;
+    border-bottom: 1px solid #e6edf5;
+    background: var(--component-background-color, #fff);
+}
+:where(.comments-field) .sd-pinned-bar[hidden] { display: none !important; }
+:where(.comments-field) .sd-pinned-messages {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    padding: 4px 2px 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: thin;
+}
+:where(.comments-field) .sd-pinned-message {
+    display: flex;
+    flex: 0 0 100%;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 5px 8px;
+    border: 0;
+    border-left: 3px solid #48a8e8;
+    border-radius: 4px;
+    background: transparent;
+    color: #334155;
+    text-align: left;
+    cursor: pointer;
+    scroll-snap-align: start;
+}
+:where(.comments-field) .sd-pinned-message > .bi {
+    flex: 0 0 auto;
+    color: #168bd0;
+    font-size: 15px;
+}
+:where(.comments-field) .sd-pinned-message-content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+}
+:where(.comments-field) .sd-pinned-message-label {
+    color: #168bd0;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.25;
+}
+:where(.comments-field) .sd-pinned-message-preview {
+    overflow: hidden;
+    color: #334155;
+    font-size: 12px;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+:where(.comments-field) .sd-pinned-message-position {
+    flex: 0 0 auto;
+    color: #94a0b0;
+    font-size: 11px;
+}
+
+/* ---------- empty state ---------- */
+:where(.comments-field) .cmt-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 32px 12px;
+    color: #94a0b0;
+    font-weight: 600;
+}
+:where(.comments-field) .cmt-empty i { font-size: 26px; opacity: .65; }
+
+/* ---------- single comment ---------- */
+:where(.comments-field) .cmt {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+}
+:where(.comments-field) .cmt-own { flex-direction: row-reverse; }
+
+:where(.comments-field) .cmt-avatar {
+    --ahue: 210;
+    flex: 0 0 auto;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 34px;
+    text-align: center;
+    background: hsl(var(--ahue), 52%, 52%);
+    box-shadow: 0 1px 2px rgba(16,24,40,.18);
+    user-select: none;
+}
+
+:where(.comments-field) .cmt-main {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 100%;
+    background: #fbfcfd;
+    border: 1px solid #edf0f4;
+    border-radius: 11px;
+    padding: 8px 11px 9px;
+    transition: background .12s, box-shadow .12s, border-color .12s;
+}
+:where(.comments-field) .cmt:hover .cmt-main {
+    background: #fff;
+    border-color: #e0e5ec;
+    box-shadow: 0 3px 10px rgba(16,24,40,.08);
+}
+:where(.comments-field) .cmt:not(.cmt-own) .cmt-main {
+    background: #e9edf3;
+    border-color: #d6dde7;
+}
+:where(.comments-field) .cmt:not(.cmt-own):hover .cmt-main {
+    background: #e2e8f0;
+    border-color: #c6d0de;
+}
+:where(.comments-field) .cmt-own .cmt-main {
+    background: #e8f1ff;
+    border-color: #c8dcfb;
+}
+:where(.comments-field) .cmt-own:hover .cmt-main {
+    background: #dceaff;
+    border-color: #b6d0f4;
+}
+
+/* little tail pointing at the avatar; координаты — от самого пузыря (он position: relative) */
+:where(.comments-field) .cmt-main::before {
+    content: "";
+    position: absolute;
+    left: -5px;
+    top: 13px;
+    width: 9px;
+    height: 9px;
+    background: #fbfcfd;
+    border-left: 1px solid #edf0f4;
+    border-bottom: 1px solid #edf0f4;
+    transform: rotate(45deg);
+    transition: background .12s, border-color .12s;
+}
+:where(.comments-field) .cmt-own .cmt-main::before {
+    left: auto;
+    right: -5px;
+    border-left: 0;
+    border-right: 1px solid #edf0f4;
+    transform: rotate(-45deg);
+}
+:where(.comments-field) .cmt:hover .cmt-main::before {
+    background: #fff;
+    border-color: #e0e5ec;
+}
+:where(.comments-field) .cmt:not(.cmt-own) .cmt-main::before {
+    background: #e9edf3;
+    border-color: #d6dde7;
+}
+:where(.comments-field) .cmt:not(.cmt-own):hover .cmt-main::before {
+    background: #e2e8f0;
+    border-color: #c6d0de;
+}
+:where(.comments-field) .cmt-own .cmt-main::before {
+    background: #e8f1ff;
+    border-right-color: #c8dcfb;
+    border-bottom-color: #c8dcfb;
+}
+:where(.comments-field) .cmt-own:hover .cmt-main::before {
+    background: #dceaff;
+    border-color: #b6d0f4;
+}
+
+/* единственная подпись сообщения — дата и время, справа внизу пузыря */
+:where(.comments-field) .cmt-time {
+    display: block;
+    text-align: right;
+    font-size: 11px;
+    font-weight: 600;
+    color: #94a0b0;
+    white-space: nowrap;
+    margin-top: 3px;
+    user-select: none;
+}
+
+:where(.comments-field) .cmt-actions {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    display: flex;
+    gap: 3px;
+    opacity: 0;
+    transition: opacity .12s;
+}
+:where(.comments-field) .cmt:hover .cmt-actions { opacity: 1; }
+
+:where(.comments-field) .cmt-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: 7px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    cursor: pointer;
+    color: #6b7280;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 1;
+    transition: background .12s, color .12s, border-color .12s;
+}
+:where(.comments-field) .cmt-btn:hover { background: #eef2f7; border-color: #e3e7ec; }
+:where(.comments-field) .cmt-edit:hover { color: #2563eb; background: #eef4ff; border-color: #cdddff; }
+:where(.comments-field) .cmt-delete:hover { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+:where(.comments-field) .cmt-pin:hover,
+:where(.comments-field) .cmt-pin-active { color: #168bd0; background: #eef7ff; border-color: #cfe8f8; }
+
+/* ---------- message body ---------- */
+:where(.comments-field) .cmt-message {
+    color: #374151;
+    line-height: 1.5;
+    min-width: 0;
+    max-width: 100%;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+:where(.comments-field) .cmt-message a { overflow-wrap: anywhere; }
+:where(.comments-field) .cmt-message pre {
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+:where(.comments-field) .cmt-message.ql-editor {
+    height: auto;
+    overflow: visible;
+    padding: 0;
+}
+:where(.comments-field) .cmt-message p { margin: 0 0 5px; }
+:where(.comments-field) .cmt-message p:last-child { margin-bottom: 0; }
+:where(.comments-field) .cmt-message h5 { margin: 0 0 5px; font-size: 13.5px; font-weight: 700; color: #1f2937; }
+:where(.comments-field) .cmt-message ul { margin: 4px 0; padding-left: 18px; }
+:where(.comments-field) .cmt-message .cmt-files {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 6px 0 0;
+    padding: 6px 0 0;
+    border-top: 1px solid var(--panel-border-color, #e0e5ec);
+    list-style: none;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    max-height: 180px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+:where(.comments-field) .cmt-files li {
+    flex: 0 1 180px;
+    margin: 0;
+    min-width: 0;
+    width: auto;
+    max-width: 100%;
+}
+:where(.comments-field) .cmt-message .cmt-attachment {
+    color: inherit;
+    text-decoration: none;
+}
+:where(.comments-field) .cmt-message .cmt-attachment-file {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    width: fit-content;
+    max-width: 100%;
+    padding: 5px 8px;
+    border: 1px solid var(--panel-border-color, #e0e5ec);
+    border-radius: 8px;
+    background: var(--component-background-color, #fbfcfd);
+}
+:where(.comments-field) .cmt-attachment-file i {
+    flex: 0 0 auto;
+    font-size: 18px;
+    color: var(--text-color, #374151);
+}
+:where(.comments-field) .cmt-message .cmt-attachment-file .cmt-attachment-preview {
+    display: block;
+    flex: 0 0 18px;
+    width: 18px;
+    height: 18px;
+    max-width: 18px;
+    max-height: 18px;
+    border-radius: 3px;
+    object-fit: cover;
+}
+:where(.comments-field) .cmt-attachment-file span {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+:where(.comments-field) .cmt-message .cmt-attachment-file:hover {
+    border-color: var(--primary-color, #2563eb);
+}
+:where(.comments-field) .cmt-message .cmt-attachment-image {
+    display: inline-block;
+    overflow: hidden;
+    border-radius: 7px;
+    line-height: 0;
+}
+:where(.comments-field) .cmt-message img { max-width: 100%; max-height: 320px; border-radius: 7px; object-fit: contain; }
+:where(.comments-field) .cmt-message .cmt-attachment-image img { display: block; }
+:where(.comments-field) .cmt-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+}
+:where(.comments-field) .cmt-table-scroll .ql-table-better,
+:where(.comment-editor-field) .comment-editor .ql-table-better {
+    border-collapse: collapse;
+}
+:where(.comments-field) .cmt-table-scroll .ql-table-better {
+    width: max-content;
+    min-width: 100%;
+}
+:where(.comments-field) .cmt-table-scroll .ql-table-better td,
+:where(.comments-field) .cmt-table-scroll .ql-table-better th,
+:where(.comment-editor-field) .comment-editor .ql-table-better td,
+:where(.comment-editor-field) .comment-editor .ql-table-better th {
+    border: 1px solid var(--panel-border-color);
+    padding: 3px 6px;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+
+/* ---- @mention editor (CUSTOM 'sdTaskCommentEditor') ----
+   All colors are taken from lsFusion's theme CSS variables (defined in
+   static/css/theme/{light,dark}.css and injected at runtime), so the editor
+   matches whatever color theme is active — light or dark — with no hardcoded
+   colors and no theme-specific selectors. These are the same variables
+   lsFusion uses for its own rich-text editor (see quillRichText.css). */
+
+.comment-editor-field {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+}
+.comment-editor-field.comment-editor-composer-field {
+    height: auto;
+    min-height: 100%;
+}
+:where(.comment-editor-field) .comment-editor {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    max-width: 100%;
+    background: var(--component-background-color);
+    color: var(--text-color);
+}
+:where(.comment-editor-field) .comment-editor.comment-editor-composer {
+    height: auto;
+    min-height: 100%;
+}
+
+/* Remove the Quill snow theme's box borders (no extra/double borders on the
+   field); keep only a thin theme-colored separator under the toolbar. */
+:where(.comment-editor-field) .comment-editor .ql-toolbar.ql-snow {
+    border: none;
+    border-bottom: 1px solid var(--panel-border-color);
+    background: var(--component-background-color);
+}
+:where(.comment-editor-field) .comment-editor .ql-toolbar button[hidden] { display: none; }
+:where(.comment-editor-field) .comment-editor .ql-toolbar .ql-attachment,
+:where(.comment-editor-field) .comment-editor .ql-toolbar .ql-clearfile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+:where(.comment-editor-field) .comment-editor .ql-toolbar .ql-attachment svg {
+    width: 18px;
+    height: 18px;
+}
+:where(.comment-editor-field) .comment-editor .ql-toolbar .comment-editor-attachment-name {
+    display: inline-block;
+    max-width: 180px;
+    overflow: hidden;
+    padding: 0 6px;
+    color: var(--text-color);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+    white-space: nowrap;
+}
+:where(.comment-editor-field) .comment-editor .comment-editor-attachment-name[hidden] { display: none; }
+:where(.comment-editor-field) .comment-editor > .comment-editor-attachment-name {
+    display: block;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 6px 8px;
+    border-top: 1px solid var(--panel-border-color);
+    color: var(--text-color);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+:where(.comment-editor-field) .comment-editor > .comment-editor-attachment-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    max-height: 120px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 6px 8px;
+    border-top: 1px solid var(--panel-border-color);
+    color: var(--text-color);
+    font-size: 12px;
+    white-space: normal;
+}
+:where(.comment-editor-field) .comment-editor > .comment-editor-attachment-list[hidden] { display: none; }
+:where(.comment-editor-field) .comment-editor-attachment-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 200px;
+    box-sizing: border-box;
+    min-width: 0;
+    width: auto;
+    max-width: 100%;
+    padding: 4px 8px;
+    border: 1px solid var(--panel-border-color);
+    border-radius: 6px;
+    background: var(--component-background-color);
+}
+:where(.comment-editor-field) .comment-editor-attachment-item > i {
+    flex: 0 0 auto;
+    color: var(--text-color);
+}
+:where(.comment-editor-field) .comment-editor-attachment-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+:where(.comment-editor-field) .comment-editor-remove-file {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-color);
+    cursor: pointer;
+    font-size: 15px;
+    line-height: 1;
+}
+:where(.comment-editor-field) .comment-editor-remove-file:hover,
+:where(.comment-editor-field) .comment-editor-remove-file:focus {
+    background: var(--component-hover-background-color);
+    color: var(--focus-color);
+}
+:where(.comment-editor-field) .comment-editor-attachment-notice {
+    flex: 1 0 100%;
+    color: var(--null-value-string-color);
+    font-size: 12px;
+}
+:where(.comment-editor-field) .comment-editor .ql-container.ql-snow {
+    border: none;
+}
+
+:where(.comment-editor-field) .comment-editor .ql-container {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 80px;
+    font-size: 14px;
+    background: var(--component-background-color);
+}
+:where(.comment-editor-field) .comment-editor-drop-active .ql-container {
+    box-shadow: inset 0 0 0 2px var(--focus-color);
+}
+
+/* Scroll the editor itself (not .ql-container) so .ql-container stays the
+   positioning context for the link tooltip and doesn't clip it. */
+:where(.comment-editor-field) .comment-editor .ql-editor {
+    height: 100%;
+    overflow-y: auto;
+    color: var(--text-color);
+}
+:where(.comment-editor-field) .comment-editor-composer .ql-editor {
+    padding-right: 44px;
+    padding-bottom: 40px;
+}
+:where(.comment-editor-field) .comment-editor-edit .ql-editor { padding-right: 120px; }
+:where(.comment-editor-field) .comment-editor .comment-editor-send {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 2;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--focus-color);
+    color: var(--component-background-color);
+    cursor: pointer;
+}
+:where(.comment-editor-field) .comment-editor .comment-editor-send:not([hidden]) { display: inline-flex; }
+:where(.comment-editor-field) .comment-editor .comment-editor-send:hover { filter: brightness(.92); }
+:where(.comment-editor-field) .comment-editor .comment-editor-send:focus-visible {
+    outline: 2px solid var(--focus-color);
+    outline-offset: 2px;
+}
+:where(.comment-editor-field) .comment-editor .comment-editor-send i { font-size: 14px; }
+:where(.comment-editor-field) .comment-editor .comment-editor-cancel {
+    position: absolute;
+    right: 48px;
+    bottom: 8px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 62px;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--panel-border-color);
+    border-radius: 16px;
+    background: var(--component-background-color);
+    color: var(--text-color);
+    cursor: pointer;
+    font-size: 12px;
+}
+:where(.comment-editor-field) .comment-editor .comment-editor-cancel[hidden] { display: none; }
+:where(.comment-editor-field) .comment-editor .comment-editor-cancel:hover { background: var(--component-hover-background-color); }
+:where(.comment-editor-field) .comment-editor .comment-editor-cancel:focus-visible {
+    outline: 2px solid var(--focus-color);
+    outline-offset: 2px;
+}
+:where(.comment-editor-field) .comment-editor .ql-editor img {
+    max-width: 96px;
+    max-height: 96px;
+    object-fit: contain;
+    vertical-align: middle;
+}
+
+/* The snow placeholder is a hardcoded dark gray (invisible on a dark theme) —
+   use the theme's null/placeholder color instead. */
+:where(.comment-editor-field) .comment-editor .ql-editor.ql-blank::before {
+    color: var(--null-value-string-color);
+    font-style: normal;
+}
+
+/* The snow toolbar icons are drawn as #444 SVG stroke/fill, which disappears on
+   a dark background — recolor them with the theme text color, and use the focus
+   (accent) color for hover/active, matching lsFusion's buttons. */
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-stroke { stroke: var(--text-color); }
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-fill,
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-stroke.ql-fill { fill: var(--text-color); }
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-picker { color: var(--text-color); }
+
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-toolbar button:hover .ql-stroke,
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-toolbar button:focus .ql-stroke,
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-toolbar button.ql-active .ql-stroke,
+:where(.comment-editor-field) .comment-editor .ql-snow button:hover .ql-stroke,
+:where(.comment-editor-field) .comment-editor .ql-snow button:focus .ql-stroke,
+:where(.comment-editor-field) .comment-editor .ql-snow button.ql-active .ql-stroke { stroke: var(--focus-color); }
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-toolbar button:hover .ql-fill,
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-toolbar button.ql-active .ql-fill,
+:where(.comment-editor-field) .comment-editor .ql-snow button:hover .ql-fill,
+:where(.comment-editor-field) .comment-editor .ql-snow button.ql-active .ql-fill { fill: var(--focus-color); }
+
+/* The snow link tooltip is white with dark text by default — theme it.
+   Scoped to .comment-editor so lsFusion's own .ql-tooltip is untouched. */
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-tooltip {
+    background: var(--component-background-color);
+    color: var(--text-color);
+    border: 1px solid var(--panel-border-color);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-tooltip input[type="text"] {
+    background: var(--component-background-color);
+    color: var(--text-color);
+    border: 1px solid var(--panel-border-color);
+}
+:where(.comment-editor-field) .comment-editor .ql-snow .ql-tooltip a { color: var(--focus-color); }
+
+:where(.comment-editor-field) .comment-editor-error {
+    color: var(--required-value-string-color);
+    padding: 6px;
+    font-size: 13px;
+}
+
+/* Inserted @mention chips — scoped to our editor and the rendered comment list
+   only (no global .ql-editor rule, to avoid touching lsFusion's own editors).
+   Uses the theme's selection + accent colors so it reads in light and dark. */
+:where(.comment-editor-field) .comment-editor .mention,
+:where(.comments-field) .comments-message .mention {
+    background-color: var(--selection-color);
+    color: var(--focus-color);
+    border-radius: 4px;
+    padding: 0 3px;
+    white-space: nowrap;
+}
+
+/* quill-mention suggestion dropdown. This class is specific to quill-mention,
+   which lsFusion does not bundle, so these rules affect only our editor. The
+   `html` prefix raises specificity above quill-mention's own CDN stylesheet
+   (which loads after ours, so at equal specificity it would otherwise win and
+   keep the dropdown white in dark mode). */
+html .ql-mention-list-container {
+    z-index: 9999;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    background-color: var(--component-background-color);
+    color: var(--text-color);
+    border: 1px solid var(--panel-border-color);
+    border-radius: 4px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+    max-height: 300px;
+    overflow: auto;
+}
+html .ql-mention-list {
+    max-width: 100%;
+}
+html .ql-mention-list-item {
+    color: var(--text-color);
+    box-sizing: border-box;
+    height: auto;
+    padding: 4px 8px;
+    font-size: 12px;
+    line-height: 1.35;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+html .ql-mention-list-item.selected {
+    background-color: var(--component-hover-background-color);
+}
+
+/* While the comment editor is open, hide lsFusion's devmode property-info tooltip
+   (Tippy) so it can't pop up on hover/click, steal focus, or break Enter / multi-line
+   typing. Driven purely by the editor's presence in the DOM via :has() — so it
+   auto-restores the moment the dialog closes (lsFusion removes the editor's DOM but
+   does NOT reliably call the component's clear(), so a JS class toggle would stick).
+   Dev-only: .tippy-box does not exist in production, so this rule is a no-op there. */
+body:has(.comment-editor) .tippy-box {
+    display: none !important;
+}
+
+/* Задача: левая часть (вкладки) — 3 доли ширины, переписка справа — 1 доля (1:3).
+   Класс висит на самом флекс-контейнере pane, его дети (вкладки и переписка) — прямые,
+   обёрточного .display-flex нет, поэтому сетка включается прямо на контейнере.
+   Флекс-веса fill веб-клиент не отдаёт. minmax(0,..) разрешает сужаться, тексты
+   переписки переносятся. */
+.sd-task-split {
+    display: grid !important;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr) !important;
+    align-content: stretch !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+}
+
+/* Веб-клиент реализует fill-веса панелей через width: 0 + flex-grow
+   (класс .pulse-card-main даёт левой панели width: 0px); в grid flex игнорируется,
+   и панель остаётся шириной 0 — вкладки задачи исчезают. Возвращаем автоширину:
+   grid сам растягивает детей по колонкам 3:1. */
+.sd-task-split > * {
+    width: auto !important;
+    min-width: 0 !important;
+}
+
+/* ---------- ответ на сообщение ---------- */
+/* цитата «в ответ на» над текстом сообщения; клик — переход к исходному (sdcomments.js) */
+:where(.comments-field) .cmt-quote {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0 0 4px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    color: #64748b;
+    background: rgba(148,160,176,.14);
+    border-left: 3px solid #94a0b0;
+    border-radius: 5px;
+    cursor: pointer;
+    user-select: none;
+    max-width: 100%;
+    overflow: hidden;
+}
+:where(.comments-field) .cmt-quote b { color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:where(.comments-field) .cmt-quote:hover { background: rgba(148,160,176,.24); color: #475569; }
+
+/* подсветка сообщения, к которому перешли по цитате */
+:where(.comments-field) .cmt-flash .cmt-main {
+    animation: cmtFlash 1.6s ease-out;
+}
+@keyframes cmtFlash {
+    0% { box-shadow: 0 0 0 3px #60a5fa; }
+    100% { box-shadow: 0 0 0 3px transparent; }
+}
+
+/* панель ответа в композере: «Ответ: Имя — превью [✕]» */
+:where(.comment-editor-field) .comment-reply-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 5px 9px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    color: #475569;
+    background: #eef4ff;
+    border: 1px solid #cdddff;
+    border-radius: 8px;
+}
+:where(.comment-editor-field) .comment-reply-bar .bi-reply { flex: 0 0 auto; color: #2563eb; }
+:where(.comment-editor-field) .comment-reply-label { flex: 0 0 auto; white-space: nowrap; }
+:where(.comment-editor-field) .comment-reply-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #64748b;
+}
+:where(.comment-editor-field) .comment-reply-cancel {
+    flex: 0 0 auto;
+    border: 0;
+    background: transparent;
+    padding: 2px 4px;
+    cursor: pointer;
+    color: #64748b;
+    border-radius: 6px;
+    line-height: 1;
+    font-size: 12px;
+}
+:where(.comment-editor-field) .comment-reply-cancel:hover { color: #b91c1c; background: #fef2f2; }
+
+/* кнопка «Ответить» на сообщении */
+:where(.comments-field) .cmt-reply:hover { color: #2563eb; background: #eef4ff; border-color: #cdddff; }
+
+/* начало исходного сообщения в цитате «в ответ на» (добавляет sdcomments.js) */
+:where(.comments-field) .cmt-quote-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Узкая карточка (панель рядом с доской, ~370-560px): вкладки и переписка складываются
+   в столбец, иначе колонка переписки сжимается до нечитаемой полоски. Контейнер ширины —
+   сама форма, только там, где есть разрез задачи. */
+.form:has(.sd-task-split) {
+    container-type: inline-size;
+}
+@container (max-width: 560px) {
+    .sd-task-split {
+        grid-template-columns: minmax(0, 1fr) !important;
+        grid-template-rows: minmax(0, 2fr) minmax(0, 1fr) !important;
+    }
+}

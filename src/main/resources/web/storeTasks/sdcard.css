@@ -1,0 +1,31 @@
+/* Карточка задачи Service Desk (board/TaskBoardCardLayout.lsf).
+
+   Основное и переписка остаются рядом и делят ширину 2:1 без расширения по содержимому.
+   Класс с формы встаёт на внешний элемент вкладки (tab-pane), а сам контейнер — поля и
+   переписка в строку, с переносом — платформа рисует внутри него. Сетка поэтому стоит на
+   внутреннем контейнере: на внешнем она только резала его до первой колонки, и переписка
+   переносилась вниз, под поля.
+   Внешний элемент — блоком и с min-width: 0: так вкладка ужмётся в окно карточки, а не
+   расползётся шире него с горизонтальной прокруткой. Внутренний — на всю высоту вкладки,
+   иначе переписка заканчивалась там, где кончаются поля. */
+.pulse-task-split {
+    display: block !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    max-width: 100%;
+}
+.pulse-task-split > .display-flex {
+    display: grid !important;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 12px;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    max-width: 100%;
+}
+.pulse-task-main,
+.pulse-task-chat {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100%;
+}

@@ -1,0 +1,151 @@
+MODULE TemplateFormLayout;
+
+// Одностраничная компоновка редактора шаблона без изменения его логики.
+REQUIRE Template, Field, FieldType, Column, TemplateRow, Corrective, TaskEffort,
+        VerdictScale, TemplateImpact, TaskBoardServices;
+
+NAMESPACE StoreTask;
+
+onWebClientInit() + {
+    onWebClientInit('storeTasks/templateForm.css') <- 4;
+}
+
+DESIGN template {
+    header {
+        class = 'template-form-header';
+        horizontal = FALSE;
+        alignment = STRETCH;
+        main {
+            caption = 'Основные сведения';
+            class = 'template-form-card template-form-basics';
+            horizontal = FALSE;
+            alignment = STRETCH;
+            NEW templateBasicsColumns {
+                class = 'template-form-basics-columns';
+                horizontal = TRUE;
+                wrap = FALSE;
+                alignment = STRETCH;
+                NEW templateIdentityColumn {
+                    class = 'template-form-basic-column';
+                    caption = 'Карточка шаблона';
+                    horizontal = FALSE;
+                    fill = 2;
+                    alignment = STRETCH;
+                    MOVE PROPERTY(name(t)) {
+                        charWidth = 45;
+                        captionVertical = TRUE;
+                        valueFlex = TRUE;
+                    }
+                    NEW templateTaskTypeProjectRow {
+                        class = 'template-form-compact-row';
+                        horizontal = TRUE;
+                        wrap = FALSE;
+                        alignment = STRETCH;
+                        MOVE PROPERTY(nameBoardTemplateTaskType(t)) {
+                            captionVertical = TRUE;
+                            fill = 1;
+                        }
+                        MOVE PROPERTY(nameBoardTemplateProjects(t)) {
+                            captionVertical = TRUE;
+                            fill = 1;
+                            class = 'template-form-projects-field';
+                        }
+                    }
+                    MOVE PROPERTY(code(t)) { charWidth = 18; captionVertical = TRUE; }
+                    MOVE PROPERTY(note(t)) {
+                        caption = 'Назначение';
+                        charWidth = 80;
+                        captionVertical = TRUE;
+                        valueFlex = TRUE;
+                    }
+                }
+                NEW templateSettingsColumn {
+                    class = 'template-form-basic-column template-form-settings-column';
+                    caption = 'Параметры проверки';
+                    horizontal = FALSE;
+                    fill = 1;
+                    alignment = STRETCH;
+                    NEW templateVersionStateRow {
+                        class = 'template-form-compact-row';
+                        horizontal = TRUE;
+                        wrap = FALSE;
+                        alignment = STRETCH;
+                        MOVE PROPERTY(version(t)) { charWidth = 6; captionVertical = TRUE; }
+                        MOVE PROPERTY(state(t)) { charWidth = 18; captionVertical = TRUE; }
+                    }
+                    NEW templateScaleRow {
+                        class = 'template-form-compact-row';
+                        horizontal = TRUE;
+                        wrap = FALSE;
+                        alignment = STRETCH;
+                        MOVE PROPERTY(nameVerdictScale(t)) { captionVertical = TRUE; }
+                        MOVE PROPERTY(passThreshold(t)) { charWidth = 10; captionVertical = TRUE; }
+                    }
+                    NEW templateFlagsRow {
+                        class = 'template-form-compact-row';
+                        horizontal = TRUE;
+                        wrap = FALSE;
+                        alignment = STRETCH;
+                        MOVE PROPERTY(resolutionRequired(t));
+                        MOVE PROPERTY(archived(t));
+                    }
+                }
+            }
+        }
+        NEW templateActionRow AFTER main {
+            class = 'template-form-action-row';
+            horizontal = TRUE;
+            wrap = FALSE;
+            alignment = STRETCH;
+            MOVE corrective {
+                class = 'template-form-card template-form-corrective';
+                fill = 2;
+                alignment = STRETCH;
+            }
+            MOVE effortRow {
+                class = 'template-form-card template-form-effort';
+                caption = 'Норматив работы';
+                fill = 1;
+                alignment = STRETCH;
+            }
+        }
+    }
+
+    structure {
+        caption = 'Структура шаблона';
+        class = 'template-form-card template-form-structure';
+        horizontal = TRUE;
+        alignment = STRETCH;
+        MOVE BOX(sec) {
+            class = 'template-form-sections';
+            caption = 'Разделы';
+            fill = 1;
+        }
+        NEW templateFieldDetails AFTER BOX(sec) {
+            class = 'template-form-field-details';
+            horizontal = FALSE;
+            fill = 3;
+            MOVE BOX(fld) {
+                class = 'template-form-fields';
+                caption = 'Поля';
+                fill = 2;
+            }
+            MOVE BOX(col) {
+                class = 'template-form-columns';
+                caption = 'Колонки выбранного поля';
+                fill = 1;
+                showIf = type(fld) = FieldType.table;
+            }
+            MOVE BOX(trow) {
+                class = 'template-form-rows';
+                caption = 'Заготовки строк выбранного поля';
+                fill = 1;
+            }
+        }
+    }
+
+    PROPERTY(nameAssignByRole(t)) { captionVertical = TRUE; }
+    PROPERTY(deadlineDays(t)) { captionVertical = TRUE; }
+    PROPERTY(effortNorm(t)) { captionVertical = TRUE; }
+    PROPERTY(factEffort(t)) { captionVertical = TRUE; }
+}

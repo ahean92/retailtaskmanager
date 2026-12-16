@@ -1,0 +1,461 @@
+MODULE TaskBoardWorkload;
+
+// TaskBoardView — форма доски boardKanban, shownBoard, performerFilter, tagFilter;
+// TaskBoardModel — проект доски, memberRank (уровень сотрудника в проекте), roleRank, ProjectRole, canManage; TaskBoardAccess — inProject (участник
+// проекта, и через команду), canSeeWorkload; StoreTaskRights — canSeeAllWorkloads; TaskBoardForms — форма
+// проекта taskProject (порог нагрузки); TaskBoardArchive — archivedTask (архив в нагрузку не
+// входит); StoreTaskCore — Task, assignedTo, closed, deadline, in (метка); TaskBoardAccess —
+// boardProjectTaskVisible, boardTaskVisible; TaskBoardRights — canSeeAllWorkloads,
+// boardSessionCanSeeAllTasks, boardSessionCanSeeAllProjects; Authentication — User, currentUser;
+// TaskPerformer — TaskPerformer, name, active, level, inAll, performer (состав команды);
+// TaskUnit — команда, countTotalMember (ряд команд); StoreTaskTag — TaskTag (ключ сводок по метке);
+// Time — currentDate; SystemEvents — onWebClientInit (свой js/css)
+// (транзитивному REQUIRE не доверять)
+REQUIRE TaskBoardView, TaskBoardModel, TaskBoardAccess, TaskBoardForms, TaskBoardArchive, StoreTaskCore,
+        TaskBoardRights, StoreTaskRights, StoreTaskTag, Authentication, TaskPerformer, TaskUnit, Time, SystemEvents;
+
+NAMESPACE StoreTask;
+
+// Нагрузка на доске — взгляд руководителя, как в YouGile: над доской ряд команд и ряд сотрудников, у каждого
+// «в работе» и «просрочено» и полоска заполненности до порога проекта; щелчок по человеку —
+// фильтр доски по нему, повторный — снять. В дорожках «По исполнителю» те же цифры в заголовке.
+// Считаются открытые задачи выбранной доски (или всех проектов) с учётом метки. Доступ к счётчику
+// задаётся через canSeeWorkload в контексте проекта и точную видимость каждой задачи.
+// Архив и закрытые в нагрузку не входят. Мерило — штуки задач (оценки в часах у задачи нет).
+
+// ===== порог =====
+loadLimit 'Порог нагрузки, задач' = DATA INTEGER (TaskProject);
+projectLoadLimit (TaskProject p) = OVERRIDE loadLimit(p), 10 IF p IS TaskProject;
+// все проекты — порог по умолчанию
+shownLoadLimit () = OVERRIDE projectLoadLimit(project(shownBoard())), 10;
+
+// ===== счёт =====
+boardWorkloadVisible () = canSeeAllWorkloads()
+    OR (shownBoard() AND projectRank(project(shownBoard()), currentUser()) = 3)
+    OR (NOT shownBoard() AND managerProjectRole(currentUser()));
+
+// В проектном счёте board(t) совпадает с выбранной доской. Проверка по доске задачи
+// сохраняет те же права и не связывает общий расчёт со сменой shownBoard().
+loadTaskWorkloadAccess (Task t, TaskPerformer p) = canSeeWorkload(project(board(t)), p);
+
+// Для команд используем узкие проверки доступа TaskUnit, не разворачивая ветви сотрудников.
+loadTeamWorkloadAccess (Task t, TaskUnit tm) = canSeeWorkload(project(board(t)), tm);
+
+workloadTaskOpen (Task t) = t IS Task AND NOT closed(t) AND NOT archivedTask(t) MATERIALIZED;
+
+// Задача команды — на саму команду, вложенную или её сотрудника.
+inTeam (TaskUnit tm, TaskPerformer x) = level(x, tm) OR teamMember(tm, x);
+
+// Редко меняющийся состав проекта: участники команды проекта и её вложенных проектных команд.
+// Группировка по трём ключам делает связь уникальной, даже если сотрудник попал в состав через
+// несколько вложенных команд.
+TABLE workloadProjectTeamEmployeeTable (TaskProject, TaskUnit, TaskPerformer) NODEFAULT;
+workloadProjectTeamEmployee (TaskProject p, TaskUnit tm, TaskPerformer x) =
+    p IS TaskProject AND tm IS TaskUnit AND x IS TaskPerformer AND NOT x IS TaskUnit
+    AND teamAdded(p, tm)
+    AND (GROUP SUM 1 IF project(ProjectTeam pt) = p AND inTeam(tm, team(pt))
+        AND projectTeam(ProjectMember pm) = pt AND employee(pm) = x
+        AND roleRank(role(pm)) >= roleRank(ProjectRole.member)) > 0
+    MATERIALIZED TABLE workloadProjectTeamEmployeeTable;
+
+// Уникальная связь «открытая задача — команда проекта». Условия назначения объединены в OR,
+// поэтому при прямом назначении команде и её сотруднику связь для этой команды одна.
+TABLE workloadTaskInProjectTeamTable (Task, TaskUnit) NODEFAULT;
+workloadTaskInProjectTeam (Task t, TaskUnit tm) =
+    t IS Task AND tm IS TaskUnit AND board(t) IS TaskBoard AND workloadTaskOpen(t)
+    AND teamAdded(project(board(t)), tm)
+    AND ((assignedTeam(t) AND inTeam(tm, assignedTeam(t)))
+        OR (assignedTo(t) AND active(assignedTo(t))
+            AND workloadProjectTeamEmployee(project(board(t)), tm, assignedTo(t))))
+    MATERIALIZED TABLE workloadTaskInProjectTeamTable;
+
+// Сводки для первого чтения команд. Просрочку храним по сроку, чтобы смена дня
+// учитывалась при чтении, а не оставляла материализованный счётчик устаревшим.
+TABLE workloadProjectTeamOpenCountTable (TaskBoard, TaskUnit) NODEFAULT;
+workloadProjectTeamOpenCount (TaskBoard b, TaskUnit tm) =
+    GROUP SUM 1 IF workloadTaskInProjectTeam(Task t, tm) BY board(t)
+    MATERIALIZED TABLE workloadProjectTeamOpenCountTable;
+
+TABLE workloadProjectTeamDeadlineCountTable (TaskBoard, TaskUnit, DATE) NODEFAULT;
+workloadProjectTeamDeadlineCount (TaskBoard b, TaskUnit tm, DATE d) =
+    GROUP SUM 1 IF workloadTaskInProjectTeam(Task t, tm)
+    BY board(t), deadline(t)
+    MATERIALIZED TABLE workloadProjectTeamDeadlineCountTable;
+
+// Во «Всех проектах» при совместном назначении команда наследует нагрузку
+// исполнителя. В проектном счёте команда и её участники учитываются отдельными основаниями.
+teamOwner (Task t) = IF assignedTo(t) THEN assignedTo(t) ELSE assignedTeam(t) MATERIALIZED;
+workloadTaskLegacyOwner (Task t, TaskPerformer p) = assignedTo(t) = p
+    OR (p IS TaskUnit AND inTeam(p AS TaskUnit, teamOwner(t)));
+
+// Состав команды во «Всех проектах» определяется через teamOwner, без привязки
+// к участникам проекта. Каждая пара задача/команда учитывается один раз.
+workloadLegacyTeamTask (Task t, TaskUnit tm) =
+    tm IS TaskUnit AND workloadTaskOpen(t) AND workloadTaskLegacyOwner(t, tm);
+
+TABLE workloadLegacyTeamOpenCountTable (TaskBoard, TaskUnit) NODEFAULT;
+workloadLegacyTeamOpenCount (TaskBoard b, TaskUnit tm) =
+    GROUP SUM 1 IF workloadLegacyTeamTask(Task t, tm) BY board(t)
+    MATERIALIZED TABLE workloadLegacyTeamOpenCountTable;
+
+TABLE workloadLegacyTeamDeadlineCountTable (TaskBoard, TaskUnit, DATE) NODEFAULT;
+workloadLegacyTeamDeadlineCount (TaskBoard b, TaskUnit tm, DATE d) =
+    GROUP SUM 1 IF workloadLegacyTeamTask(Task t, tm) BY board(t), deadline(t)
+    MATERIALIZED TABLE workloadLegacyTeamDeadlineCountTable;
+
+// Активный участник выбранного проекта, кроме наблюдателей; используется при проектном счёте
+// и формировании строк нагрузки.
+shownMember (TaskPerformer x) = inProject(project(shownBoard()), x) AND active(x)
+    AND NOT memberRank(project(shownBoard()), x) = roleRank(ProjectRole.observer);
+
+// Оставляем объявление прежней таблицы для совместимости со схемой при перезапуске.
+// Материализация по трём ключам вызывала ClassCastException при записи assignedTo в 6.2.
+TABLE workloadTaskOwnerVisibleTable (Task, TaskPerformer, User) NODEFAULT;
+
+// В детальном расчёте проверяем видимость задачи для текущего пользователя так же,
+// как на канбане. Доступ к строке нагрузки проверяем отдельно по проекту задачи.
+workloadTaskInScope (Task t) = board(t) AND boardProjectTaskVisible(t)
+    AND workloadTaskOpen(t) AND boardTaskVisible(t)
+    AND (NOT tagFilter() OR in(t, tagFilter()));
+allBoardsEmployeeTask (Task t, TaskPerformer p) = workloadTaskInScope(t)
+    AND assignedTo(t) = p AND loadTaskWorkloadAccess(t, p);
+
+// Во «Всех проектах» команда определяется через владельца задачи.
+allBoardsTeamTask (Task t, TaskUnit tm) = workloadTaskInScope(t)
+    AND workloadTaskLegacyOwner(t, tm) AND loadTeamWorkloadAccess(t, tm);
+
+// На отдельной доске команда получает задачи по составу проекта. У сотрудника
+// основание то же, что во всех проектах, а участие проверяем при выдаче счётчика.
+workloadProjectTeamTask (Task t, TaskUnit tm) = workloadTaskInScope(t)
+    AND workloadTaskInProjectTeam(t, tm) AND loadTeamWorkloadAccess(t, tm);
+
+// При ограниченной видимости доска — ключ группировки.
+// Подставляем shownBoard() только при чтении результата.
+boardEmployeeOpen (TaskBoard b, TaskPerformer p) =
+    GROUP SUM 1 IF allBoardsEmployeeTask(Task t, p) BY board(t);
+boardEmployeeOverdue (TaskBoard b, TaskPerformer p) =
+    GROUP SUM 1 IF allBoardsEmployeeTask(Task t, p) AND deadline(t) < currentDate() BY board(t);
+boardTeamOpen (TaskBoard b, TaskUnit tm) =
+    GROUP SUM 1 IF workloadProjectTeamTask(Task t, tm) BY board(t);
+boardTeamOverdue (TaskBoard b, TaskUnit tm) =
+    GROUP SUM 1 IF workloadProjectTeamTask(Task t, tm) AND deadline(t) < currentDate() BY board(t);
+
+// В нагрузку сотрудника входят только прямые назначения. Состав проекта и права
+// проверяем при чтении сводки, чтобы их изменения не требовали пересчёта задач.
+TABLE workloadEmployeeOpenCountTable (TaskBoard, TaskPerformer) NODEFAULT;
+workloadEmployeeOpenCount (TaskBoard b, TaskPerformer p) =
+    GROUP SUM 1 IF workloadTaskOpen(Task t)
+    BY board(t), assignedTo(t)
+    MATERIALIZED TABLE workloadEmployeeOpenCountTable;
+
+// Один итог на исполнителя по уже подсчитанным доскам. В нём нет данных сессии
+// или прав конкретного пользователя. Задачи без доски в исходные счётчики не входят.
+workloadEmployeeTotalOpen (TaskPerformer p) =
+    GROUP SUM workloadEmployeeOpenCount(TaskBoard b, p) MATERIALIZED;
+
+// Задачи без срока входят только в общий счёт. Границу просрочки определяем при чтении.
+TABLE workloadEmployeeDeadlineCountTable (TaskBoard, TaskPerformer, DATE) NODEFAULT;
+workloadEmployeeDeadlineCount (TaskBoard b, TaskPerformer p, DATE d) =
+    GROUP SUM 1 IF workloadTaskOpen(Task t)
+    BY board(t), assignedTo(t), deadline(t)
+    MATERIALIZED TABLE workloadEmployeeDeadlineCountTable;
+
+// По каждой фактической связи задачи с меткой считаем те же назначения, что и без фильтра.
+// У задачи с несколькими метками есть вклад в каждую метку. Общий итог по ним не суммируем.
+TABLE wlTagEmployee (TaskTag, TaskBoard, TaskPerformer) NODEFAULT;
+tagEmployeeOpenCount = GROUP SUM 1 IF in(Task t, TaskTag tg) AND workloadTaskOpen(t)
+    BY tg, board(t), assignedTo(t) MATERIALIZED TABLE wlTagEmployee;
+
+TABLE wlTagEmployeeDate (TaskTag, TaskBoard, TaskPerformer, DATE) NODEFAULT;
+tagEmployeeDeadlineCount = GROUP SUM 1 IF in(Task t, TaskTag tg) AND workloadTaskOpen(t)
+    BY tg, board(t), assignedTo(t), deadline(t) MATERIALIZED TABLE wlTagEmployeeDate;
+
+// Состав команды на доске и во «Всех проектах» различается. Храним оба счётчика
+// с одинаковыми ключами в одной таблице. Права пользователя проверяем при чтении.
+TABLE wlTagTeam (TaskTag, TaskBoard, TaskUnit) NODEFAULT;
+tagProjectTeamOpenCount = GROUP SUM 1 IF in(Task t, TaskTag tg) AND workloadTaskInProjectTeam(t, TaskUnit tm)
+    BY tg, board(t), tm MATERIALIZED TABLE wlTagTeam;
+tagLegacyTeamOpenCount = GROUP SUM 1 IF in(Task t, TaskTag tg) AND workloadLegacyTeamTask(t, TaskUnit tm)
+    BY tg, board(t), tm MATERIALIZED TABLE wlTagTeam;
+
+TABLE wlTagTeamDate (TaskTag, TaskBoard, TaskUnit, DATE) NODEFAULT;
+tagProjectTeamDeadlineCount = GROUP SUM 1 IF in(Task t, TaskTag tg) AND workloadTaskInProjectTeam(t, TaskUnit tm)
+    BY tg, board(t), tm, deadline(t) MATERIALIZED TABLE wlTagTeamDate;
+tagLegacyTeamDeadlineCount = GROUP SUM 1 IF in(Task t, TaskTag tg) AND workloadLegacyTeamTask(t, TaskUnit tm)
+    BY tg, board(t), tm, deadline(t) MATERIALIZED TABLE wlTagTeamDate;
+
+// Метка меняет источник счётчика внутри сводки. Пустая сводка выбранной метки
+// означает ноль, поэтому здесь нельзя подставлять общий итог по OVERRIDE.
+summaryBoardEmployeeOpen (TaskBoard b, TaskPerformer p) = IF tagFilter()
+    THEN tagEmployeeOpenCount(tagFilter(), b, p) ELSE workloadEmployeeOpenCount(b, p);
+summaryBoardEmployeeDeadline (TaskBoard b, TaskPerformer p, DATE d) = IF tagFilter()
+    THEN tagEmployeeDeadlineCount(tagFilter(), b, p, d) ELSE workloadEmployeeDeadlineCount(b, p, d);
+summaryBoardLegacyTeamOpen (TaskBoard b, TaskUnit tm) = IF tagFilter()
+    THEN tagLegacyTeamOpenCount(tagFilter(), b, tm) ELSE workloadLegacyTeamOpenCount(b, tm);
+summaryBoardLegacyTeamDeadline (TaskBoard b, TaskUnit tm, DATE d) = IF tagFilter()
+    THEN tagLegacyTeamDeadlineCount(tagFilter(), b, tm, d) ELSE workloadLegacyTeamDeadlineCount(b, tm, d);
+summaryBoardProjectTeamOpen (TaskBoard b, TaskUnit tm) = IF tagFilter()
+    THEN tagProjectTeamOpenCount(tagFilter(), b, tm) ELSE workloadProjectTeamOpenCount(b, tm);
+summaryBoardProjectTeamDeadline (TaskBoard b, TaskUnit tm, DATE d) = IF tagFilter()
+    THEN tagProjectTeamDeadlineCount(tagFilter(), b, tm, d) ELSE workloadProjectTeamDeadlineCount(b, tm, d);
+
+workloadEmployeeOverdueCount (TaskBoard b, TaskPerformer p) =
+    GROUP SUM summaryBoardEmployeeDeadline(b, p, DATE d) IF d < currentDate();
+workloadProjectTeamOverdueCount (TaskBoard b, TaskUnit tm) =
+    GROUP SUM summaryBoardProjectTeamDeadline(b, tm, DATE d) IF d < currentDate();
+
+// Сводки по доскам допустимы только при видимости всех задач. Для остальных
+// пользователей сохраняем детальный расчёт с фильтром по метке и правами на каждую задачу.
+useWorkloadCounts () = boardSessionCanSeeAllTasks();
+showSummaryLanes () = laneByAssignee() AND useWorkloadCounts();
+showDetailedLanes () = laneByAssignee() AND NOT useWorkloadCounts();
+
+// При ограниченных правах проверяем доступ к каждой доске до суммирования.
+// В общем режиме не ограничиваем сотрудников составом выбранного проекта.
+workloadBoardEmployeeVisible (TaskBoard b, TaskPerformer p) =
+    boardProjectVisible(project(b)) AND canSeeWorkload(project(b), p);
+workloadBoardTeamVisible (TaskBoard b, TaskUnit tm) =
+    boardProjectVisible(project(b)) AND canSeeWorkload(project(b), tm);
+
+// Итог используется и в отборе строк, и в значении «В работе». Его можно читать
+// только без метки и при полном доступе к задачам, проектам и нагрузке.
+allBoardsEmployeeOpen (TaskPerformer p) =
+    IF NOT tagFilter() AND useWorkloadCounts() AND boardSessionCanSeeAllProjects() AND canSeeAllWorkloads()
+    THEN workloadEmployeeTotalOpen(p)
+    ELSE GROUP SUM summaryBoardEmployeeOpen(TaskBoard b, p) IF workloadBoardEmployeeVisible(b, p);
+allBoardsEmployeeOverdue (TaskPerformer p) =
+    GROUP SUM summaryBoardEmployeeDeadline(TaskBoard b, p, DATE d)
+    IF d < currentDate() AND workloadBoardEmployeeVisible(b, p);
+allBoardsTeamOpen (TaskUnit tm) =
+    GROUP SUM summaryBoardLegacyTeamOpen(TaskBoard b, tm) IF workloadBoardTeamVisible(b, tm);
+allBoardsTeamOverdue (TaskUnit tm) =
+    GROUP SUM summaryBoardLegacyTeamDeadline(TaskBoard b, tm, DATE d)
+    IF d < currentDate() AND workloadBoardTeamVisible(b, tm);
+
+// Счётчики читают и заголовки дорожек, где нет фильтра shownPerson.
+shownEmployeeWorkloadVisible (TaskPerformer p) = boardProjectVisible(project(shownBoard()))
+    AND shownMember(p) AND canSeeWorkload(project(shownBoard()), p);
+
+// Сводки и точный отбор читают разные группы формы. Выбор доски внутри
+// сводки не должен добавлять в запрос расчёт по отдельным задачам.
+summaryEmployeeOpen (TaskPerformer p) = IF shownBoard()
+    THEN (summaryBoardEmployeeOpen(shownBoard(), p) IF shownEmployeeWorkloadVisible(p))
+    ELSE allBoardsEmployeeOpen(p);
+summaryEmployeeOverdue (TaskPerformer p) = IF shownBoard()
+    THEN (workloadEmployeeOverdueCount(shownBoard(), p) IF shownEmployeeWorkloadVisible(p))
+    ELSE allBoardsEmployeeOverdue(p);
+
+loadOpen 'В работе' (TaskPerformer p) = IF shownBoard()
+    THEN (boardEmployeeOpen(shownBoard(), p) IF shownMember(p))
+    ELSE GROUP SUM 1 IF allBoardsEmployeeTask(Task t, p);
+loadOverdue 'Просрочено' (TaskPerformer p) = IF shownBoard()
+    THEN (boardEmployeeOverdue(shownBoard(), p) IF shownMember(p))
+    ELSE GROUP SUM 1 IF allBoardsEmployeeTask(Task t, p) AND deadline(t) < currentDate();
+
+pickedLoad (TaskPerformer p) = performerFilter() = p;
+
+// ===== команды =====
+// Верхний ряд полосы — команды (TaskUnit): сколько задач у команды — на неё саму, на вложенные
+// команды и на её сотрудников. Щелчок по команде — доска только с задачами команды, а ряд
+// сотрудников — только её люди (и без задач); повторный щелчок — снова все.
+teamFilter = DATA LOCAL TaskUnit ();
+
+shownProjectTeamOpenCount (TaskUnit tm) = summaryBoardProjectTeamOpen(shownBoard(), tm)
+    IF boardProjectVisible(project(shownBoard()))
+        AND canSeeWorkload(project(shownBoard()), tm);
+shownProjectTeamOverdueCount (TaskUnit tm) = workloadProjectTeamOverdueCount(shownBoard(), tm)
+    IF boardProjectVisible(project(shownBoard()))
+        AND canSeeWorkload(project(shownBoard()), tm);
+
+summaryTeamOpen (TaskUnit tm) = IF shownBoard()
+    THEN shownProjectTeamOpenCount(tm) ELSE allBoardsTeamOpen(tm);
+summaryTeamOverdue (TaskUnit tm) = IF shownBoard()
+    THEN shownProjectTeamOverdueCount(tm) ELSE allBoardsTeamOverdue(tm);
+
+teamOpen 'В работе' (TaskUnit tm) = IF shownBoard()
+    THEN boardTeamOpen(shownBoard(), tm)
+    ELSE GROUP SUM 1 IF allBoardsTeamTask(Task t, tm);
+teamOverdue 'Просрочено' (TaskUnit tm) = IF shownBoard()
+    THEN boardTeamOverdue(shownBoard(), tm)
+    ELSE GROUP SUM 1 IF allBoardsTeamTask(Task t, tm) AND deadline(t) < currentDate();
+teamPeople 'Сотрудников' (TaskUnit tm) = IF shownBoard() THEN
+    GROUP SUM 1 IF workloadProjectTeamEmployee(project(shownBoard()), tm, TaskPerformer x)
+        AND active(x)
+    ELSE countTotalMember(tm);
+// порог команды — порог человека на каждого сотрудника
+teamCap (TaskUnit tm) = shownLoadLimit() * teamPeople(tm);
+pickedTeam (TaskUnit tm) = teamFilter() = tm;
+
+// На доске состав строк общий для обоих режимов, включая участников без задач.
+// Во «Всех проектах» проверка наличия задач остаётся внутри своего режима.
+shownProjectTeam (TaskUnit tm) = teamAdded(project(shownBoard()), tm)
+    AND canSeeWorkload(project(shownBoard()), tm);
+shownSummaryTeam (TaskUnit tm) = useWorkloadCounts() AND NOT archived(tm)
+    AND (IF shownBoard() THEN shownProjectTeam(tm) ELSE allBoardsTeamOpen(tm) > 0);
+allBoardsHasTeamTask (TaskUnit tm) = GROUP MAX TRUE IF allBoardsTeamTask(Task t, tm);
+shownTeam (TaskUnit tm) = NOT useWorkloadCounts() AND NOT archived(tm)
+    AND (IF shownBoard() THEN shownProjectTeam(tm) ELSE allBoardsHasTeamTask(tm));
+
+pickTeam (TaskUnit tm) {
+    teamFilter() <- IF teamFilter() = tm THEN NULL ELSE tm;
+    // выбранный человек не из этой команды — фильтр по нему снять, иначе доска пуста
+    performerFilter() <- NULL WHERE teamFilter() = tm AND NOT inTeam(tm, performerFilter());
+}
+
+// Ряд сотрудников — у кого есть задачи на доске и участники проекта; набор строк не зависит от
+// выбранной команды. Иначе щелчок по команде менял бы строки ряда сотрудников и валил веб-клиент
+// 6.2 (TypeError … reading 'mo'); клик по человеку такой ошибки не даёт, т.к. меняет только значения.
+// Команда сужает ряд флагом строки inPickedTeam (sdworkload.js оставляет только его людей).
+shownProjectPerson (TaskPerformer x) = shownMember(x) AND canSeeWorkload(project(shownBoard()), x);
+shownSummaryPerson (TaskPerformer x) = useWorkloadCounts() AND x IS TaskPerformer AND NOT x IS TaskUnit
+    AND (IF shownBoard() THEN shownProjectPerson(x) ELSE allBoardsEmployeeOpen(x) > 0);
+allBoardsHasEmployeeTask (TaskPerformer p) = GROUP MAX TRUE IF allBoardsEmployeeTask(Task t, p);
+shownPerson (TaskPerformer x) = NOT useWorkloadCounts() AND x IS TaskPerformer AND NOT x IS TaskUnit
+    AND (IF shownBoard() THEN shownProjectPerson(x) ELSE allBoardsHasEmployeeTask(x));
+inPickedTeam (TaskPerformer x) = (IF shownBoard()
+    THEN workloadProjectTeamEmployee(project(shownBoard()), teamFilter(), x) AND active(x)
+    ELSE teamMember(teamFilter(), x) AND active(x)) IF x IS TaskPerformer;
+// подпись ряда «Сотрудники: команда» — полем строки, не опцией компонента (см. выше)
+teamOfRow (TaskPerformer x) = name(teamFilter()) IF x IS TaskPerformer;
+
+// Нагрузка исполнителя карточки — для заголовка её дорожки. Саму задачу пользователь может
+// видеть по доступу к проекту, но цифры показываем только для своей команды/её сотрудников.
+// Режим дорожек выключен по умолчанию; без него эти агрегаты карточкам не нужны.
+laneWorkloadVisible (Task t) = canSeeWorkload(project(board(t)), assignedTo(t))
+    OR canSeeWorkload(project(board(t)), assignedTeam(t));
+laneLimit (Task t) = IF assignedTo(t) THEN shownLoadLimit() ELSE teamCap(assignedTeam(t));
+summaryLaneOpen (Task t) = (IF assignedTo(t) THEN summaryEmployeeOpen(assignedTo(t))
+    ELSE summaryTeamOpen(assignedTeam(t))) IF showSummaryLanes() AND laneWorkloadVisible(t);
+summaryLaneOverdue (Task t) = (IF assignedTo(t) THEN summaryEmployeeOverdue(assignedTo(t))
+    ELSE summaryTeamOverdue(assignedTeam(t))) IF showSummaryLanes() AND laneWorkloadVisible(t);
+summaryLaneOver (Task t) = summaryLaneOpen(t) > laneLimit(t);
+
+laneOpen (Task t) = (IF assignedTo(t) THEN loadOpen(assignedTo(t)) ELSE teamOpen(assignedTeam(t)))
+    IF showDetailedLanes() AND laneWorkloadVisible(t);
+laneOverdue (Task t) = (IF assignedTo(t) THEN loadOverdue(assignedTo(t)) ELSE teamOverdue(assignedTeam(t)))
+    IF showDetailedLanes() AND laneWorkloadVisible(t);
+laneOver (Task t) = laneOpen(t) > laneLimit(t);
+
+// щелчок по человеку в полосе: фильтр доски по нему; по уже выбранному — снять фильтр
+pickLoad (TaskPerformer p) {
+    performerFilter() <- IF performerFilter() = p THEN NULL ELSE p;
+}
+
+// ===== на доске =====
+EXTEND FORM boardKanban
+    // Сводки. Свои имена полей и действий, но те же фильтры по клику и пороги.
+    OBJECTS wtSummary = TaskUnit CUSTOM 'sdWorkloadSummaryTeams'
+    OPTIONS JSON FROM limit = shownLoadLimit()
+    PAGESIZE 200
+    PROPERTIES(wtSummary) READONLY summaryTeamWho = name, summaryTeamOpen, summaryTeamOverdue,
+        summaryTeamPeople = teamPeople, summaryTeamCap = teamCap, summaryTeamPicked = pickedTeam
+    PROPERTIES(wtSummary) GRID summaryTeamPick = pickTeam
+    FILTERS shownSummaryTeam(wtSummary)
+
+    OBJECTS wlSummary = TaskPerformer CUSTOM 'sdWorkloadSummary'
+    OPTIONS JSON FROM limit = shownLoadLimit()
+    PAGESIZE 500
+    PROPERTIES(wlSummary) READONLY summaryWho = name, summaryEmployeeOpen, summaryEmployeeOverdue,
+        summaryPicked = pickedLoad, summaryTeamName = teamOfRow, summaryInPicked = inPickedTeam
+    PROPERTIES(wlSummary) GRID summaryPick = pickLoad
+    FILTERS shownSummaryPerson(wlSummary)
+
+    // Расчёт по задачам при ограниченной видимости с учётом выбранной метки.
+    OBJECTS wt = TaskUnit CUSTOM 'sdWorkloadTeams'
+    OPTIONS JSON FROM limit = shownLoadLimit()
+    PAGESIZE 200
+    PROPERTIES(wt) READONLY teamWho = name, teamOpen, teamOverdue, teamPeople, teamCap, teamPicked = pickedTeam
+    PROPERTIES(wt) GRID teamPick = pickTeam
+    FILTERS shownTeam(wt)
+
+    // ряд сотрудников (sdWorkload); who, а не name: имя name на форме уже у карточки (name = idName)
+    OBJECTS wl = TaskPerformer CUSTOM 'sdWorkload'
+    OPTIONS JSON FROM limit = shownLoadLimit()
+    PAGESIZE 500
+    PROPERTIES(wl) READONLY who = name, open = loadOpen, overdue = loadOverdue, picked = pickedLoad,
+        teamName = teamOfRow, inPicked = inPickedTeam
+    PROPERTIES(wl) GRID pick = pickLoad
+    FILTERS shownPerson(wl)
+
+    // В проекте выбранная команда включает её назначенные задачи и задачи её участников проекта.
+    // В режиме «все проекты» сохраняется общий фильтр.
+    FILTERS NOT teamFilter() OR (IF shownBoard()
+                THEN workloadTaskInProjectTeam(tk, teamFilter())
+                ELSE (inTeam(teamFilter(), assignedTo(tk)) OR inTeam(teamFilter(), assignedTeam(tk)))),
+            NOT teamFilter() OR (IF shownBoard()
+                THEN workloadTaskInProjectTeam(tl, teamFilter())
+                ELSE (inTeam(teamFilter(), assignedTo(tl)) OR inTeam(teamFilter(), assignedTeam(tl))))
+
+    // В заголовки дорожек попадают только показатели активного режима.
+    PROPERTIES(tk) READONLY summaryLaneOpen SHOWIF showSummaryLanes(),
+        summaryLaneOverdue SHOWIF showSummaryLanes(), summaryLaneOver SHOWIF showSummaryLanes(),
+        laneOpen SHOWIF showDetailedLanes(), laneOverdue SHOWIF showDetailedLanes(),
+        laneOver SHOWIF showDetailedLanes()
+;
+
+DESIGN boardKanban {
+    OBJECTS {
+        // «Нагрузка» — сворачиваемый блок слева от вкладок «Канбан» и «Список»:
+        // виден на обеих вкладках; оба ряда прокручиваются сверху вниз внутри блока.
+        // Свёрнутая панель — узкая полоса у левого края (captionVertical), доска забирает место.
+        // Ширину задаём содержимому, а не блоку: иначе свёрнутый блок остаётся 220 px
+        NEW boardBody {
+            horizontal = TRUE;
+            // без переноса: иначе «Вкладки» уходят под панель «Нагрузка»
+            wrap = FALSE;
+            fill = 1;
+            NEW sdWorkloadBox {
+                caption = 'Нагрузка';
+                collapsible = TRUE;
+                collapsed = TRUE;
+                captionVertical = TRUE;
+                alignment = STRETCH;
+                showIf = boardWorkloadVisible();
+                NEW sdWorkloadSummaryBox {
+                    showIf = useWorkloadCounts();
+                    horizontal = FALSE;
+                    alignment = STRETCH;
+                    fill = 1;
+                    MOVE GRID(wtSummary) { fill = 0; alignment = STRETCH; width = 220; height = 220; }
+                    MOVE GRID(wlSummary) { fill = 1; alignment = STRETCH; width = 220; }
+                }
+                NEW sdWorkloadDetailBox {
+                    showIf = NOT useWorkloadCounts();
+                    horizontal = FALSE;
+                    alignment = STRETCH;
+                    fill = 1;
+                    MOVE GRID(wt) { fill = 0; alignment = STRETCH; width = 220; height = 220; }
+                    MOVE GRID(wl) { fill = 1; alignment = STRETCH; width = 220; }
+                }
+            }
+            MOVE boardTabs { fill = 1; }
+        }
+    }
+    REMOVE BOX(wtSummary);
+    REMOVE BOX(wlSummary);
+    REMOVE BOX(wt);
+    REMOVE BOX(wl);
+}
+
+EXTEND FORM boardKanban
+    EVENTS ON INIT {
+        COLLAPSE CONTAINER boardKanban.sdWorkloadBox;
+    }
+;
+
+// ===== порог в настройке проекта =====
+EXTEND FORM taskProject
+    PROPERTIES(p) loadLimit READONLYIF NOT canManage(p)
+;
+
+onWebClientInit() + {
+    onWebClientInit('storeTasks/sdworkload.css') <- 3;
+    onWebClientInit('storeTasks/sdworkload.js') <- 3;
+}
+
+
+//canBetask = GROUP SUM 1 IF Task t IS Task MATERIALIZED ;
+
+//countComment (Task t) = GROUP SUM 1 IF task(TaskBoard tt) = t;
+
+

@@ -1,0 +1,167 @@
+MODULE TaskBoardForms;
+
+// TaskBoardModel — проект, доска, колонка, роли, команды и участники проекта; TaskBoardRights —
+// проверка роли User для пунктов навигации; TaskPerformer — name/active и teamMember
+// (состав команды) на вкладке участников; TaskUnit — справочник подразделений (taskUnits):
+// пункт «Команды» и выбор команды в строке; Template — общий каталог шаблонов для пункта
+// Service Desk; Authentication — currentUser (транзитивному REQUIRE не доверять)
+REQUIRE TaskBoardModel, TaskBoardRights, TaskPerformer, TaskUnit, Template, Authentication;
+
+NAMESPACE StoreTask;
+
+// Настройка проекта одной формой, как в YouGile: доски с их колонками и участники.
+// Колонки показаны рядом с доской, а не отдельной формой — колонки и есть то, ради чего
+// доску настраивают.
+
+// Шапка проекта в карточке — только для чтения; правится лишь при создании проекта (новый объект
+// этой сессии), иначе нового проекта не сохранить: наименование обязательно.
+newProject (TaskProject p) = p IS TaskProject AND NOT PREV(p IS TaskProject);
+
+// ===== участники =====
+// Команду и сотрудника добавляют строкой: «Добавить» заводит в таблице пустую строку, а команду
+// и сотрудника выбирают в ней выпадающим списком. Строки — объекты сессии карточки
+// (ProjectTeam, ProjectMember): сохраняются и отменяются вместе с проектом.
+newProjectMember (ProjectMember m) = m IS ProjectMember AND NOT PREV(m IS ProjectMember);
+
+addProjectTeam 'Добавить' (TaskProject p) {
+    IF p THEN NEW pt = ProjectTeam { project(pt) <- p; }
+}
+
+// Строку участника заводят в выбранной команде; роль по умолчанию — «Сотрудник», её меняют в строке.
+addProjectMember 'Добавить' (ProjectTeam pt) {
+    IF pt THEN NEW m = ProjectMember {
+        projectTeam(m) <- pt;
+        role(m) <- ProjectRole.member;
+    }
+}
+
+// Команду строки выбирают выпадающим списком: только неархивные, которых ещё нет в проекте.
+pickProjectTeam (ProjectTeam pt) {
+    INPUT t = team(pt) CHANGE LIST name(t) WHERE NOT archived(t) AND NOT teamAdded(project(pt), t) DO
+        team(pt) <- t;
+}
+
+pickProjectMember (ProjectMember m) {
+    IF NOT projectTeam(m) THEN {
+        MESSAGE 'Сначала выберите команду';
+        RETURN;
+    }
+    // Сотрудники — из состава команды строки (с подотделами), активные и ещё не добавленные в неё.
+    INPUT x = employee(m) CHANGE LIST name(x) WHERE teamMember(team(m), x) AND active(x) AND
+        NOT (GROUP SUM 1 IF projectTeam(ProjectMember o) = projectTeam(m) AND employee(o) = x) DO
+        employee(m) <- x;
+}
+
+nameEmployee 'Сотрудник' (ProjectMember m) = name(employee(m));
+
+// Роль строки участника — выпадающим списком из ролей проекта.
+pickProjectRole (ProjectMember m) {
+    INPUT r = role(m) CHANGE LIST name(r) WHERE canChooseProjectMemberRole(m, r, currentUser()) DO
+        role(m) <- r;
+}
+
+nameProjectRole 'Роль' (ProjectMember m) = name(role(m));
+
+FORM taskProject 'Проект'
+    OBJECTS p = TaskProject PANEL
+    PROPERTIES(p) name READONLYIF NOT newProject(p), sortingOrder READONLYIF NOT newProject(p),
+        archived READONLYIF NOT newProject(p)
+
+    OBJECTS b = TaskBoard
+    PROPERTIES(b) name, sortingOrder, archived, NEW, DELETE
+    FILTERS project(b) = p
+    ORDERS sortingOrder(b)
+
+    OBJECTS c = BoardColumn
+    PROPERTIES(c) READONLY index
+    PROPERTIES(c) name, nameStatus, nameColor, taskLimit, sortingOrder, NEW, DELETE
+    FILTERS board(c) = b
+    ORDERS index(c)
+
+    // Участники: слева команды проекта, справа — участники выбранной команды. Строка команды —
+    // ProjectTeam (какая команда), строка участника — ProjectMember (сотрудник и его роль);
+    // сама команда роли не несёт. Новая строка без имени встаёт первой.
+    OBJECTS pt = ProjectTeam
+    PROPERTIES(pt) nameTeam ON CHANGE pickProjectTeam(pt) READONLYIF NOT canManage(p), countTeamMember READONLY
+    PROPERTIES(p) addProjectTeam DRAW pt TOOLBAR READONLYIF NOT canManage(p)
+    PROPERTIES(pt) DELETE READONLYIF NOT canManage(p)
+    FILTERS project(pt) = p
+
+
+    OBJECTS pm = ProjectMember
+    PROPERTIES(pm) nameEmployee ON CHANGE pickProjectMember(pm)
+        READONLYIF NOT canManage(p) AND (projectTeamManagerCount(pt, currentUser()) = 0 OR NOT newProjectMember(pm)),
+        nameProjectRole ON CHANGE pickProjectRole(pm) READONLYIF NOT canEditProjectMember(pm, currentUser())
+    PROPERTIES(pt) addProjectMember DRAW pm TOOLBAR READONLYIF NOT canManageProjectTeamMembers(pt, currentUser()) OR NOT pt
+    PROPERTIES(pm) DELETE READONLYIF NOT canEditProjectMember(pm, currentUser())
+    FILTERS projectTeam(pm) = pt
+
+
+    EDIT TaskProject OBJECT p
+;
+
+DESIGN taskProject {
+    OBJECTS {
+        NEW tabs {
+            tabbed = TRUE;
+            fill = 1;
+            NEW boardsTab {
+                caption = 'Доски и колонки';
+                horizontal = TRUE;
+                fill = 1;
+                MOVE BOX(b) { caption = 'Доски'; fill = 1; }
+                MOVE BOX(c) { caption = 'Колонки доски'; fill = 2; }
+            }
+            NEW membersTab {
+                caption = 'Участники';
+                horizontal = TRUE;
+                // без переноса: иначе таблица участников не помещается рядом и встаёт под команды
+                wrap = FALSE;
+                fill = 1;
+                MOVE BOX(pt) { caption = 'Команды проекта'; fill = 2; }
+                MOVE BOX(pm) { caption = 'Сотрудники команды'; fill = 3; }
+            }
+        }
+    }
+}
+
+FORM taskProjects 'Проекты'
+    OBJECTS p = TaskProject
+    PROPERTIES(p) READONLY name, countBoards, countMembers, sortingOrder, archived
+    PROPERTIES(p) NEWSESSION NEW, EDIT, DELETE
+    ORDERS sortingOrder(p), name(p)
+    FILTERGROUP activeProjects
+        FILTER '{Active}' NOT archived(p) DEFAULT
+
+    LIST TaskProject OBJECT p
+;
+
+// Диалог выбора доски (карточка задачи, «Доска по умолчанию» в настройках).
+FORM taskBoards 'Доски'
+    OBJECTS b = TaskBoard
+    PROPERTIES(b) READONLY nameProject, name, archived
+    ORDERS nameProject(b), name(b)
+    FILTERGROUP activeBoards
+        FILTER '{Active}' active(b) DEFAULT
+
+    LIST TaskBoard OBJECT b
+;
+
+// Всё, что приносит пакет досок, — в своём разделе верхнего уровня, а не в общих папках
+// «Управления персоналом»: Service Desk живёт отдельно от полевых задач магазинов, и человек
+// поддержки видит свой раздел целиком. Доску (TaskBoardView) кладут сюда же — первой.
+NAVIGATOR {
+    NEW FOLDER serviceDesk 'Служба поддержки' WINDOW toolbar IMAGE 'storeTask.png;fa-solid fa-headset' {
+        NEW taskProjects IMAGE 'fa-solid fa-diagram-project' SHOWIF NOT hasServiceDeskUserRole();
+        // Команды — тот же справочник подразделений (TaskUnit), что и в «Справочниках»: команда
+        // входит в проект участником. Свой пункт здесь, чтобы раздел был целиком; в
+        // «Справочниках» пункт остаётся. Имя элемента своё — один элемент навигатора живёт в одной папке.
+        NEW FORM sdTeams 'Команды' = taskUnits AFTER taskProjects IMAGE 'fa-solid fa-people-group'
+            SHOWIF NOT hasServiceDeskUserRole();
+        // Общие справочники доступны и отсюда; исходные пункты в «Справочниках» остаются.
+        NEW FORM sdTemplates 'Услуги' = templates AFTER sdTeams IMAGE 'fa-solid fa-clipboard-list'
+            SHOWIF NOT hasServiceDeskUserRole();
+        NEW FORM sdTaskPerformers 'Исполнители' = taskPerformers AFTER sdTemplates IMAGE 'fa-solid fa-users'
+            SHOWIF NOT hasServiceDeskUserRole();
+    }
+}

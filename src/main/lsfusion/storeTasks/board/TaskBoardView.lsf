@@ -1,0 +1,503 @@
+MODULE TaskBoardView;
+
+// TaskBoardModel — доска, колонка, index/idColor/status колонки; TaskBoardTask — board/column
+// задачи, moveToColumn, defaultBoard; TaskBoardForms — taskBoards (выбор доски) и раздел
+// serviceDesk навигатора; StoreTaskCore — Task, idName, participant, assignedTo, closed, description, onCreate;
+// StoreTaskForms — карточка task, actual; StoreTaskKanban — kanban.js и его подключение,
+// order/currentOrder, jsonTags, deleteOnBoard, kanbanI18n;
+// StoreTaskWorkflow — nextStatuses; StoreTaskAcceptance — onAcceptance, canAccept/canReturn, askReturn;
+// TaskBoardAccess — boardTaskVisible; TaskBoardCard — onBoardCreate, setBoardPerformer и openBoardTask;
+// TaskBoardAccess — boardObserverOnly, myTask, teamTask, boardProjectVisible, boardProjectTaskVisible,
+// boardCanAssign, boardAssigneeAllowed, boardAssignRefusal (кому и кого назначать в задачах досок); TaskBoardDetails — coAssignee;
+// TaskBoardComments — boardCommentPinned, boardPinnedCount, boardPinnedRevision, boardCommentHtml, emptyBoardComment;
+// StoreTaskRights — isSystemAdmin;
+// StoreTaskPriority — idColorPriority;
+// TaskPerformer — TaskPerformer, name, performer; TaskUnit — команды; Authentication — User, currentUser;
+// Time — currentDate;
+// StoreTaskTag — TaskTag (фильтр по метке; in, tags — StoreTaskCore); TaskWatcher — watched;
+// StoreTaskStatus — TaskStatus, его name/closed/sortingOrder: колонки «все проекты»;
+// TaskBoardLinks — waitingFor: значок «ждёт» на карточке;
+// TaskBoardNewTask — manualAssignmentSubtasksPending: генерация подзадач в контексте карточки;
+// ApiCommon — callerLocked/denyLocked и HTTP-статус; SystemEvents — contextUrl
+// (транзитивному REQUIRE не доверять)
+REQUIRE TaskBoardModel, TaskBoardTask, TaskBoardForms, TaskBoardCard, TaskBoardAccess, TaskBoardComments, TaskBoardDetails, TaskBoardLinks, StoreTaskCore, StoreTaskForms, StoreTaskKanban,
+        StoreTaskWorkflow, StoreTaskAcceptance, StoreTaskAccess, StoreTaskPriority, StoreTaskCommentUtils, StoreTaskTextUtils, TaskPerformer,
+        TaskUnit, Authentication, Time, StoreTaskTag, TaskWatcher, StoreTaskStatus, StoreTaskRights, TaskBoardNewTask,
+        ApiCommon, SystemEvents;
+
+NAMESPACE StoreTask;
+
+// Доска Service Desk (docs/mvp/sd-boards-design.md, этап 2): колонки — колонки выбранной
+// доски, а не глобальные статусы. Рисует тот же kanban.js, что и доска списка задач
+// (StoreTaskKanban): на 6.2 React-видов и CUSTOMS нет, классический компонент — то, что есть.
+// Отличия от доски списка — только в данных: колонкой карточки служит column(Task)
+// (под именем status, которое ждёт kanban.js), а колонки приходят опцией с привязкой к статусу.
+
+// Выбранная доска — свойство формы, а не объект: от неё зависят и фильтр задач, и опция
+// колонок компонента, а опция не может зависеть от объекта своей же группы. NESTED — её
+// читает «Новая задача», которая создаёт задачу в своей сессии.
+// Пустая — все проекты, доступные пользователю; задачи отдельно ограничиваются boardTaskVisible.
+shownBoard = DATA LOCAL NESTED TaskBoard ();
+nameShownBoard 'Проект / доска' () = fullName(shownBoard());
+
+// Задача на выбранной доске; пустая доска — все доступные доски. Фильтр задач остаётся отдельным.
+onShownBoard (Task t) = board(t) AND (NOT shownBoard() OR board(t) = shownBoard())
+    AND boardProjectTaskVisible(t);
+
+// Последняя открытая доска — у каждого своя, как в YouGile: открыл раздел — попал туда,
+// где работал, а не на доску по умолчанию. «Все проекты» тоже запоминаются (allBoardsChosen).
+lastBoard = DATA TaskBoard (User);
+allBoardsChosen = DATA BOOLEAN (User);
+
+// Выбор — выпадающим списком (SELECT 'dropdown' на формах), а не окном: досок немного, и в
+// списке есть пустой вариант — «все проекты» (в окне выбора на 6.2 кнопки сброса нет).
+changeShownBoard () {
+    INPUT b = shownBoard() CHANGE LIST fullName(b)
+        WHERE active(b) AND boardProjectVisible(project(b)) DO {
+        NEWSESSION {
+            lastBoard(currentUser()) <- b;
+            allBoardsChosen(currentUser()) <- NOT b;
+            APPLY;
+        }
+    }
+}
+
+// Доска при открытии доски, календаря, Ганта. Запомненная доска или доска по умолчанию — только
+// из своих проектов, иначе «все проекты» (свои)
+initShownBoard () {
+    shownBoard() <- NULL;
+    IF NOT allBoardsChosen(currentUser()) THEN {
+        IF boardProjectVisible(project(lastBoard(currentUser()))) THEN
+            shownBoard() <- lastBoard(currentUser());
+        ELSE IF boardProjectVisible(project(defaultBoard())) THEN
+            shownBoard() <- defaultBoard();
+    }
+}
+
+// Колонки для компонента: небольшой ограниченный список, поэтому опцией. statusId — для правила
+// переноса на клиенте (storetaskboard.js). Выбрана доска — её колонки; все проекты — статусы,
+// которые есть в колонках досок (у досок колонки разные, общее у них — статус задачи). id
+// колонки и id статуса не пересекаются: id объектов в lsFusion сквозные.
+boardColumnsJson () = JSON FROM id = BoardColumn c, name = name(c), closed = closed(status(c)),
+    statusId = status(c), color = idColor(c), limit = taskLimit(c)
+    WHERE board(c) = shownBoard() ORDER index(c), c;
+
+onSomeBoard = GROUP SUM 1 BY status(BoardColumn c);
+statusColumnsJson () = JSON FROM id = TaskStatus s, name = name(s), closed = closed(s), statusId = s
+    WHERE onSomeBoard(s) ORDER sortingOrder(s), s;
+
+shownColumns () = IF shownBoard() THEN boardColumnsJson() ELSE statusColumnsJson();
+
+// Дорожки по исполнителю: галочка над доской, компоненту — опцией lanes. Ключ дорожки —
+// исполнитель или команда задачи числом (assigneeKey), подпись — его имя.
+laneByAssignee 'По исполнителю' = DATA LOCAL BOOLEAN ();
+laneByAssigneeVisible () = boardSessionIsSystemAdmin()
+    OR (shownBoard() AND projectRank(project(shownBoard()), currentUser()) = 3)
+    OR (NOT shownBoard() AND managerProjectRole(currentUser()));
+assigneeKey (Task t) = LONG(OVERRIDE assignedTo(t), assignedTeam(t));
+
+// Кандидаты окна карточки (TaskBoardAccess.boardAssigneeAllowed) — активные сотрудники проекта;
+// у командной задачи список ограничен её назначенной командой.
+boardAssigneeChoiceCount (Task t, LONG performerId) =
+    GROUP SUM 1 IF boardAssigneeAllowed(t, TaskPerformer p) AND LONG(p) = performerId;
+boardAssigneeChoicesUrl (Task t) = contextUrl('/exec/StoreTask.boardAssigneeChoicesApi?id=' + LONG(t));
+
+// Список нужен только при открытии попапа назначения, а не для каждой карточки доски.
+boardAssigneeChoicesApi (LONG id) {
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    cacheBoardSessionRights();
+    FOR LONG(Task t AS Task) = id DO {
+        IF boardTaskVisible(t) AND boardCanAssign(t) THEN {
+            EXPORT JSON FROM
+                id = LONG(TaskPerformer p),
+                name = name(p),
+                team = p IS TaskUnit
+            WHERE boardAssigneeAllowed(t, p)
+            ORDER name(p), p;
+            RETURN;
+        }
+    }
+    statusHttpTo() <- 403;
+    EXPORT JSON FROM error = 'forbidden', message = 'Нет доступа к назначению задачи';
+} @@api;
+
+boardNextStatusesUrl (Task t) = contextUrl('/exec/StoreTask.boardNextStatusesApi?id=' + LONG(t));
+boardNextStatusesApi (LONG id) {
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    cacheBoardSessionRights();
+    FOR LONG(Task t AS Task) = id DO {
+        IF boardTaskVisible(t) THEN {
+            EXPORT JSON FROM id = TaskStatus s WHERE canSetStatus(t, s);
+            RETURN;
+        }
+    }
+    statusHttpTo() <- 403;
+    EXPORT JSON FROM error = 'forbidden', message = 'Нет доступа к переходам статуса задачи';
+} @@api;
+
+boardObserverAuthorDecisionStatusesUrl (Task t) =
+    contextUrl('/exec/StoreTask.boardObserverAuthorDecisionStatusesApi?id=' + LONG(t));
+
+
+// Без закреплений браузеру нечего запрашивать. Фрагмент URL служит ключом
+// открытого окна и не передаётся в API. HTML по-прежнему собирается только при открытии.
+boardTaskPinnedMessagesUrl (Task t) =
+    contextUrl('/exec/StoreTask.boardTaskPinnedMessagesApi?id=' + LONG(t))
+        + '#' + STRING(boardPinnedCount(t)) + '-' + STRING(OVERRIDE boardPinnedRevision(t), 0)
+    IF boardPinnedCount(t);
+boardTaskPinnedMessagesApi (LONG id) {
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    cacheBoardSessionRights();
+    FOR LONG(Task t AS Task) = id DO {
+        IF boardTaskVisible(t) THEN {
+            EXPORT JSON FROM id = LONG(TaskComment c), message = boardCommentHtml(c)
+                WHERE task(c) = t AND boardCommentPinned(c) AND NOT emptyBoardComment(c)
+                ORDER c;
+            RETURN;
+        }
+    }
+    statusHttpTo() <- 403;
+    EXPORT JSON FROM error = 'forbidden', message = 'Нет доступа к задаче';
+} @@api;
+
+// Номер задачи (taskKey) и её родителя (parentKey) числом — подсветка подзадач на доске при наведении (sdkanban.js).
+taskKey (Task t) = LONG(t);
+parentKey (Task t) = LONG(parentTask(t));
+
+// Порядок строк «Списка» — колонками слева направо, как на доске (сама колонка скрыта: номер
+// человеку ничего не говорит, видна её подпись).
+columnIndex '№ колонки' (Task t) = index(column(t));
+
+// Фильтр по исполнителю или команде — тому, на кого назначена задача.
+performerFilter = DATA LOCAL TaskPerformer ();
+namePerformerFilter 'Исполнитель / команда' () = name(performerFilter());
+
+// Фильтр по метке, как по стикеру в YouGile.
+tagFilter = DATA LOCAL TaskTag ();
+nameTagFilter 'Метка' () = name(tagFilter());
+
+// Кто закрывает задачу с доски Service Desk — тот, кто вправе закрыть её из карточки
+// (statusAllowed) или принять на приёмке. Собственный предикат вместо closeOnBoard
+// доски списка задач (StoreTaskKanban):
+// правило ядра там своё, и модуль ядра не правится.
+boardCloseOnBoard (Task t) = boardSessionIsSystemAdmin() OR statusAllowed(t) OR canDecide(t, currentUser());
+
+boardObserverAuthorCanDecide (Task t) =
+    boardObserverAuthor(t) AND onAcceptance(t) AND canDecide(t, currentUser());
+
+boardObserverAuthorMove (Task t, BoardColumn c) = boardObserverAuthorCanDecide(t)
+    AND NOT status(c) = status(t)
+    AND (status(c) = taskStatus('done') OR status(c) = taskStatus('in progress'))
+    AND canSetStatus(t, status(c));
+
+boardObserverAuthorDecisionStatusesApi (LONG id) {
+    IF callerLocked() THEN { denyLocked(); RETURN; }
+    cacheBoardSessionRights();
+    FOR LONG(Task t AS Task) = id DO {
+        IF boardTaskVisible(t) AND boardObserverOnly(t) AND boardObserverAuthorCanDecide(t) THEN {
+            EXPORT JSON FROM id = TaskStatus s
+                WHERE (s = taskStatus('done') OR s = taskStatus('in progress'))
+                    AND canSetStatus(t, s);
+            RETURN;
+        }
+    }
+    statusHttpTo() <- 403;
+    EXPORT JSON FROM error = 'forbidden', message = 'Нет доступа к задаче';
+} @@api;
+
+// Перенос карточки — те же правила, что у доски списка задач (StoreTaskKanban), с одним
+// отличием: перенос между колонками одного статуса — только порядок на доске, статус не
+// меняется, и судить нечего.
+moveOnBoard (Task t, BoardColumn c) {
+    IF boardObserverOnly(t) AND NOT boardObserverAuthorMove(t, c) THEN {
+        MESSAGE 'Наблюдатель может только читать задачу и писать в переписке; автор-наблюдатель может принять или вернуть её только с приёмки';
+    } ELSE IF status(c) = status(t) THEN NEWSESSION {
+        moveToColumn(t, c);
+        APPLY;
+    } ELSE IF onAcceptance(t) AND NOT closed(status(c)) THEN {
+        IF canDecide(t, currentUser()) THEN askReturn(t);
+        ELSE MESSAGE 'Вернуть задачу с приёмки может принимающий или роль с правом «Закрывать чужую задачу»';
+    } ELSE IF onAcceptance(t) AND status(c) = taskStatus(r'done') AND NOT canDecide(t, currentUser()) THEN
+        MESSAGE 'Принять задачу может принимающий или роль с правом «Закрывать чужую задачу»';
+    ELSE IF onAcceptance(t) AND closed(status(c)) AND NOT status(c) = taskStatus(r'canceled')
+            AND NOT status(c) = taskStatus(r'done') AND NOT canDecide(t, currentUser()) THEN
+        MESSAGE 'Принять задачу может принимающий или роль с правом «Закрывать чужую задачу»';
+    ELSE IF closed(status(c)) AND NOT boardCloseOnBoard(t) THEN
+        MESSAGE 'Закрыть задачу с доски может только тот, кто вправе закрыть её в карточке. Откройте задачу и закройте её там.';
+    ELSE NEWSESSION {
+        moveToColumn(t, c);
+        APPLY;
+    }
+}
+
+// Колонка карточки для компонента — числом, а не объектом. Перенос присылает id колонки, и
+// принимать его надо вводом числа: ввод объекта (INPUT c = BoardColumn) на 6.2 присланное
+// компонентом значение не берёт и открывает диалог выбора колонки. Число — тот же id, что у
+// колонок в shownColumns(), поэтому карточка и встаёт в свою колонку.
+// Все проекты — колонка карточки это её статус (statusColumnsJson).
+columnKey (Task t) = IF shownBoard() THEN LONG(column(t)) ELSE LONG(status(t));
+
+// Проект задачи — на карточке, когда на доске все проекты
+boardOfCard (Task t) = nameBoard(t) IF NOT shownBoard();
+
+// Перенос при «все проекты»: в колонку статуса на доске самой задачи — первую колонку этого
+// статуса, с теми же правилами (moveOnBoard). Тот же статус — только порядок, колонку не трогаем.
+moveToStatus (Task t, TaskStatus s) {
+    IF status(t) = s THEN RETURN;
+    IF firstColumn(board(t), s) THEN moveOnBoard(t, firstColumn(board(t), s));
+    ELSE MESSAGE CONCAT '', 'На доске «', nameBoard(t), '» нет колонки статуса «', name(s), '»';
+}
+
+// Новая задача доски, сразу с карточкой. Создание возможно только при явно выбранном проекте.
+// Если колонка не задана, статус передаётся явно.
+// Метка — из фильтра доски. Исполнитель — тоже из фильтра, но только если его вправе назначить
+// создающий (TaskBoardAccess.boardAssigneeAllowed): иначе новая задача без исполнителя, а не
+// скрытая фильтром.
+// Фильтры — локальные свойства формы: читаются до NEWSESSION и передаются параметрами.
+canCreateOnCurrentBoard (TaskBoard b) = shownBoard() AND canCreateBoardTask(project(b));
+
+createOnBoard (TaskBoard b, BoardColumn c, TaskStatus s, TaskPerformer p, TaskTag tg) {
+    IF NOT shownBoard() THEN {
+        MESSAGE 'Выберите проект на канбан-доске, чтобы создать задачу';
+    } ELSE IF NOT canCreateOnCurrentBoard(b) THEN {
+        MESSAGE 'Создавать задачи может участник проекта, пользователь с правом «Править настройки» или «Видеть все проекты», либо администратор';
+    } ELSE NEWSESSION {
+            NEW t = Task {
+                onBoardCreate(t, b);
+                manualAssignmentSubtasksPending(t) <- TRUE;
+                order(currentUser(), t) <- -LONG(t);
+                IF c THEN moveToColumn(t, c);
+                ELSE status(t) <- s;
+                IF p AND boardAssigneeAllowed(t, p) THEN setBoardPerformer(t, p);
+                IF tg THEN in(t, tg) <- TRUE;
+                SHOW task OBJECTS t = t DOCKED;
+            }
+        }
+}
+
+// «+» в заголовке колонки: задача сразу в этой колонке — на доске колонки, в её статусе.
+newInColumn (BoardColumn c) {
+    createOnBoard(board(c), c, status(c), performerFilter(), tagFilter());
+}
+
+// «+» в режиме «все проекты» не создаёт задачу: сначала нужно выбрать проект/доску.
+newInStatus (TaskStatus s) {
+    createOnBoard(shownBoard(), firstColumn(shownBoard(), s), s, performerFilter(), tagFilter());
+}
+
+// Задача на доске, хотя и не актуальна (закрыта больше недели назад): так доска показывает архив
+// в каждой колонке (TaskBoardArchive). Только карточки, не «Список».
+keptOnBoard = ABSTRACT BOOLEAN (Task);
+
+FORM boardKanban 'Доска задач'
+    // метка — выпадающим списком: меток немного, выбрать быстрее, чем в диалоге; «Обновить» —
+    // системная кнопка формы, своей не нужно
+    // фильтр по исполнителю не выведен: дорожки «По исполнителю» и полоса «Нагрузка» (клик по
+    // исполнителю — тот же performerFilter) его заменяют
+    PROPERTIES() nameShownBoard ON CHANGE changeShownBoard() SELECT 'dropdown',
+        nameTagFilter SELECT 'dropdown', laneByAssignee SHOWIF laneByAssigneeVisible()
+
+    OBJECTS tk = Task CUSTOM 'storeTaskBoard'
+    OPTIONS JSON FROM statuses = shownColumns(), lanes = laneByAssignee(), i18n = kanbanI18n(),
+        canCreateStatus = IF canCreateOnCurrentBoard(OVERRIDE shownBoard(), defaultBoard()) THEN 1 ELSE 0
+    PAGESIZE 2000
+    PROPERTIES(tk) READONLY name = idName, nameObject, nameAuthor, nameAssignedTo, nameAssigneeTeam, nameStatus, nameType,
+        idColorPriority, namePriority, tags = jsonTags, start, deadline,
+        pinnedMessagesUrl = boardTaskPinnedMessagesUrl,
+        // ключ JSON остаётся closeOnBoard: его читает storetaskboard.js (canClose)
+        closeOnBoard = boardCloseOnBoard, deleteOnBoard, currentStatus = status, observerOnly = boardObserverOnly, boardCanAssign,
+        boardObserverAuthorCanDecide, boardObserverAuthorDecisionStatusesUrl,
+        // бейдж «Создана мной» и маркер наблюдателя (storetaskboard.js)
+        authoredOutsideTeam,
+        watcherOnly,
+        assigneeChoicesUrl = boardAssigneeChoicesUrl,
+        // разрешённые переходы нужны только при перетаскивании, поэтому загружаются по запросу
+        nextStatusesUrl = boardNextStatusesUrl,
+        // подзадачи на карточке, как в YouGile: значок со счётчиком «закрыто / всего» у родительской,
+        // строка «↳ родительская задача» у подзадачи (TaskBoardDetails); parentKey — связь для подсветки
+        countSubtasks = boardSubtaskCount, closedSubtasks = boardClosedSubtaskCount,
+        nameParentTask = boardParentName, taskKey, parentKey = boardParentKey,
+        // связь не даёт начать задачу — значок замка «ждёт #41» (TaskBoardLinks)
+        waitingFor
+    // status — колонка карточки (имя, которого ждёт kanban.js); перенос пишет сюда id колонки.
+    // Колонка ищется только на доске задачи: id приходит с клиента.
+    // Все проекты — id приходит статусом (columnKey).
+    PROPERTIES(tk) assigneeKey = assigneeKey ON CHANGE {
+            INPUT id = LONG DO {
+                IF boardObserverOnly(tk) THEN {
+                    MESSAGE 'Наблюдатель проекта может только читать задачу и писать в переписке';
+                } ELSE IF NOT boardCanAssign(tk) THEN {
+                    MESSAGE boardAssignRefusal(tk);
+                } ELSE IF NOT id THEN {
+                    NEWSESSION {
+                        assignedTo(tk) <- NULL;
+                        APPLY;
+                    }
+                } ELSE IF NOT boardAssigneeChoiceCount(tk, id) THEN {
+                    MESSAGE 'Выбранный исполнитель недоступен для этой задачи';
+                } ELSE {
+                    NEWSESSION {
+                        // Доступ кандидата уже проверен boardAssigneeChoiceCount выше.
+                        FOR p IS TaskPerformer AND LONG(p) = id DO setBoardPerformer(tk, p);
+                        APPLY;
+                    }
+                }
+            }
+        }
+    PROPERTIES(tk) status = columnKey ON CHANGE {
+            INPUT id = LONG DO {
+                // фигурные скобки: у FOR своя ветка ELSE, без них ELSE ушёл бы к нему
+                IF shownBoard() THEN {
+                    FOR LONG(BoardColumn c) = id AND board(c) = board(tk) DO moveOnBoard(tk, c);
+                } ELSE {
+                    FOR s IS TaskStatus AND LONG(s) = id DO moveToStatus(tk, s);
+                }
+            }
+        },
+        // «+» колонки: компонент пишет id колонки в это свойство через строку карточки колонки
+        createIn = columnKey ON CHANGE {
+            INPUT id = LONG DO {
+                IF shownBoard() THEN {
+                    FOR LONG(BoardColumn c) = id AND board(c) = shownBoard() AND NOT closed(status(c)) DO
+                        newInColumn(c);
+                } ELSE {
+                    FOR s IS TaskStatus AND LONG(s) = id AND NOT closed[TaskStatus](s) DO newInStatus(s);
+                }
+            }
+        } SHOWIF canCreateOnCurrentBoard(OVERRIDE shownBoard(), defaultBoard()),
+        boardName = boardOfCard,
+        currentOrder ON CHANGE {
+            INPUT ord = INTEGER DO {
+                IF boardObserverOnly(tk) AND NOT boardObserverAuthorCanDecide(tk) THEN {
+                    MESSAGE 'Наблюдатель может создавать задачи, но не может перемещать их по доске';
+                } ELSE NEWSESSION {
+                    order(currentUser(), tk) <- ord;
+                    APPLY;
+                }
+            }
+        }
+    PROPERTIES(tk) GRID edit = openBoardTask, delete = DELETE NEWSESSION
+    ORDERS currentOrder(tk)
+    FILTERS onShownBoard(tk),
+            actual(tk) OR keptOnBoard(tk),
+            boardTaskVisible(tk),
+            NOT performerFilter() OR assignedTo(tk) = performerFilter() OR assignedTeam(tk) = performerFilter(),
+            NOT tagFilter() OR in(tk, tagFilter())
+
+    FILTERGROUP boardQuick
+        FILTER 'Мои задачи' participant(tk, currentUser()) OR taskAuthoredBy(tk, currentUser())
+        FILTER 'Назначенные мне' assignedTo(tk, currentUser())
+        FILTER 'Созданные мной' taskAuthoredBy(tk, currentUser())
+        FILTER 'Без назначения' NOT assignedTo(tk)
+        FILTER 'Задачи моей команды' teamTask(tk, currentUser())
+        FILTER 'Просроченные' deadline(tk) < currentDate() AND NOT closed(tk)
+
+    // Те же задачи доски таблицей — вид «Список» YouGile: отсортировать, отфильтровать,
+    // выгрузить в Excel средствами таблицы. Фильтры — те же, что у доски.
+    OBJECTS tl = Task
+    PROPERTIES(tl) READONLY priorityMark BACKGROUND rgbColorPriority(tl),
+        id, name, nameBoard, nameColumn, statusHtml, nameAssignedTo, nameAssigneeTeam, namePriority, deadline,
+        tags, nameAuthor, start
+    PROPERTIES(tl) READONLY columnIndex
+    PROPERTIES(tl) openBoardTask TOOLBAR
+    ORDERS columnIndex(tl), deadline(tl)
+    FILTERS onShownBoard(tl),
+            actual(tl),
+            boardTaskVisible(tl),
+            NOT performerFilter() OR assignedTo(tl) = performerFilter() OR assignedTeam(tl) = performerFilter(),
+            NOT tagFilter() OR in(tl, tagFilter())
+
+    FILTERGROUP listQuick
+        FILTER 'Мои задачи' participant(tl, currentUser()) OR taskAuthoredBy(tl, currentUser())
+        FILTER 'Назначенные мне' assignedTo(tl, currentUser())
+        FILTER 'Созданные мной' taskAuthoredBy(tl, currentUser())
+        FILTER 'Без назначения' NOT assignedTo(tl)
+        FILTER 'Задачи моей команды' teamTask(tl, currentUser())
+        FILTER 'Просроченные' deadline(tl) < currentDate() AND NOT closed(tl)
+
+    EVENTS ON INIT {
+        cacheBoardSessionRights();
+        initShownBoard();
+    }
+;
+
+// Автообновление доски: расписание формы приостанавливается, когда она не показана.
+refreshBoardKanban () {
+    formRefresh();
+}
+
+EXTEND FORM boardKanban
+    EVENTS ON SCHEDULE PERIOD 20 refreshBoardKanban()
+;
+
+// Стандартная форма tasks содержит и список, и вкладку «Канбан»; обновляется вся форма.
+EXTEND FORM tasks
+    EVENTS ON SCHEDULE PERIOD 20 kanbanRefresh()
+;
+
+DESIGN boardKanban {
+    OBJECTS {
+        NEW boardHeader FIRST {
+            horizontal = TRUE;
+            alignment = STRETCH;
+            MOVE PROPERTY(nameShownBoard()) { charWidth = 30; }
+            MOVE PROPERTY(nameTagFilter()) { charWidth = 12; }
+            MOVE PROPERTY(laneByAssignee());
+            MOVE FILTERGROUPS(tk);
+        }
+        NEW boardTabs {
+            tabbed = TRUE;
+            fill = 1;
+            NEW kanbanTab {
+                caption = 'Канбан';
+                fill = 1;
+                MOVE GRID(tk) { fill = 1; }
+            }
+            MOVE BOX(tl) {
+                caption = 'Список';
+                fill = 1;
+                class = 'pulse-grid pulse-grid-registry sd-board-task-list';
+            }
+        }
+        PROPERTY(columnIndex(tl)) { hide = TRUE; }
+        PROPERTY(nameBoard(tl)) { caption = 'Проект / доска'; }
+        // двойной клик по строке «Списка» открывает задачу (как в «Архиве задач»)
+        PROPERTY(openBoardTask(tl)) { changeMouse = 'DBLCLK'; }
+        REMOVE BOX(tk);
+    }
+}
+
+// sdkanban.js — своя копия компонента доски (старый kanban.js не трогаем); после dragula (1),
+// раньше конфигурации доски
+// sdkanban.css — оформление «как YouGile» под .sd-board, поверх общего kanban.css (2)
+onWebClientInit() + {
+    onWebClientInit('storeTasks/sdkanban.css') <- 3;
+    onWebClientInit('storeTasks/sdkanban.js') <- 3;
+    onWebClientInit('storeTasks/storetaskboard.js') <- 4;
+}
+
+// «Мои задачи», как в YouGile: задачи всех досок, где я исполнитель или соисполнитель, —
+// без переключения между досками. Фильтры — «Мои», «Моей команды», «Я автор».
+FORM myBoardTasks 'Мои задачи'
+    OBJECTS t = Task
+    PROPERTIES(t) READONLY idName, nameBoard, nameColumn, nameStatus, namePriority, deadline,
+        nameAssignedTo, nameAssigneeTeam, tags, nameAuthor
+    PROPERTIES(t) openBoardTask TOOLBAR
+    ORDERS deadline(t)
+    FILTERS board(t), actual(t), boardTaskVisible(t)
+
+    FILTERGROUP myScope
+        FILTER 'Мои задачи' myTask(t, currentUser()) DEFAULT
+        FILTER 'Задачи моей команды' teamTask(t, currentUser())
+        FILTER 'Я автор' inAll(author(t), currentUser())
+        FILTER 'Я наблюдаю' watched(t, currentUser())
+
+    EVENTS ON INIT cacheBoardSessionRights()
+;
+
+NAVIGATOR {
+    serviceDesk {
+        NEW boardKanban FIRST IMAGE 'fa-solid fa-table-columns';
+        NEW myBoardTasks AFTER boardKanban IMAGE 'fa-solid fa-user-check';
+    }
+}

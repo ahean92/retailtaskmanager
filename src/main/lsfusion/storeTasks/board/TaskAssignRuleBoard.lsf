@@ -1,0 +1,25 @@
+MODULE TaskAssignRuleBoard;
+
+// Совместимость с ранее загруженной схемой БД. Настройки правил назначения сохранены,
+// но проектное назначение и генерация подзадач отключены до переноса без хуков ядра.
+REQUIRE AssignRule, StoreTaskType, StoreTaskPriority, FormTask, TaskPerformer, ObjectRole,
+        TaskBoardModel;
+
+NAMESPACE StoreTask;
+
+TABLE assignRuleProjects (AssignRule, TaskProject) NODEFAULT;
+assignRuleProject 'Применять' = DATA BOOLEAN (AssignRule, TaskProject) TABLE assignRuleProjects;
+
+CLASS AssignRuleSubtask 'Подзадача правила назначения';
+TABLE assignRuleSubtask (AssignRuleSubtask);
+
+rule 'Правило назначения' = DATA AssignRule (AssignRuleSubtask) NONULL DELETE INDEXED;
+index 'Порядок' = DATA INTEGER (AssignRuleSubtask) CHARWIDTH 5;
+name '{Name}' = DATA ISTRING[150] (AssignRuleSubtask) CHARWIDTH 25;
+type = DATA TaskType (AssignRuleSubtask);
+template = DATA Template (AssignRuleSubtask);
+priority = DATA TaskPriority (AssignRuleSubtask);
+deadlineDays 'Срок, дней' = DATA INTEGER (AssignRuleSubtask);
+assignedTo = DATA TaskPerformer (AssignRuleSubtask);
+assignByRole = DATA ObjectRole (AssignRuleSubtask);
+dependsOn = DATA AssignRuleSubtask (AssignRuleSubtask);

@@ -1,0 +1,197 @@
+MODULE TaskBoardServiceExecution;
+
+// TaskBoardServices — тип услуги, доступные шаблоны проекта и допустимые объекты;
+// TaskBoardCard — создание задачи с доски и карточка; Execution/Filling — общий движок бланков.
+REQUIRE TaskBoardServices, TaskBoardModel, TaskBoardCard, TaskBoardCardLayout,
+        StoreTaskAccess, StoreTaskCore, StoreTaskType, StoreTaskStatus, FormTask,
+        TaskBoardAccess, Execution, Filling, CheckObject;
+
+NAMESPACE StoreTask;
+
+boardServiceFillingType (TaskType tt) = boardServiceTaskType(tt);
+
+executionKind(TaskType tt) += ISTRING[10]('fill' IF boardServiceFillingType(tt));
+
+// Отдельное свойство: общий template(Task) разрешён только фиксированным типам usesTemplate.
+boardTaskServiceTemplate = DATA Template (Task);
+nameBoardTaskServiceTemplate 'Услуга' (Task t) = name(boardTaskServiceTemplate(t));
+boardServiceObjectName 'Объект' (Task t) = nameObject(t);
+
+boardTaskServiceTemplateSelectable (Task t, Template f) =
+    board(t)
+    AND boardServiceFillingType(boardTemplateTaskType(family(f)))
+    AND (NOT type(t) OR boardTemplateTaskType(family(f)) = type(t))
+    AND boardProjectServiceAvailable(project(board(t)), f, checkObject(t));
+
+boardTaskServiceTemplateAvailable (Task t, Template f) =
+    boardTaskServiceTemplateSelectable(t, f)
+    AND boardTemplateTaskType(family(f)) = type(t)
+    AND (NOT board(t) OR boardProjectServiceAvailable(project(board(t)), f, checkObject(t)));
+
+boardTaskServiceObjectMissing (Task t) =
+    boardTaskServiceTemplate(t) AND board(t)
+    AND boardProjectServiceObjectModeValue(project(board(t)),
+        family(boardTaskServiceTemplate(t))) = BoardServiceObjectMode.requiredObject
+    AND NOT checkObject(t);
+
+boardServiceObjectPickerTask = DATA LOCAL Task ();
+boardServiceObjectPickerAllowed (CheckObject o) =
+    NOT boardServiceObjectPickerTask()
+    OR boardProjectServiceObjectAllowed(project(board(boardServiceObjectPickerTask())),
+        family(boardTaskServiceTemplate(boardServiceObjectPickerTask())), o);
+
+EXTEND FORM checkObjects
+    EVENTS ON INIT cacheBoardSessionRights()
+    FILTERS boardServiceObjectPickerAllowed(o)
+;
+
+changeBoardTaskServiceTemplate (Task t) {
+    IF countExecution(t) THEN {
+        MESSAGE 'После начала выполнения услугу изменить нельзя';
+        RETURN;
+    }
+    INPUT f = boardTaskServiceTemplate(t) CHANGE LIST name(f)
+        WHERE boardTaskServiceTemplateSelectable(t, f)
+        DO {
+            IF board(t) AND NOT boardProjectServiceAvailable(project(board(t)), f, checkObject(t)) THEN
+                board(t) <- NULL;
+            type(t) <- boardTemplateTaskType(family(f));
+            boardTaskServiceTemplate(t) <- f;
+        }
+}
+
+WHEN LOCAL FORMS task
+        (CHANGED(type(Task t)) OR CHANGED(board(t)))
+        AND t IS Task AND NOT countExecution(t) AND boardTaskServiceTemplate(t)
+        AND NOT boardTaskServiceTemplateAvailable(t, boardTaskServiceTemplate(t))
+    DO boardTaskServiceTemplate(t) <- NULL;
+
+CONSTRAINT CHANGED(boardTaskServiceTemplate(Task t)) AND t IS Task
+        AND boardTaskServiceTemplate(t)
+        AND NOT boardTaskServiceTemplateAvailable(t, boardTaskServiceTemplate(t))
+    MESSAGE 'Услуга должна быть опубликована, доступна в проекте и соответствовать категории';
+
+CONSTRAINT createdOnBoard(Task t) AND newTask(t) AND boardServiceFillingType(type(t))
+        AND NOT boardTaskServiceTemplate(t)
+    MESSAGE 'Выберите услугу для указанной категории';
+
+CONSTRAINT createdOnBoard(Task t) AND newTask(t) AND boardServiceFillingType(type(t))
+        AND NOT board(t)
+    MESSAGE 'Для задачи Service Desk выберите проект';
+
+CONSTRAINT newTask(Task t) AND boardTaskServiceObjectMissing(t)
+    MESSAGE 'Для выбранной услуги обязательно выберите объект проекта';
+
+CONSTRAINT newTask(Task t) AND boardTaskServiceTemplate(t) AND board(t) AND checkObject(t)
+        AND NOT boardProjectServiceObjectAllowed(project(board(t)),
+            family(boardTaskServiceTemplate(t)), checkObject(t))
+    MESSAGE 'Объект не соответствует правилу выбранной услуги';
+
+CONSTRAINT CHANGED(checkObject(Task t)) AND t IS Task AND boardTaskServiceTemplate(t) AND board(t)
+        AND NOT boardProjectServiceObjectAllowed(project(board(t)),
+            family(boardTaskServiceTemplate(t)), checkObject(t))
+    MESSAGE 'Объект не соответствует правилу выбранной услуги';
+
+changeBoardTaskServiceObject (Task t) {
+    boardServiceObjectPickerTask() <- t;
+    DIALOG checkObjects OBJECTS o = checkObject(t) CHANGE;
+    boardServiceObjectPickerTask() <- NULL;
+}
+
+validateBoardTaskServiceObject (Task t) {
+    IF boardTaskServiceObjectMissing(t) THEN {
+        MESSAGE 'Для выбранной услуги обязательно выберите объект проекта';
+        System.beforeCanceled() <- TRUE;
+    }
+}
+
+EXTEND FORM task
+    EVENTS ON APPLY BEFORE { validateBoardTaskServiceObject(t); }
+    EVENTS ON OK BEFORE { validateBoardTaskServiceObject(t); }
+;
+
+CONSTRAINT CHANGED(type(Task t)) AND t IS Task AND createdOnBoard(t)
+        AND countExecution(t) AND boardTaskServiceTemplate(t)
+    MESSAGE 'После начала выполнения категорию изменить нельзя';
+
+boardTaskProjectAllowed (Task t, TaskBoard b) +=
+    WHEN NOT boardTaskServiceTemplate(t) AND active(b) THEN TRUE;
+boardTaskProjectAllowed (Task t, TaskBoard b) +=
+    WHEN boardTaskServiceTemplate(t)
+        AND boardTemplateTaskType(family(boardTaskServiceTemplate(t))) = type(t)
+        AND boardProjectServiceAvailable(project(b), boardTaskServiceTemplate(t), checkObject(t))
+    THEN TRUE;
+
+startExecution(Task t) + {
+    IF boardServiceFillingType(type(t)) THEN {
+        IF NOT boardTaskServiceTemplate(t) THEN {
+            MESSAGE 'Для задачи Service Desk не выбрана услуга';
+            RETURN;
+        }
+        NEW f = Filling {
+            task(f) <- t;
+            template(f) <- boardTaskServiceTemplate(t);
+        }
+        status(t) <- taskStatus('in progress');
+        autoStatus(t) <- TRUE;
+    }
+}
+
+EXTEND FORM task
+    PROPERTIES(t) nameBoardTaskServiceTemplate
+        ON CHANGE changeBoardTaskServiceTemplate(t)
+        READONLYIF taskCardReadOnly(t) OR countExecution(t) OR NOT board(t)
+        SHOWIF createdOnBoard(t) OR boardServiceFillingType(type(t))
+    PROPERTIES(t) boardServiceObjectName ON CHANGE changeBoardTaskServiceObject(t)
+        READONLYIF taskCardReadOnly(t) OR NOT freshTask(t)
+        SHOWIF board(t) AND boardServiceFillingType(type(t)) AND boardTaskServiceTemplate(t)
+            AND (boardProjectServiceObjectModeValue(project(board(t)),
+                    family(boardTaskServiceTemplate(t))) = BoardServiceObjectMode.optionalObject
+                OR boardProjectServiceObjectModeValue(project(board(t)),
+                    family(boardTaskServiceTemplate(t))) = BoardServiceObjectMode.requiredObject)
+;
+
+DESIGN task {
+    object {
+        MOVE PROPERTY(nameBoard(t)) FIRST;
+        MOVE PROPERTY(boardTaskPriority(t)) AFTER PROPERTY(nameBoard(t));
+        MOVE PROPERTY(boardTaskTypeName(t)) AFTER PROPERTY(boardTaskPriority(t));
+        PROPERTY(boardTaskTypeName(t)) { showIf = board(t); }
+        MOVE PROPERTY(boardDeadline(t)) AFTER PROPERTY(boardTaskTypeName(t));
+        MOVE PROPERTY(nameTemplate(t)) AFTER PROPERTY(boardDeadline(t));
+        MOVE PROPERTY(nameBoardTaskServiceTemplate(t)) AFTER PROPERTY(nameTemplate(t));
+        // Справа команда и назначение остаются одной вертикальной группой независимо от объекта.
+        NEW boardServiceAssignmentStack AFTER PROPERTY(nameBoardTaskServiceTemplate(t)) {
+            horizontal = FALSE;
+            alignment = STRETCH;
+            fill = 1;
+            showIf = board(t);
+            MOVE PROPERTY(nameAssigneeTeam(t));
+            MOVE PROPERTY(nameBoardAssignee(t));
+        }
+        // Следующий элемент сетки — под шаблоном слева; объект не влияет на положение назначения.
+        NEW boardServiceObjectStack AFTER boardServiceAssignmentStack {
+            horizontal = FALSE;
+            alignment = STRETCH;
+            fill = 1;
+            showIf = board(t);
+            MOVE PROPERTY(boardServiceObjectName(t));
+        }
+        PROPERTY(boardTaskPriority(t)) {
+            showIf = board(t) OR createdOnBoard(t);
+        }
+        PROPERTY(boardDeadline(t)) {
+            showIf = board(t) OR createdOnBoard(t);
+        }
+    }
+    header {
+        more {
+            // Служебная задача с доски не выбирает тип до указания проекта.
+            PROPERTY(nameType(t)) { showIf = NOT board(t) AND NOT createdOnBoard(t); }
+            PROPERTY(sdObject) {
+                showIf = NOT (boardServiceFillingType(type(t))
+                    AND (boardTaskServiceTemplate(t) OR (createdOnBoard(t) AND newTask(t))));
+            }
+        }
+    }
+}

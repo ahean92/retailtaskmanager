@@ -1,0 +1,60 @@
+.cmt-files li.sd-word-attachment {
+    position: relative;
+    min-height: 36px;
+}
+
+.cmt-message .cmt-attachment-file.sd-word-previewable {
+    box-sizing: border-box;
+    width: 100%;
+    padding-right: 68px;
+}
+
+.sd-word-preview-actions {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    display: flex;
+    gap: 4px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+}
+
+.cmt-files li.sd-word-attachment:hover .sd-word-preview-actions,
+.cmt-files li.sd-word-attachment:focus-within .sd-word-preview-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.sd-word-preview-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    color: var(--bs-body-color, #212529);
+    background: var(--bs-body-bg, #fff);
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: 5px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.sd-word-preview-action:hover {
+    color: var(--bs-primary, #0d6efd);
+    background: var(--bs-secondary-bg, #e9ecef);
+    text-decoration: none;
+}
+
+.sd-word-preview-action i {
+    font-size: 15px;
+}
+
+@media (hover: none) {
+    .sd-word-preview-actions {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}

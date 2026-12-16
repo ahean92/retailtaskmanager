@@ -1,0 +1,436 @@
+/* Изолированное оформление двухпанельной формы заполнения. */
+
+.filling-desktop-header {
+    display: grid;
+    grid-template-columns: minmax(14rem, 1fr) minmax(20rem, 1.5fr) minmax(16rem, 1fr);
+    align-items: center;
+    gap: 1rem 1.5rem;
+    margin-bottom: 0.75rem;
+    padding: 0.9rem 1.25rem;
+    border: 1px solid color-mix(in srgb, var(--text-color) 12%, transparent);
+    border-radius: 12px;
+    background:
+        linear-gradient(115deg,
+            color-mix(in srgb, var(--link-color) 9%, var(--background-color)),
+            var(--background-color) 58%);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--text-color) 8%, transparent);
+}
+
+.filling-desktop-meta {
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+}
+
+.filling-desktop-details {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.8rem;
+}
+
+.filling-desktop-meta .panel-renderer-value {
+    font-weight: 600;
+}
+
+.filling-desktop-progress {
+    display: flex;
+    grid-column: 2;
+    grid-row: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.65rem 1rem;
+    min-width: 0;
+}
+
+.filling-desktop-score,
+.filling-desktop-outcome,
+.filling-desktop-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+    min-width: 0;
+}
+
+.filling-desktop-score {
+    flex: 1 1 16rem;
+}
+
+.filling-desktop-outcome {
+    flex: 0 1 14rem;
+}
+
+.filling-desktop-actions {
+    flex: 0 0 auto;
+}
+
+.filling-desktop-roles {
+    grid-column: 3;
+    grid-row: 1;
+    max-width: 100%;
+    max-height: 7rem;
+    min-width: 0;
+    overflow: auto;
+    padding: 0.5rem 0.65rem;
+    border: 1px solid color-mix(in srgb, var(--link-color) 18%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--link-color) 4%, var(--background-color));
+    box-shadow: 0 1px 5px color-mix(in srgb, var(--text-color) 6%, transparent);
+}
+
+.filling-desktop-role-grid .lsf-table {
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.filling-desktop-role-grid .data-grid-header-row {
+    background: color-mix(in srgb, var(--link-color) 6%, var(--background-color));
+}
+
+.filling-desktop-role-grid .data-grid-header-cell {
+    color: color-mix(in srgb, var(--text-color) 58%, var(--background-color));
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    border-bottom: 1px solid color-mix(in srgb, var(--text-color) 12%, transparent);
+}
+
+.filling-desktop-role-grid .data-grid-header-cell .wrap-text-img:not(.sort-img) {
+    display: none;
+}
+
+.filling-desktop-role-grid .data-grid-cell,
+.filling-desktop-role-grid .data-grid-header-cell {
+    padding: 0.25rem 0.45rem;
+    font-size: 0.78rem;
+}
+
+.filling-desktop-role-grid .data-grid-row > .data-grid-cell {
+    border-bottom: 1px solid color-mix(in srgb, var(--text-color) 7%, transparent);
+}
+
+.filling-desktop-role-grid .data-grid-row:hover > .data-grid-cell:not(.cell-with-background) {
+    background: color-mix(in srgb, var(--link-color) 6%, var(--background-color));
+}
+
+.filling-desktop-photo-list {
+    max-height: min(58vh, 30rem);
+    min-height: 0;
+    overflow: auto;
+}
+
+.filling-desktop-photo-list img {
+    max-height: 10rem;
+    max-width: 100%;
+    object-fit: contain;
+}
+
+.filling-desktop-score .panel-renderer-value {
+    max-width: 12rem;
+    min-width: 0;
+}
+
+.filling-desktop-outcome .panel-renderer-value {
+    max-width: 11rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    border-radius: 999px;
+    white-space: normal;
+}
+
+.filling-desktop-score .panel-renderer-value {
+    border-radius: 999px;
+}
+
+.filling-desktop-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr);
+    grid-template-rows: minmax(29rem, 1fr);
+    align-items: stretch;
+    gap: 0.9rem;
+    min-height: 29rem;
+}
+
+.filling-desktop-list,
+.filling-desktop-editor {
+    min-width: 0;
+    min-height: 0;
+    padding: 0.85rem;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--text-color) 12%, transparent);
+    border-radius: 12px;
+    background: var(--background-color);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--text-color) 7%, transparent);
+}
+
+.filling-desktop-list {
+    grid-column: 1;
+    grid-row: 1;
+}
+
+.filling-desktop-editor {
+    grid-column: 2;
+    grid-row: 1;
+}
+
+.filling-desktop-answer {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+}
+
+.filling-desktop-tree {
+    min-height: 0;
+}
+
+.filling-desktop-tree .data-grid-header-row {
+    background: color-mix(in srgb, var(--text-color) 4%, var(--background-color));
+}
+
+.filling-desktop-tree .data-grid-header-cell {
+    padding: 0.55rem 0.6rem;
+    color: color-mix(in srgb, var(--text-color) 58%, var(--background-color));
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    border-bottom: 1px solid color-mix(in srgb, var(--text-color) 15%, transparent);
+}
+
+.filling-desktop-tree .data-grid-row > .data-grid-cell {
+    padding: 0.65rem 0.6rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--text-color) 8%, transparent);
+}
+
+.filling-desktop-tree .data-grid-row:hover > .data-grid-cell:not(.cell-with-background) {
+    background: color-mix(in srgb, var(--link-color) 6%, var(--background-color));
+}
+
+.filling-desktop-tree .data-grid-row.table-active > .data-grid-cell:not(.cell-with-background) {
+    background: color-mix(in srgb, var(--link-color) 12%, var(--background-color));
+    color: color-mix(in srgb, var(--link-color) 82%, var(--text-color));
+    font-weight: 600;
+}
+
+.filling-desktop-answer .panel-property-label {
+    color: color-mix(in srgb, var(--text-color) 65%, var(--background-color));
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.filling-desktop-answer-input {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    max-width: 100%;
+    align-self: flex-start;
+    box-sizing: border-box;
+}
+
+.filling-desktop-evidence {
+    align-items: flex-end;
+    gap: 0.75rem;
+}
+
+.filling-desktop-state-row {
+    align-items: flex-end;
+    gap: 0.75rem;
+    min-width: 0;
+}
+
+.filling-desktop-needs-evidence {
+    flex: 0 0 auto;
+}
+
+.filling-desktop-photo-gallery {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    flex: 0 0 auto;
+    align-self: flex-start;
+}
+
+.filling-desktop-photo-gallery .btn-toolbar,
+.filling-desktop-photo-strip .btn-toolbar {
+    display: none !important;
+}
+
+.filling-desktop-photo-strip {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 0;
+}
+
+.filling-desktop-photo-list {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.45rem;
+    width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.filling-desktop-photo-card {
+    position: relative;
+    flex: 0 0 8rem;
+    width: 8rem;
+    height: 6rem;
+}
+
+.filling-desktop-photo-link {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--text-color) 12%, transparent);
+    border-radius: 7px;
+    background: rgba(31, 41, 55, 0.04);
+}
+
+.filling-desktop-photo-image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.filling-desktop-photo-remove {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.3rem;
+    display: inline-flex;
+    width: 1.45rem;
+    height: 1.45rem;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    box-sizing: border-box;
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    border-radius: 50%;
+    background: rgba(31, 41, 55, 0.8);
+    color: #fff;
+    font-size: 1.2rem;
+    line-height: 1;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    cursor: pointer;
+}
+
+.filling-desktop-photo-remove:hover {
+    background: #b91c1c;
+}
+
+.filling-desktop-comment {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.filling-desktop-comment.panel-renderer-value,
+.filling-desktop-comment .panel-renderer-value {
+    display: block;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    min-height: 5rem;
+    overflow: visible;
+    box-sizing: border-box;
+}
+
+.filling-desktop-comment.panel-renderer-value input,
+.filling-desktop-comment.panel-renderer-value textarea,
+.filling-desktop-comment .panel-renderer-value input,
+.filling-desktop-comment .panel-renderer-value textarea {
+    display: block;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+}
+
+.filling-desktop-comment.panel-renderer-value textarea,
+.filling-desktop-comment .panel-renderer-value textarea {
+    min-height: 5rem;
+    resize: vertical;
+    overflow-x: hidden;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.filling-desktop-answer-input .form-control,
+.filling-desktop-answer-input .form-select {
+    display: block;
+    width: auto !important;
+    min-width: 9rem !important;
+    max-width: 100% !important;
+    field-sizing: content;
+    min-height: 2.5rem;
+    border-radius: 8px;
+    box-sizing: border-box;
+}
+
+.filling-desktop-answer-input .filling-desktop-text-answer input,
+.filling-desktop-answer-input .filling-desktop-text-answer textarea {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+}
+
+.filling-desktop-answer-input .form-control:focus,
+.filling-desktop-answer-input .form-select:focus {
+    border-color: var(--link-color);
+    box-shadow: 0 0 0 0.2rem color-mix(in srgb, var(--link-color) 18%, transparent);
+}
+
+.filling-desktop-answer .btn,
+.filling-desktop-rows .btn {
+    border-radius: 8px;
+}
+
+@media (min-width: 641px) and (max-width: 1100px) {
+    .filling-desktop-header {
+        grid-template-columns: minmax(12rem, 1fr) minmax(0, 1.5fr);
+    }
+
+    .filling-desktop-roles {
+        grid-column: 2;
+        grid-row: 2;
+    }
+
+    .filling-desktop-workspace {
+        grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr);
+    }
+}
+
+@media (max-width: 640px) {
+    .filling-desktop-header {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .filling-desktop-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto;
+    }
+
+    .filling-desktop-progress {
+        flex-wrap: wrap;
+    }
+
+    .filling-desktop-list,
+    .filling-desktop-editor {
+        flex: 1 1 auto;
+        width: 100%;
+    }
+}

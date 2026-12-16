@@ -1,0 +1,49 @@
+MODULE TaskBoardTeam;
+
+// Командное назначение Service Desk отдельно от ядра задачи.
+REQUIRE StoreTaskCore, TaskUnit, TaskPerformer, StoreTaskRights, Authentication, SystemEvents;
+
+NAMESPACE StoreTask;
+
+assignedTeam 'Команда' = DATA TaskUnit (Task) INDEXED;
+assignedTeam (Task t, User u) = inAll(assignedTeam(t), u);
+assignedTeamAssignee (Task t, TaskPerformer p) =
+    GROUP SUM 1 IF assignedTeam(t, User u) AND performer(u) = p;
+
+assignTaskPerformer (Task t, TaskPerformer p) {
+    IF p IS TaskUnit THEN {
+        assignedTeam(t) <- p AS TaskUnit;
+        assignedTo(t) <- NULL;
+    } ELSE {
+        assignedTeam(t) <- NULL;
+        assignedTo(t) <- p;
+    }
+}
+
+teamAssignmentMigration = DATA LOCAL BOOLEAN ();
+
+WHEN LOCAL SET(assignedTo(Task t)) AND assignedTo(t) IS TaskUnit DO {
+    assignedTeam(t) <- assignedTo(t) AS TaskUnit;
+    assignedTo(t) <- NULL;
+}
+
+participant (Task t, User u) += WHEN assignedTeam(t, u) THEN TRUE;
+
+CONSTRAINT DROPPED(TaskUnit u IS TaskUnit) AND PREV(assignedTeam(Task t) = u) AND PREV(opened(t))
+    MESSAGE 'Нельзя удалить команду, на которую назначены открытые задачи';
+
+CONSTRAINT SETCHANGED(assignedTeam(Task t)) AND byPerson() AND NOT teamAssignmentMigration()
+        AND archived(assignedTeam(t))
+    MESSAGE 'Нельзя назначить задачу на команду в архиве';
+
+CONSTRAINT CHANGED(assignedTo(Task t)) AND assignedTeam(t) AND assignedTo(t)
+        AND NOT assignedTeamAssignee(t, assignedTo(t))
+    CHECKED BY assignedTo[Task]
+    MESSAGE 'Исполнитель должен входить в назначенную команду';
+
+onStarted () + {
+    teamAssignmentMigration() <- TRUE;
+    assignedTeam(Task t) <- assignedTo(t) AS TaskUnit WHERE assignedTo(t) IS TaskUnit;
+    assignedTo(Task t) <- NULL WHERE assignedTo(t) IS TaskUnit;
+    teamAssignmentMigration() <- NULL;
+}
