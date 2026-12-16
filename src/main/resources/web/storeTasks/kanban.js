@@ -548,6 +548,16 @@ function kanban(config) {
     const AUTO_SCROLL_EDGE = 48;
     const AUTO_SCROLL_STEP = 14;
 
+    function columnAt(element, x, y) {
+        const under = document.elementFromPoint(x, y);
+        if (!under || !element.contains(under)) return null;
+        for (const id in element.kanbanCols) {
+            const body = element.kanbanCols[id].body;
+            if (body.parentNode.contains(under)) return body;
+        }
+        return null;
+    }
+
     function startAutoScroll(element) {
         stopAutoScroll(element);
         const scroll = { x: 0, y: 0, frame: 0 };
@@ -631,18 +641,20 @@ function kanban(config) {
             // A column the workflow does not allow for this card (config.canDrop) refuses the drop
             // while it is still being dragged, instead of the server refusing it after the drop;
             // reordering inside the card's own column is not a status change and is always allowed.
+            const accepts = function (el, target, source) {
+                if (target === source) return true;
+                if (target.status && target.status.closed
+                        && !(config.canClose && el[key] && config.canClose(el[key])))
+                    return false;
+                if (!config.canDrop || !el[key]) return true;
+                return config.canDrop(el[key], target.status.id);
+            };
             element.drake = dragula({
                 moves: function (el, source) { return !(source.status && source.status.closed); },
                 revertOnSpill: true,
-                accepts: function (el, target, source) {
-                    if (target === source) return true;
-                    if (target.status && target.status.closed
-                            && !(config.canClose && el[key] && config.canClose(el[key])))
-                        return false;
-                    if (!config.canDrop || !el[key]) return true;
-                    return config.canDrop(el[key], target.status.id);
-                }
+                accepts: accepts
             });
+            let cancelled = null;
 
             element.drake.on("drop", function (el, target) {
                 if (!target || !target.status) return;
@@ -662,7 +674,18 @@ function kanban(config) {
             // while dragging: hide the popup, so it can't hang over a drop target, and scroll the
             // column under the pointer near its edge
             element.drake.on("drag", function () { hidePopup(st); startAutoScroll(element); });
-            element.drake.on("dragend", function () { stopAutoScroll(element); });
+            element.drake.on("cancel", function (el) { cancelled = el; });
+            element.drake.on("dragend", function () {
+                const scroll = element.kanbanAutoScroll;
+                stopAutoScroll(element);
+                const el = cancelled;
+                cancelled = null;
+                if (!scroll || !el || !el[key]) return;
+                const source = el.parentNode;
+                const body = columnAt(element, scroll.x, scroll.y);
+                if (body && body !== source && !accepts(el, body, source))
+                    st.controller.changeProperties(["status"], [el[key]], [body.status.id]);
+            });
         },
 
         update: function (element, controller, list, options) {
