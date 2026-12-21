@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
-/// Выбор темы «Система / Светлая / Тёмная» с пояснением — в профиле и на экране
-/// настроек. Применяется сразу, без «Сохранить»: тему выбирают глазами, глядя на
+/// Выбор темы «Система / Светлая / Тёмная» — в профиле и на экране настроек.
+/// Применяется сразу, без «Сохранить»: тему выбирают глазами, глядя на
 /// результат. [stretch] — сегмент во всю ширину (экран настроек).
 class ThemePicker extends StatelessWidget {
   final bool stretch;
@@ -28,12 +28,6 @@ class ThemePicker extends StatelessWidget {
               selected: {mode},
               showSelectedIcon: false,
               onSelectionChanged: (s) => unawaited(Wms.setMode(s.first)),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              '«Система» — как настроен телефон. Тёмная бережёт глаза в '
-              'полутёмном зале и на складе; цвета заказчика работают в обеих.',
-              style: TextStyle(fontSize: 12, color: Wms.muted),
             ),
           ],
         ),
