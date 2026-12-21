@@ -111,7 +111,7 @@ DESIGN scheduleOverview {
     BOX(o) { caption = ''; }
 
     // Легенда под матрицей, без подписи: строка сама себя объясняет.
-    MOVE PROPERTY(scheduleLegend()) { caption = ''; }
+    MOVE PROPERTY(scheduleLegend()) { caption = ''; valueHeight = -1; }
 }
 
 // ---- фильтры «Задач»: лента над обоими видами ----

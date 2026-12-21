@@ -2,7 +2,7 @@ MODULE TaskUnit;
 
 // Authentication — по-настоящему: CustomUser стоит в сигнатуре свойств уровня модуля
 // (состав подразделения), а не внутри META.
-REQUIRE StoreTaskSettings, TaskPerformer, Authentication, StoreTaskRights;
+REQUIRE StoreTaskSettings, TaskPerformer, Authentication, StoreTaskRights, PulseFormModes;
 
 NAMESPACE StoreTask;
 
@@ -69,6 +69,8 @@ countMember 'Сотрудников' (TaskUnit u) = GROUP SUM 1 IF member(u, Use
 // иначе укомплектованный магазин показывает «0» и выглядит пустым узлом
 countTotalMember 'Всего (с вложенными)' (TaskUnit u) = GROUP SUM 1 IF hasIn(u, User usr);
 
+activeWithNested (TaskUnit u) = GROUP MAX active(TaskUnit d) IF level(d, u);
+
 // Логин и имя учётной записи — своими свойствами, а не голыми login/name на форме:
 // в неймспейсе StoreTask имя name первым делом означает StoreTask.name(TaskPerformer),
 // а CustomUser исполнителем является не у каждого хоста (у mite это Employee).
@@ -91,15 +93,22 @@ FORM taskUnit 'Подразделение'
 ;
 
 FORM taskUnits 'Подразделения'
-    OBJECTS u = TaskUnit
-    PROPERTIES(u) READONLY unitId, unitName, nameParentUnit, countMember, countTotalMember, unitArchived
+    TREE units u = TaskUnit PARENT parentUnit(u)
+    PROPERTIES(u) READONLY unitName, unitId, nameParentUnit, countMember, countTotalMember, unitArchived
     PROPERTIES(u) NEWSESSION NEW, EDIT, DELETE
 
     FILTERGROUP active
-        FILTER '{Active}' active(u) DEFAULT
+        FILTER '{Active}' activeWithNested(u) DEFAULT
+
+    EVENTS ON INIT { EXPAND ALL TOP taskUnits.u; }
 
     LIST TaskUnit OBJECT u
 ;
+
+DESIGN taskUnits {
+    BOX(TREE units) { caption = 'Подразделение'; class = 'pulse-unit-tree'; }
+    GRID(TREE units) { hierarchicalCaption = ''; hierarchicalWidth = 128; }
+}
 
 NAVIGATOR {
     catalogs {

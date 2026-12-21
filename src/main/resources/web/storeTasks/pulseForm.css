@@ -1128,3 +1128,7 @@
         text-align: left;
     }
 }
+
+.pulse-unit-tree .data-grid-column-row > .data-grid-first-cell + .data-grid-column-row-flex-cell {
+    width: 0 !important;
+}
