@@ -4,8 +4,8 @@
 // На локальном стенде <стенд> — это localhost:<http.port из conf/settings.properties>.
 //
 // Синтетика с кодами zzzsrc / zzzIntakeRole / именами «ZZZ…» заводится и в конце удаляется;
-// реальные данные не трогаются. Площадка и исполнитель берутся существующие — первый по
-// коду магазин и первый активный исполнитель, — потому что приём без них проверять нечего.
+// реальные данные не трогаются. Площадка и исполнитель берутся существующие — первый по коду
+// магазин и первый активный исполнитель: приём без них не проверить. Вторая площадка — своя, с координатами.
 //
 // Право на ручку проверяется обеими сторонами: сначала вызов БЕЗ права (ожидается отказ),
 // затем право выдаётся роли администратора на время проверки и снимается в уборке. Дальше
@@ -18,7 +18,7 @@
 // зависит от того, загружали ли на базе данные по умолчанию.
 //
 // Ожидание:
-//   noSite              отсутствует — в каталоге есть расположение, есть куда приземлиться
+//   noSite              отсутствует — в каталоге есть хоть одно расположение, есть куда приземлиться
 //   integrationRole     true — служебная роль завелась сама на старте сервера
 //   noRightError        содержит «not permitted» (либо пусто, если право уже было выдано)
 //   apiError, apiError2 отсутствуют
@@ -115,7 +115,6 @@ LOCAL leftRules = INTEGER ();
 LOCAL leftMappings = INTEGER ();
 
 LOCAL site = StoreTask.CheckObject ();
-LOCAL site2 = StoreTask.CheckObject ();
 LOCAL who = StoreTask.TaskPerformer ();
 LOCAL req = StoreTask.TaskRequest ();
 
@@ -124,13 +123,8 @@ site() <- GROUP LAST StoreTask.CheckObject o ORDER DESC StoreTask.id(o), o
 who() <- GROUP LAST StoreTask.TaskPerformer p ORDER DESC StoreTask.id(p), p
     WHERE StoreTask.active(p) AND StoreTask.id(p);
 
-site2() <- GROUP LAST StoreTask.CheckObject o2 ORDER DESC StoreTask.id(o2), o2
-    WHERE StoreTask.isSite(o2) AND StoreTask.id(o2) AND NOT o2 = site();
-
 IF NOT site() THEN
     noSite() <- 'В каталоге нет ни одного расположения с координатами — проверять приём не на чем.';
-IF site() AND NOT site2() THEN
-    noSite() <- 'В каталоге одно расположение с координатами — разбор на другую площадку проверять не на чем.';
 
 // --- синтетика: роль на объекте, ответственный, правило приёма ---
 NEW r = StoreTask.ObjectRole {
@@ -310,6 +304,13 @@ NEW q10 = StoreTask.TaskRequest {
     StoreTask.siteCode(q10) <- 'zzzb05';
     StoreTask.processRequest(q10);
 }
+NEW s2 = StoreTask.CheckAsset {
+    StoreTask.assetId(s2) <- 'zzzsrc:zzzsite2';
+    StoreTask.assetName(s2) <- 'ZZZ площадка для разбора';
+    StoreTask.assetLatitude(s2) <- 2.0;
+    StoreTask.assetLongitude(s2) <- 2.0;
+    StoreTask.responsibleData(s2, StoreTask.objectRole('zzzIntakeRole')) <- who();
+}
 NEW q11 = StoreTask.TaskRequest {
     StoreTask.source(q11) <- 'zzzsrc';
     StoreTask.sourceId(q11) <- 'zzz-11';
@@ -334,7 +335,7 @@ NEW q12 = StoreTask.TaskRequest {
 }
 APPLY NESTED LOCAL;
 
-StoreTask.doResolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-10'), site2());
+StoreTask.doResolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-10'), StoreTask.checkAsset('zzzsrc:zzzsite2'));
 keptMapping() <- StoreTask.id(StoreTask.checkObject(StoreTask.siteMapping('zzzsrc', 'zzzb05')));
 keptReason() <- StoreTask.reason(StoreTask.taskRequest('zzzsrc', 'zzz-10'));
 keptTask() <- StoreTask.idTask(StoreTask.taskRequest('zzzsrc', 'zzz-10'));
