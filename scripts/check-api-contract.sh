@@ -12,7 +12,8 @@
 #      ключи и суффиксы ('disputeReason:escapeInnerJSON') должны совпадать один в один.
 #      Сейчас обе берут одно свойство (fillingInfo), сверка ловит, если их снова разведут.
 #      Ключ или ответ вида «свойство(…)», где свойство объявлено как «= JSON FROM …»,
-#      разворачивается в блок этого свойства.
+#      разворачивается в блок этого свойства; «(OVERRIDE свойство(…) …, …)» — в блок первого
+#      (заготовка бланка подменяет шапку заполнения своей, у которой ключей не больше).
 #   2. Поля, варианты и колонки apiTemplates против тех же блоков агрегата: бланк,
 #      засеянный из шаблона офлайн, должен описывать поле так же, как онлайн. Ключи
 #      значений заполнения в шаблоне не нужны — их список в файле исключений (values).
@@ -95,7 +96,7 @@ CLIENT = [
      ['apiExecutionBundle.rows']),
     ('lib/models/fill/ref_candidate.dart', r'factory RefCandidate\.fromJson\b',
      ['apiExecutionBundle.subjects']),
-    ('lib/data/fill_controller.dart', r"for \(final j in \(bundle\?\['subjects'\]",
+    ('lib/data/fill_cache_store.dart', r'static Map<String, List<Map<String, dynamic>>> subjectsByField\(',
      ['apiExecutionBundle.subjects']),
     ('lib/models/task.dart', r'factory Task\.fromJson\b', ['apiTasks']),
     ('lib/models/task.dart', r'static List<String>\? _statusIds\(', ['apiTasks.nextStatuses']),
@@ -216,7 +217,7 @@ def lsf_block(t, i, where):
 
 # именованные JSON-свойства: «имя (параметры) = JSON FROM …;» — {имя: (текст, начало списка)}
 JSON_DECL = re.compile(r'^([A-Za-z_]\w*)\s*\([^)]*\)\s*=\s*JSON\s+FROM\b', re.M)
-JSON_CALL = re.compile(r'\s*\(?\s*([A-Za-z_]\w*)\s*\(')
+JSON_CALL = re.compile(r'\s*\(?\s*(?:OVERRIDE\s+)?([A-Za-z_]\w*)\s*\(')
 json_decls = {}
 json_blocks = {}
 

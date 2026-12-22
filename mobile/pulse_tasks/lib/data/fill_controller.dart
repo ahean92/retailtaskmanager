@@ -125,6 +125,31 @@ class FillController extends ChangeNotifier
   int get missingRequired => fields.where((f) => f.missingRequiredValue).length;
   int get missingEvidence => fields.where((f) => f.needsEvidence).length;
 
+  /// Выполнение уже заведено на сервере: у заготовки бланка (кэш до старта) даты
+  /// заполнения нет.
+  bool get started => summary.date != null;
+
+  /// Чем поле ограничено сейчас: без связи — [FillField.offlineLimit], при связи и в
+  /// просмотре — ничем.
+  OfflineLimit? offlineLimit(FillField f) =>
+      online || viewOnly ? null : f.offlineLimit(started: started);
+
+  /// Поля, которые без связи не заполнить, в порядке бланка, — баннер «заполнятся при
+  /// связи» и его прыжок.
+  List<FillField> get offlineBlockedFields => online || viewOnly
+      ? const []
+      : fields
+          .where((f) => f.blockedOffline(started: started))
+          .toList(growable: false);
+
+  /// Поле не даст завершить без связи: обязательное из тех, что без неё не заполнить,
+  /// или таблица учётной системы с обязательными колонками — её строки придут при
+  /// старте пустыми, и завершение из очереди сервер всё равно отверг бы.
+  bool _holdsFinishOffline(FillField f) =>
+      f.missingRequiredValue ||
+      (offlineLimit(f) == OfflineLimit.rowsPending &&
+          f.columns.any((c) => c.requiredInput));
+
   /// Незаполненные обязательные в порядке бланка — маршрут прыжков после отказа
   /// «Завершить». Предикат тот же, что у первого отказа в finish(), поэтому
   /// маршрут не может привести к полю, за которое отказ не приходит.
@@ -177,9 +202,28 @@ class FillController extends ChangeNotifier
         // и ждала фикса ради значений, которые всё равно не запишутся. Один пустой
         // вызов с замером — у задачи, созданной на телефоне: её засеянный кэш без
         // даты, а старт мог уехать фоном; ответ ниже кладёт кэш уже с датой.
-        final stamp = await stampNow(geo);
-        await api.startExecution(
-            taskId, lat: stamp.lat, lon: stamp.lon, at: stamp.at);
+        //
+        // Точка, отложенная прошлой попыткой без связи (экран открыт, связь
+        // вернулась), — та же: работа началась при открытии, и едет она с давностью,
+        // как из очереди.
+        final deferred = _pendingStart;
+        final stamp = deferred ?? await stampNow(geo);
+        try {
+          await api.startExecution(taskId,
+              lat: stamp.lat, lon: stamp.lon, at: stamp.at, madeAt: deferred?.at);
+          _pendingStart = null;
+        } catch (e) {
+          // Без связи старт в очередь НЕ ложится: открыть бланк — ещё не начать
+          // работу, и в «Не отправлено» не должно появляться операции, которой
+          // человек не совершал. Точка открытия запоминается и уходит в очередь с
+          // первым действием (_queueStart) — как у поручения. Отказ сервера
+          // показывается, а не откладывается; перевыполнение без связи бланк не
+          // начинает (баннер экрана).
+          if (!restart && !(e is ApiException && !e.unavailable)) {
+            _pendingStart = stamp;
+          }
+          rethrow;
+        }
       }
       // Push what the last visit left unsent before reading anything back, so the
       // answers and the score below describe the same state. Reading first would
@@ -208,14 +252,7 @@ class FillController extends ChangeNotifier
             ((bundle?['columns'] as List?) ?? const []).cast<dynamic>();
         final rowsRaw =
             ((bundle?['rows'] as List?) ?? const []).cast<dynamic>();
-        final subjectsRaw = <String, List<Map<String, dynamic>>>{};
-        for (final j in (bundle?['subjects'] as List?) ?? const []) {
-          final m = (j as Map).cast<String, dynamic>();
-          final code = m['fieldCode']?.toString() ?? '';
-          if (code.isNotEmpty) {
-            subjectsRaw.putIfAbsent(code, () => []).add(m);
-          }
-        }
+        final subjectsRaw = FillCacheStore.subjectsByField(bundle?['subjects']);
         summary = FillSummary.fromJson(info);
         // Ответ назвал не тот бланк, что помнит кэш, — сервер завёл новое выполнение
         // (перевыполнение после возврата): снимки прежнего, уехавшие с этого телефона,
@@ -249,12 +286,21 @@ class FillController extends ChangeNotifier
       // отказ сервера — его словами (сеть жива); обрыв связи — про кэш, которого нет;
       // ответ, который бланк не разобрал, — ни то ни другое (loadFailureText)
       error = loadFailureText(failure,
-          offline: 'Нет данных офлайн — откройте задачу один раз при связи');
+          offline: 'Бланк ещё не загружен — откройте чек-лист при связи');
     }
     loading = false;
     // экран мог закрыться, не дождавшись загрузки, — как в syncAll: уведомлять
     // уже некого, а notifyListeners по disposed роняет приложение
     if (!disposed) notifyListeners();
+  }
+
+  /// Связь вернулась при открытом бланке (экран узнаёт об этом от слушателя сети).
+  /// Перечитывается бланк, которому без неё чего-то не хватало: ещё не начатый
+  /// (заготовка из кэша — старт, строки учётной системы, ответы из очереди) или с
+  /// полями, ограниченными без связи, — они оживают без переоткрытия экрана.
+  Future<void> reconnect() async {
+    if (online || loading || disposed) return;
+    if (!started || fields.any((f) => offlineLimit(f) != null)) await load();
   }
 
   /// Возвращает, доказывает ли кэш, что заполнение на сервере уже заведено:
@@ -344,7 +390,23 @@ class FillController extends ChangeNotifier
     pendingCount = await _bodyQueueCount() + lifecycle;
   }
 
+  /// Точка открытия бланка, которому не хватило связи на старт (см. [load]). В
+  /// очередь она ложится с первым действием человека — ответом, строкой, снимком,
+  /// исходом или «Завершить» — и несёт точку и время ОТКРЫТИЯ, когда работа и
+  /// началась (#36838). Ложится раньше самого действия: очередь отправляет старт
+  /// первым, а ответ без выполнения сервер не примет. Экран, закрытый без действия,
+  /// ничего не оставляет в «Не отправлено».
+  ActionStamp? _pendingStart;
+
+  Future<void> _queueStart() async {
+    final s = _pendingStart;
+    if (s == null) return;
+    _pendingStart = null;
+    await db.queues.enqueueStart(taskId, s.at, lat: s.lat, lon: s.lon);
+  }
+
   Future<void> _enqueue(FillField f) async {
+    await _queueStart();
     await db.fill.enqueueField(
       taskId,
       f.code,
@@ -488,6 +550,7 @@ class FillController extends ChangeNotifier
       subjectCode: (code == null || code.trim().isEmpty) ? null : code.trim(),
     );
     f.rows.add(row);
+    await _queueStart();
     await db.fill.enqueueAddRow(taskId, f.code, key,
         subjectId: subjectId,
         subjectName: subjectName,
@@ -503,6 +566,7 @@ class FillController extends ChangeNotifier
   /// синхронизации: удаление живёт очередью, как и всё остальное содержимое бланка.
   Future<void> deleteRow(FillField f, FillRowData row) async {
     f.rows.remove(row);
+    await _queueStart();
     await db.fill.enqueueDeleteRow(taskId, f.code, row.rowKey,
         createdAtIso: DateTime.now().toIso8601String());
     await _refreshPending();
@@ -515,6 +579,7 @@ class FillController extends ChangeNotifier
       FillField f, FillRowData row, FillColumn col, double? v) {
     row.numbers[col.code] = v;
     return _write(() async {
+      await _queueStart();
       await db.fill.enqueueCell(taskId, f.code, row.rowKey, col.code,
           number: v, createdAtIso: DateTime.now().toIso8601String());
       await _refreshPending();
@@ -530,6 +595,7 @@ class FillController extends ChangeNotifier
     final value = (v == null || v.isEmpty) ? null : v;
     row.texts[col.code] = value;
     return _write(() async {
+      await _queueStart();
       await db.fill.enqueueCell(taskId, f.code, row.rowKey, col.code,
           text: value ?? '', createdAtIso: DateTime.now().toIso8601String());
       await _refreshPending();
@@ -553,6 +619,7 @@ class FillController extends ChangeNotifier
 
   Future<void> setResolution(String code) async {
     resolution = code;
+    await _queueStart();
     await db.fill.setResolutionOutbox(
         taskId, code, DateTime.now().toIso8601String());
     await _refreshPending();
@@ -572,6 +639,7 @@ class FillController extends ChangeNotifier
 
   /// Appends a shot — see [FillShots.add].
   Future<void> addPhoto(FillField f, String sourcePath) async {
+    await _queueStart();
     await _shots.add(f, sourcePath);
     await _refreshPending();
     notifyListeners();
@@ -589,6 +657,7 @@ class FillController extends ChangeNotifier
 
   /// Removes every photo of a field — see [FillShots.clear].
   Future<void> clearPhotos(FillField f) async {
+    await _queueStart();
     await _shots.clear(f);
     await _refreshPending();
     notifyListeners();
@@ -872,6 +941,17 @@ class FillController extends ChangeNotifier
     while (_writes.isNotEmpty) {
       await Future.wait([for (final w in _writes) w.catchError((_) {})]);
     }
+    // Поле, которое ждёт связи, — сказать об этом, а не «заполните обязательные»: на
+    // месте человек с ним ничего не сделает
+    final held = [
+      for (final f in offlineBlockedFields)
+        if (_holdsFinishOffline(f)) '«${f.name ?? f.code}»'
+    ];
+    if (held.isNotEmpty) {
+      error = 'Без связи не заполнить: ${held.join(', ')} — завершите при связи';
+      notifyListeners();
+      return false;
+    }
     if (missingRequired > 0) {
       error = 'Заполните обязательные поля ($missingRequired)';
       notifyListeners();
@@ -891,6 +971,8 @@ class FillController extends ChangeNotifier
     // до всякой отправки, и дальше едет с завершением — очередью или прямым вызовом
     // (#36838). После валидаций: отказ «заполните обязательные» GPS не трогает.
     final stamp = await stampNow(geo);
+    // старт, отложенный при открытии без связи, ложится в очередь раньше завершения
+    await _queueStart();
     Future<void> enqueue() =>
         db.queues.enqueueFinish(taskId, stamp.at, lat: stamp.lat, lon: stamp.lon);
     // A task born on this phone whose creation or start is still queued cannot be

@@ -184,6 +184,18 @@ class QueueDao {
 
   /// The queued start whole — the sync needs its lat/lon/createdAt, because they, not
   /// the send moment, are where and when the work actually began (#36838).
+  /// Старт бланка, открытого без связи (FillController): в очередь он ложится с
+  /// первым действием человека и несёт точку и время открытия. Уже лежащий старт
+  /// не заменяется — работа началась при первом открытии.
+  Future<void> enqueueStart(String taskId, String createdAtIso,
+      {double? lat, double? lon}) async {
+    await _db.insert(
+      'start_outbox',
+      {'taskId': taskId, 'createdAt': createdAtIso, 'lat': lat, 'lon': lon},
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+  }
+
   Future<Map<String, Object?>?> getStartEntry(String taskId) async {
     final rows = await _db
         .query('start_outbox', where: 'taskId = ?', whereArgs: [taskId]);

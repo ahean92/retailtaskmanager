@@ -65,14 +65,15 @@ class FillDao {
 
   /// Завести строку кэша, только если её ещё нет (INSERT OR IGNORE): карточка
   /// задачи заводит её по ответу уже заведённого выполнения, без кандидатов,
-  /// которых не читала. Строку, которую тем временем завёл бланк (с
-  /// кандидатами), это не перезаписывает — REPLACE стёр бы офлайн-справочник.
+  /// которых не читала, префетч — заготовкой бланка с кандидатами. Строку, которую
+  /// тем временем завёл бланк, это не перезаписывает — REPLACE стёр бы его ответ.
   Future<void> insertFillCacheIfAbsent(String taskId,
       {required String fieldsJson,
       required String optionsJson,
       required String infoJson,
       required String columnsJson,
       required String rowsJson,
+      String subjectsJson = '{}',
       required String fetchedAtIso}) async {
     await _db.insert(
       'fill_cache',
@@ -83,6 +84,7 @@ class FillDao {
         'infoJson': infoJson,
         'columnsJson': columnsJson,
         'rowsJson': rowsJson,
+        'subjectsJson': subjectsJson,
         'fetchedAt': fetchedAtIso,
       },
       conflictAlgorithm: ConflictAlgorithm.ignore,

@@ -64,6 +64,24 @@ class FillShot {
   bool get canDelete => serverIndex != null || (localIdx != null && !uploaded);
 }
 
+/// Чем поле бланка ограничено без связи ([FillField.offlineLimit]).
+enum OfflineLimit {
+  /// Справочник поля не уместился в кэш телефона, а свободного ввода нет: выбрать
+  /// значение можно только при связи.
+  needsNetwork,
+
+  /// Строки таблицы собирает учётная система при старте выполнения, а его ещё нет:
+  /// строки появятся при связи.
+  rowsPending,
+
+  /// Позицию в таблицу выбирают из справочника, не уместившегося в кэш, а свободного
+  /// ввода нет: добавить её можно при связи, стоящие строки заполняются.
+  addNeedsNetwork,
+
+  /// Справочник без связи неполон, но поле разрешает записать значение текстом.
+  freeTextOnly,
+}
+
 /// Тип поля бланка — единственное место, где строка сервера становится значением.
 /// Неизвестный тип читается как [text]: сервер новее приложения может прислать поле,
 /// которого эта сборка не знает, и показать его текстом честнее, чем уронить бланк.
@@ -140,6 +158,12 @@ class FillField {
   /// Свободный ввод предмета текстом — настройка поля («Ознакомлен» подписывает и
   /// тот, кого в справочнике нет).
   final bool allowFreeSubject;
+
+  /// Кандидаты канала [refKind] не уместились в предзагрузку, и сервер их не прислал
+  /// вовсе: без связи выбрать из справочника нечего — только свободный ввод, если он
+  /// разрешён ([allowFreeSubject]). Старый сервер ключа не шлёт — тогда false, и кэш
+  /// кандидатов считается полным, как прежде.
+  final bool subjectsCut;
 
   /// Табличное поле разрешает добавлять строки (#36943). Без него кнопки «+ позиция»
   /// нет вовсе: состав строк задан шаблоном или хостом, и трогать его нельзя. Старый
@@ -220,6 +244,7 @@ class FillField {
     this.weight = 1,
     this.refKind,
     this.allowFreeSubject = false,
+    this.subjectsCut = false,
     this.allowManual = false,
     this.rowSource,
     this.maxLen,
@@ -266,6 +291,7 @@ class FillField {
         weight: jsonNum(j['weight']) ?? 1,
         refKind: j['refKind']?.toString(),
         allowFreeSubject: j['allowFreeSubject'] == true,
+        subjectsCut: j['subjectsCut'] == true,
         allowManual: j['allowManual'] == true,
         rowSource: jsonStr(j['rowSource']),
         maxLen: jsonInt(j['maxLen']),
@@ -324,6 +350,32 @@ class FillField {
   /// Поле держит завершение: обязательное без ответа или таблица с пустой обязательной
   /// ячейкой. Один предикат на счётчик, маршрут прыжков и отказ «Завершить».
   bool get missingRequiredValue => (required && !answered) || tableIncomplete;
+
+  /// Чем поле ограничено, когда связи нет; null — ничем. [started] — выполнение уже
+  /// заведено: в заготовке бланка (до старта) строк учётной системы ещё нет.
+  OfflineLimit? offlineLimit({required bool started}) {
+    if (kind == FillFieldType.table) {
+      if (rowSource == 'host' && !started) return OfflineLimit.rowsPending;
+      if (!allowManual || !subjectsCut) return null;
+      return allowFreeSubject
+          ? OfflineLimit.freeTextOnly
+          : OfflineLimit.addNeedsNetwork;
+    }
+    if (kind != FillFieldType.objectref || !subjectsCut) return null;
+    return allowFreeSubject
+        ? OfflineLimit.freeTextOnly
+        : OfflineLimit.needsNetwork;
+  }
+
+  /// Без связи поле не заполнить: значение не из чего выбрать, строк ещё нет или
+  /// добавить их не из чего. Уже отвеченное ссылкой поле заполнено — его не держит.
+  bool blockedOffline({required bool started}) =>
+      switch (offlineLimit(started: started)) {
+        OfflineLimit.needsNetwork => !answered,
+        OfflineLimit.rowsPending => true,
+        OfflineLimit.addNeedsNetwork => rows.isEmpty,
+        _ => false,
+      };
 
   /// A table is answered once any editable (non-readonly) cell has a value.
   bool get tableAnswered {

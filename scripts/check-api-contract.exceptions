@@ -6,6 +6,9 @@ values apiTemplates.fields optionCode number text bool date refId ref comment
 values apiTemplates.fields photoCount photoIndexes nonconformity needsEvidence
 values apiTemplates.fields itemScore itemMax prevNonconformity
 values apiTemplates.columns total
+# Неполнота справочника — свойство кандидатов, а шаблон пресета их не возит вовсе:
+# засеянный им бланк получит кандидатов и признак с первым открытием при связи.
+values apiTemplates.fields subjectsCut
 
 # --- absent: клиент читает, этот блок не шлёт — так задумано.
 # Кандидаты в агрегате — без доступности и без признака точного совпадения: их даёт

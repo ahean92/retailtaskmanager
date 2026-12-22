@@ -1,0 +1,140 @@
+// ===== Заготовка бланка для работы без связи: apiExecutionBundle blank=1, subjectsCut =====
+//   curl -u admin: -H "Content-Type: text/plain; charset=utf-8" \
+//        --data-binary @scripts/tests/offline_blank_check.lsf http://localhost:7681/eval/action
+//
+// Шаблон ZZZOB: текст, поле-ссылка канала 'item' и таблица со строками шаблона. Две задачи
+// на одном объекте: t0 с завершённой проверкой, t1 — ещё не начата.
+//   B1 без blank ответ прежний — «выполнения нет»: полей нет;
+//   B2 blank=1 — поля, колонки и строки шаблона с теми rowKey, что даст им старт; шапка без
+//      даты заполнения, с объектом и прошлой проверкой t0; выполнение при этом не заводится;
+//   B3 прошлая проверка ещё не начатой задачи — apiExecutionInfo prev=1 отдаёт проверку t0;
+//   B4 канал уместился в 500 — кандидаты в subjects, признака subjectsCut нет;
+//   B5 канал больше 500 — у поля subjectsCut, кандидатов канала в subjects нет;
+//   B6 старт заводит строки с теми же rowKey, что были в заготовке.
+// Ответ — ok / checks / failures. Шаблон, объект и задачи ZZZOB применяются (семейство
+// шаблона, номер задачи и дата выполнения ставятся событиями при APPLY) и остаются в базе;
+// B4 ждёт в канале 'item' не больше 500 позиций. Поэтому прогон — на новой базе
+// (run-62-host.ps1), как ticket37637_check.
+
+LOCAL NESTED fails = STRING ();
+LOCAL NESTED n = INTEGER ();
+LOCAL NESTED out = TEXT ();
+LOCAL NESTED blk = TEXT ();
+LOCAL NESTED tpl = StoreTask.Template ();
+LOCAL NESTED fRef = StoreTask.Field ();
+LOCAL NESTED fTbl = StoreTask.Field ();
+LOCAL NESTED tr1 = StoreTask.TemplateRow ();
+LOCAL NESTED ca = StoreTask.CheckAsset ();
+LOCAL NESTED t0 = StoreTask.Task ();
+LOCAL NESTED t1 = StoreTask.Task ();
+LOCAL NESTED tid = STRING[50] ();
+
+// нумератор ST-номеров живёт в loadDefaultData; без него задача рождается без id
+DefaultData.loadDefaultData();
+APPLY NESTED LOCAL;
+n() <- 0;
+
+NEW x = StoreTask.Template {
+    tpl() <- x; StoreTask.code(x) <- 'ZZZOB'; StoreTask.name(x) <- 'ZZZOB заготовка';
+    NEW sc = StoreTask.Section {
+        StoreTask.template(sc) <- x; StoreTask.name(sc) <- 'ZZZOB раздел';
+        NEW f = StoreTask.Field { StoreTask.section(f) <- sc; StoreTask.code(f) <- 'q1'; StoreTask.name(f) <- 'ZZZOB текст';
+            StoreTask.type(f) <- StoreTask.FieldType.text; }
+        NEW f = StoreTask.Field { fRef() <- f; StoreTask.section(f) <- sc; StoreTask.code(f) <- 'r1'; StoreTask.name(f) <- 'ZZZOB товар';
+            StoreTask.type(f) <- StoreTask.FieldType.objectref; StoreTask.subjectKind(f) <- 'item'; }
+        NEW f = StoreTask.Field { fTbl() <- f; StoreTask.section(f) <- sc; StoreTask.code(f) <- 'tb'; StoreTask.name(f) <- 'ZZZOB таблица';
+            StoreTask.type(f) <- StoreTask.FieldType.table; StoreTask.rowSource(f) <- 'template'; }
+    }
+}
+NEW c = StoreTask.Column { StoreTask.tableField(c) <- fTbl(); StoreTask.code(c) <- 'qty'; StoreTask.name(c) <- 'Кол-во'; StoreTask.type(c) <- StoreTask.FieldType.number; }
+NEW r = StoreTask.TemplateRow { tr1() <- r; StoreTask.tableField(r) <- fTbl(); StoreTask.subjectName(r) <- 'ZZZOB полка 1'; }
+NEW r = StoreTask.TemplateRow { StoreTask.tableField(r) <- fTbl(); StoreTask.subjectName(r) <- 'ZZZOB полка 2'; }
+NEW a = StoreTask.CheckAsset { ca() <- a; StoreTask.assetId(a) <- 'ZZZOB'; StoreTask.assetName(a) <- 'ZZZOB объект'; }
+NEW k = StoreTask.Task {
+    t0() <- k; StoreTask.checkObject(k) <- ca(); StoreTask.type(k) <- StoreTask.taskType('checklist');
+    StoreTask.template(k) <- tpl(); StoreTask.name(k) <- 'ZZZOB прошлая';
+    StoreTask.assignedTo(k) <- StoreTask.currentPerformer();
+}
+NEW z = StoreTask.Filling {
+    StoreTask.task(z) <- t0(); StoreTask.template(z) <- tpl();
+    StoreTask.state(z) <- StoreTask.ExecutionState.finished;
+}
+NEW k = StoreTask.Task {
+    t1() <- k; StoreTask.checkObject(k) <- ca(); StoreTask.type(k) <- StoreTask.taskType('checklist');
+    StoreTask.template(k) <- tpl(); StoreTask.name(k) <- 'ZZZOB новая';
+    StoreTask.assignedTo(k) <- StoreTask.currentPerformer();
+}
+// три позиции канала — он уместится в предзагрузку
+FOR iterate(INTEGER i, 1, 3) NEW s = StoreTask.SubjectItem DO {
+    StoreTask.itemId(s) <- 'ZZZOB-' + STRING(i); StoreTask.itemName(s) <- 'ZZZOB позиция ' + STRING(i);
+}
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'посев: ' + (OVERRIDE System.applyMessage(), '?');
+tid() <- STRING[50](StoreTask.id(t1()));
+
+// ---------- B1. без blank — как раньше ----------
+StoreTask.apiExecutionBundle(tid(), NULL, NULL, NULL, NULL);
+Utils.fileToString(System.exportFile(), 'UTF-8'); out() <- Utils.resultString();
+n() <- n() + 1;
+IF out() LIKE '%"code":"q1"%' THEN
+    fails() <- CONCAT '\n', fails(), 'B1.без blank отдан бланк задачи, у которой выполнения нет';
+
+// ---------- B2. заготовка ----------
+StoreTask.apiExecutionBundle(tid(), NULL, NULL, '1', '1');
+Utils.fileToString(System.exportFile(), 'UTF-8'); out() <- Utils.resultString();
+blk() <- Utils.getWord(Utils.getWord(out(), '"fields":[', 2), '"options":[', 1);
+n() <- n() + 1;
+IF NOT (blk() LIKE '%"code":"q1"%' AND blk() LIKE '%"code":"r1"%' AND blk() LIKE '%"code":"tb"%') THEN
+    fails() <- CONCAT '\n', fails(), 'B2.в заготовке не все поля шаблона: ' + (OVERRIDE blk(), 'NULL');
+blk() <- Utils.getWord(Utils.getWord(out(), '"info":', 2), '"fields":[', 1);
+n() <- n() + 1;
+IF blk() LIKE '%"date"%' OR NOT blk() LIKE '%ZZZOB объект%' OR NOT blk() LIKE '%"prevDate"%' THEN
+    fails() <- CONCAT '\n', fails(), 'B2.шапка заготовки: ждали без даты, с объектом и прошлой проверкой — ' + (OVERRIDE blk(), 'NULL');
+blk() <- Utils.getWord(Utils.getWord(out(), '"rows":[', 2), '"subjects":[', 1);
+n() <- n() + 1;
+IF NOT (blk() LIKE '%"rowKey":"' + StoreTask.rowKey(tr1()) + '"%' AND blk() LIKE '%ZZZOB полка 2%' AND blk() LIKE '%"colCode":"qty"%') THEN
+    fails() <- CONCAT '\n', fails(), 'B2.строки шаблона: ' + (OVERRIDE blk(), 'NULL');
+n() <- n() + 1;
+IF StoreTask.fillingTask(t1()) THEN
+    fails() <- CONCAT '\n', fails(), 'B2.заготовка завела выполнение';
+
+// ---------- B3. прошлая проверка не начатой задачи ----------
+StoreTask.apiExecutionInfo(tid(), '1', NULL);
+Utils.fileToString(System.exportFile(), 'UTF-8'); out() <- Utils.resultString();
+n() <- n() + 1;
+IF NOT out() LIKE '%"finished":true%' THEN
+    fails() <- CONCAT '\n', fails(), 'B3.прошлая проверка задачи без выполнения: ' + (OVERRIDE out(), 'NULL');
+
+// ---------- B4. канал уместился ----------
+StoreTask.apiExecutionBundle(tid(), NULL, NULL, '1', '1');
+Utils.fileToString(System.exportFile(), 'UTF-8'); out() <- Utils.resultString();
+n() <- n() + 1;
+IF out() LIKE '%"subjectsCut"%' OR NOT Utils.getWord(out(), '"subjects":[', 2) LIKE '%ZZZOB позиция 1%' THEN
+    fails() <- CONCAT '\n', fails(), 'B4.малый канал: ждали кандидатов без subjectsCut';
+
+// ---------- B5. канал больше 500 (в сессии, без APPLY) ----------
+FOR iterate(INTEGER i, 4, 503) NEW s = StoreTask.SubjectItem DO {
+    StoreTask.itemId(s) <- 'ZZZOB-' + STRING(i); StoreTask.itemName(s) <- 'ZZZOB позиция ' + STRING(i);
+}
+StoreTask.apiExecutionBundle(tid(), NULL, NULL, '1', '1');
+Utils.fileToString(System.exportFile(), 'UTF-8'); out() <- Utils.resultString();
+blk() <- Utils.getWord(Utils.getWord(out(), '"fields":[', 2), '"options":[', 1);
+n() <- n() + 1;
+IF NOT blk() LIKE '%"subjectsCut":true%' THEN
+    fails() <- CONCAT '\n', fails(), 'B5.большой канал: у поля нет subjectsCut';
+n() <- n() + 1;
+IF Utils.getWord(out(), '"subjects":[', 2) LIKE '%ZZZOB позиция%' THEN
+    fails() <- CONCAT '\n', fails(), 'B5.большой канал: кандидаты отданы обрезанными';
+CANCEL NESTED LOCAL;
+
+// ---------- B6. старт — те же rowKey ----------
+// строки шаблона заводит событие на создание заполнения — оно срабатывает при APPLY
+StoreTask.startExecution(t1());
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT (GROUP SUM 1 IF StoreTask.filling(StoreTask.FillRow r) = StoreTask.fillingTask(t1())
+        AND StoreTask.rowKey(r) = StoreTask.rowKey(tr1())) = 1 THEN
+    fails() <- CONCAT '\n', fails(), 'B6.старт завёл строки с другими rowKey, чем в заготовке';
+
+EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails();
+CANCEL NESTED LOCAL;

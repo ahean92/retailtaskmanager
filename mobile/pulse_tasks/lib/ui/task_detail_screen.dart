@@ -504,10 +504,12 @@ class _TaskDetailScreenState extends State<TaskDetailScreen>
     if (!readOnly && t.opensFill) {
       final section = _form?.nextSection;
       return (
-        label: section != null
+        // «Продолжить» — когда уже что-то отвечено: бланк в кэше бывает и у ещё не
+        // начатой задачи (заготовка для работы без связи)
+        label: section != null && _form!.answered > 0
             ? 'Продолжить: $section'
             // всё заполнено — осталось проверить и завершить, а не «заполнить»
-            : (_formFields.isNotEmpty
+            : (_formFields.isNotEmpty && section == null
                 ? 'Проверить и завершить'
                 : _fillLabel(t.typeId)),
         onTap: away

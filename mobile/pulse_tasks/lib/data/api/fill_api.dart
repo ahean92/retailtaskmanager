@@ -97,11 +97,20 @@ extension FillApi on ApiClient {
   /// subjects — плоский список с fieldCode (как rows), группирует вызывающий. Поиск
   /// по запросу и «показать все» — по-прежнему [fetchRowSubjects]: это разговоры со
   /// справочником, а не часть снимка.
+  ///
+  /// [blank] — по задаче, у которой выполнения ещё нет, вместо ответа «выполнения нет»
+  /// прислать заготовку: бланк её шаблона без значений и без даты заполнения. Её
+  /// кладёт в кэш префетч, чтобы чек-лист открывался и без связи. Старый сервер
+  /// параметр не знает и отвечает как без него.
   Future<Map<String, dynamic>?> fetchExecutionBundle(String? taskId,
-      {bool prev = false, String? objectId, bool subjects = false}) async {
+      {bool prev = false,
+      String? objectId,
+      bool subjects = false,
+      bool blank = false}) async {
     final r = await get(exec('apiExecutionBundle', {
       ..._fillAddress(taskId, prev: prev, objectId: objectId),
       if (subjects) 'subjects': '1',
+      if (blank) 'blank': '1',
     }));
     final list = decodeList(r.bodyBytes);
     return list.isEmpty ? null : list.first;

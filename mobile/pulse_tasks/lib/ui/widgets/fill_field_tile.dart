@@ -9,6 +9,31 @@ import 'fill/photo_field.dart';
 
 export 'fill/field_editor.dart' show FieldActions;
 
+/// «нужна связь» — пометка поля, которое без связи не заполнить: серым облаком, как
+/// пометки FieldBadge, а не тревогой — человек тут ничего не упустил.
+class _NeedsNetworkBadge extends StatelessWidget {
+  const _NeedsNetworkBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+      decoration: BoxDecoration(
+        color: Wms.muted.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.cloud_off, size: 12, color: Wms.muted),
+          const SizedBox(width: 4),
+          Text('нужна связь', style: TextStyle(fontSize: 11, color: Wms.muted)),
+        ],
+      ),
+    );
+  }
+}
+
 /// Renders one generic field by its [FillField.kind] and reports edits through
 /// typed callbacks. Evidence (comment/photo) is revealed on a non-conformity.
 ///
@@ -43,6 +68,11 @@ class FillFieldTile extends StatefulWidget {
   /// Просмотр плитки не подсвечивает вовсе.
   final bool flash;
 
+  /// Чем поле ограничено без связи (FillController.offlineLimit); null — ничем. Поле,
+  /// которое без связи не заполнить, показывает значение и пометку «нужна связь»
+  /// вместо контрола; неполный справочник со свободным вводом — подпись под ним.
+  final OfflineLimit? offline;
+
   bool get readOnly => actions.readOnly;
 
   const FillFieldTile({
@@ -52,6 +82,7 @@ class FillFieldTile extends StatefulWidget {
     this.onComment,
     this.onOpenPast,
     this.flash = false,
+    this.offline,
   });
 
   @override
@@ -92,7 +123,9 @@ class _FillFieldTileState extends State<FillFieldTile> {
             widget.actions.onRemovePhoto != null &&
             widget.actions.onDeleteShot != null &&
             widget.actions.onCell != null &&
-            widget.actions.onAddRow != null &&
+            // без связи позицию из большого справочника не выбрать — кнопки нет
+            (widget.actions.onAddRow != null ||
+                widget.offline == OfflineLimit.addNeedsNetwork) &&
             widget.actions.onDeleteRow != null &&
             widget.actions.onRowSubjectSearch != null &&
             widget.actions.onRef != null &&
@@ -160,6 +193,10 @@ class _FillFieldTileState extends State<FillFieldTile> {
     // а здесь рамка — сигнал «это уйдёт в несоответствие», не стиль). Цель
     // прыжка по обязательным — та же рамка, но красным: это «суда», не «тревога».
     final pointed = widget.flash && !bad;
+    final offline = widget.readOnly ? null : widget.offline;
+    // контрола нет вовсе: значение выбирать не из чего, строк ещё нет
+    final noInput = offline == OfflineLimit.needsNetwork ||
+        offline == OfflineLimit.rowsPending;
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       padding: const EdgeInsets.all(16),
@@ -181,6 +218,9 @@ class _FillFieldTileState extends State<FillFieldTile> {
               if (!widget.readOnly && f.required)
                 FieldBadge('обязательное', Wms.primary),
               if (f.critical) FieldBadge('критичное', Wms.warn),
+              if (noInput ||
+                  (offline == OfflineLimit.addNeedsNetwork && f.rows.isEmpty))
+                const _NeedsNetworkBadge(),
               if (widget.readOnly && bad) FieldBadge('замечание', Wms.warn),
               // «Всегда»-режим (цеховые разделы): свидетельство обязательно при любом
               // ответе — бейдж виден до ответа, а не только на несоответствии
@@ -240,7 +280,12 @@ class _FillFieldTileState extends State<FillFieldTile> {
               Text(f.comment!, style: const TextStyle(fontSize: 14)),
             ],
           ] else ...[
-            editorFor(f).input(context, f, actions),
+            if (!noInput)
+              editorFor(f).input(context, f, actions)
+            else if (f.answered)
+              editorFor(f).value(context, f, actions),
+            if (offline != null)
+              _offlineNote(offline, first: noInput && !f.answered),
             if (bad) ...[
               const SizedBox(height: 10),
               Text(_evidenceHint(f),
@@ -339,6 +384,32 @@ class _FillFieldTileState extends State<FillFieldTile> {
         FocusScope.of(context).unfocus();
         _commitComment();
       },
+    );
+  }
+
+  /// Подпись о том, чего поле лишено без связи. [first] — она на месте контрола, а
+  /// не под ним.
+  Widget _offlineNote(OfflineLimit limit, {required bool first}) {
+    final text = switch (limit) {
+      OfflineLimit.needsNetwork =>
+        'Справочник большой — выбрать из него можно при связи',
+      OfflineLimit.rowsPending => 'Строки появятся при связи',
+      OfflineLimit.addNeedsNetwork => 'Добавить позицию можно при связи',
+      OfflineLimit.freeTextOnly =>
+        'Справочник без связи неполный — можно записать текстом',
+    };
+    return Padding(
+      padding: EdgeInsets.only(top: first ? 0 : 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.cloud_off, size: 16, color: Wms.muted),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(text, style: TextStyle(fontSize: 13, color: Wms.muted)),
+          ),
+        ],
+      ),
     );
   }
 

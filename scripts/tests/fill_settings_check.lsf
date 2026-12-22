@@ -233,7 +233,7 @@ IF StoreTask.tableIncomplete(e(), fTbl()) THEN
 // Агрегат открытия — ответ, которым телефон получает бланк. Блоки режутся по ключам верхнего
 // уровня (их порядок задан ручкой): «required» есть и у полей, а порядок ключей внутри
 // вложенных объектов на 6.2 от запуска к запуску разный, поэтому ищем внутри своего блока.
-StoreTask.apiExecutionBundle(tid(), NULL, NULL, NULL);
+StoreTask.apiExecutionBundle(tid(), NULL, NULL, NULL, NULL);
 Utils.fileToString(System.exportFile(), 'UTF-8'); out() <- Utils.resultString();
 blk() <- Utils.getWord(Utils.getWord(out(), '"fields":[', 2), '"options":[', 1);
 n() <- n() + 1;

@@ -7,9 +7,11 @@ MODULE FillReadApi;
 // id(RefValue); Template — Section/resolutionRequired; Resolution — code(Resolution), код
 // исхода для телефона; Execution — nameState/finished/nameExecutor; TaskPerformer —
 // id(TaskPerformer) для executorId в apiExecutionInfo (#37349); StoreTaskCore —
-// nameObject (транзитивному REQUIRE не доверять)
+// nameObject, opened, taskByAnyId; FormTask — template/nameTemplate(Task) и TemplateRow — строки
+// шаблона для заготовки бланка (транзитивному REQUIRE не доверять)
 REQUIRE FillApiCommon, ApiCommon, Filling, Field, FillOption, Column, ColumnCalc, FillRow, HostRow,
-        RefValue, Template, Resolution, Execution, TaskPerformer, StoreTaskCore, FillingSignature;
+        RefValue, Template, Resolution, Execution, TaskPerformer, StoreTaskCore, FillingSignature,
+        FormTask, TemplateRow;
 
 NAMESPACE StoreTask;
 
@@ -90,6 +92,47 @@ apiExecutionInfo (STRING[50] id, STRING[10] prev, ISTRING[30] objectId) {
     EXPORT FROM fillingInfo(readFilling());
 } @@api;
 
+// --- заготовка бланка: выполнения ещё нет ---
+// Телефон, работающий с бланком без связи, просит её параметром blank=1 — при синхронизации
+// и с карточки задачи: поля, варианты, колонки и строки шаблона задачи без значений. Шаблон
+// — template(t), та самая редакция, по которой заведёт заполнение старт
+// (FormTask.startExecution). Даты в шапке нет намеренно: по ней телефон отличает начатое
+// выполнение от заготовки и стартует при открытии бланка, а без связи кладёт старт в очередь
+// с первым ответом. Строки шаблона (rowSource 'template') идут с теми же rowKey, что даст им
+// expandTemplateRows, — ответы, набранные без связи, лягут в настоящие строки. Строк
+// учётной системы (rowSource 'host') в заготовке нет: их собирает хост при старте.
+// Без blank ответ прежний — «выполнения нет»: старый телефон слал бы ответы заготовки в
+// выполнение, которого никто не начал.
+blankTask = DATA LOCAL Task ();
+blankInfo (Task t) = JSON FROM
+    object = nameObject(t),
+    template = nameTemplate(t),
+    resolutionRequired = resolutionRequired(template(t)),
+    total = (GROUP SUM 1 IF template(Field f) = template(t)),
+    prevDate = dateTime(prevFillingBeforeStart(t)),
+    prevPercent = percent(prevFillingBeforeStart(t)),
+    prevRemarks = countNonconformity(prevFillingBeforeStart(t));
+
+// Состав агрегата: у заполнения — его состав (inFilling: у завершённого — записанный), у
+// заготовки — поля шаблона задачи.
+inBundle (Field f) = IF readFilling() THEN inFilling(readFilling(), f)
+                     ELSE (TRUE IF template(f) = template(blankTask()));
+
+// Канал, кандидаты которого не уместились в потолок предзагрузки, — у телефона он был бы
+// неполным, и поиск без связи отвечал бы «ничего не найдено» там, где позиция есть. Кандидатов
+// такого канала агрегат не отдаёт вовсе, а поле помечает subjectsCut: без связи телефон
+// предлагает свободный ввод, если поле его разрешает, иначе ждёт сети. Признак — TRUE или
+// ничего: у BOOLEAN в JSON нет «ложно», а отсутствие ключа у полного канала и у старого
+// сервера значит одно — кэш честный.
+subjectsCut = DATA LOCAL BOOLEAN (STRING[30]);
+pickSubjects (STRING[30] k) {
+    pickFirstSubjects(k, 501);
+    IF (GROUP SUM 1 IF pickedSubject(RefValue v) AND kind(v) = k) > 500 THEN {
+        subjectsCut(k) <- TRUE;
+        pickedSubject(RefValue v) <- NULL WHERE pickedSubject(v) AND kind(v) = k;
+    }
+}
+
 // --- весь бланк одним запросом: агрегат интерактивного открытия ---
 // Пять чтений друг за другом и погоня кандидатов поля за полем складываются здесь в
 // один круг: телефон платит один RTT и одну серверную преамбулу вместо шести, и все
@@ -98,25 +141,35 @@ apiExecutionInfo (STRING[50] id, STRING[10] prev, ISTRING[30] objectId) {
 // колонок и строк больше нет: телефон с 16.10.2026 открывает бланк только агрегатом.
 // subjects — плоский список с fieldCode (как rows), клиент группирует сам; сам список —
 // БЕЗ доступности (#37637): эшелон в WHERE разворачивался у ERP-хоста в прайсы и остатки
-// по всему каталогу, колонка available — в тот же расчёт. Вместо эшелона — первые 500
-// кандидатов канала по алфавиту (RefValue.pickFirstSubjects); доступность телефон берёт у
+// по всему каталогу, колонка available — в тот же расчёт. Вместо эшелона — кандидаты канала
+// целиком, если их не больше 500 (pickSubjects; больше — канал помечается subjectsCut и не
+// отдаётся); доступность телефон берёт у
 // поиска apiRowSubjects и у offSystem уже добавленных строк. subjects=1 включает
 // блок: без флага его нет, потому что прогрессивный блок в карточке задачи и просмотр
 // прошлой проверки пикеры не показывают и тащить каталог вслед за ними незачем.
 // Поиск по запросу и «показать все» остаются за apiRowSubjects — это разговоры со
 // справочником, а не часть снимка. Из ручек-частей осталась apiExecutionInfo — лёгкая
 // проверка свежести у префетча прошлых проверок.
-apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING[10] subjects) {
+apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING[10] subjects,
+                    STRING[10] blank) {
     resolveRead(id, prev, objectId);
     IF readDenied() THEN RETURN;
+    // локали ручки — с чистого листа: в одной сессии (проверки через eval) её зовут не раз
+    blankTask() <- NULL;
+    subjectsCut(STRING[30] k) <- NULL;
+    // заготовка — только по задаче без выполнения: открытой и с шаблоном
+    IF blank = '1' AND readByTask() AND NOT readFilling() THEN
+        blankTask() <- taskByAnyId(id) IF opened(taskByAnyId(id)) AND template(taskByAnyId(id));
     LOCAL aSubjects = BOOLEAN ();
     aSubjects() <- subjects = '1';
-    // кандидаты — заранее, по каналу каждого поля-ссылки бланка: первые 500 по алфавиту
+    // кандидаты — заранее, по каналу каждого поля-ссылки бланка: канал целиком, если влез
     IF aSubjects() THEN
-        FOR inFilling(readFilling(), Field sf) AND refKind(sf) DO
-            pickFirstSubjects(refKind(sf), 500);
+        FOR inBundle(Field sf) AND refKind(sf) DO
+            pickSubjects(refKind(sf));
     EXPORT JSON FROM
-        info = fillingInfo(readFilling()),
+        // у заготовки — её шапка: fillingInfo без заполнения не пуст (вердикт по
+        // умолчанию), и без заготовки ответ остаётся прежним
+        info = (OVERRIDE fillingInfo(readFilling()) IF NOT blankTask(), blankInfo(blankTask())),
         fields = (JSON FROM
             sectionIndex = sectionIndex(Field it),
             section = nameSection(it),
@@ -150,6 +203,8 @@ apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING
             // ограничивает ввод и не даёт добавить повтор позиции
             maxLen = maxLen(it),
             uniqueSubject = (TRUE IF uniqueSubject(it)),
+            // справочник поля телефону неполон — без связи из него не выбрать (pickSubjects)
+            subjectsCut = (TRUE IF subjectsCut(refKind(it))),
             optionCode = code(optionValue(readFilling(), it)),
             number = numberValue(readFilling(), it),
             text = textValue(readFilling(), it),
@@ -184,8 +239,8 @@ apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING
             // в прошлой редакции чек-листа это другой объект поля (#37174)
             prevNonconformity = (TRUE IF prevNonconformity(readFilling(), it))
             // состав проверки, а не текущий шаблон: поле, добавленное после завершения, в
-            // просмотре проведённой проверки не появляется
-            WHERE inFilling(readFilling(), it)
+            // просмотре проведённой проверки не появляется (inBundle)
+            WHERE inBundle(it)
             ORDER sectionIndex(it), index(it), it),
         options = (JSON FROM
             fieldCode = code(Field it),
@@ -194,7 +249,7 @@ apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING
             score = score(o),
             nonconformity = nonconformity(o),
             notApplicable = notApplicable(o)
-            WHERE inFilling(readFilling(), it) AND optionSet(o) = optionSet(it)
+            WHERE inBundle(it) AND optionSet(o) = optionSet(it)
             ORDER code(it), it, index(o), o),
         columns = (JSON FROM
             fieldCode = code(tableField(Column c)),
@@ -219,8 +274,9 @@ apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING
             totalMode = totalMode(c),
             total = columnTotal(readFilling(), c),
             colIndex = index(c)
-            WHERE inFilling(readFilling(), tableField(c))),
-        rows = (JSON FROM
+            WHERE inBundle(tableField(c))),
+        // строки заполнения, а у заготовки — строки шаблона пустыми ячейками
+        rows = IF readFilling() THEN (JSON FROM
             fieldCode = code(tableField(FillRow r)),
             rowIndex = index(r),
             rowKey = rowKey(r),
@@ -245,14 +301,23 @@ apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING
             optionName = name(cellOption(r, c)),
             bool = cellBool(r, c),
             date = cellDate(r, c)
-            WHERE filling(r) = readFilling() AND tableField(c) = tableField(r)),
+            WHERE filling(r) = readFilling() AND tableField(c) = tableField(r))
+            ELSE (JSON FROM
+            fieldCode = code(tableField(TemplateRow tr)),
+            rowIndex = index(tr),
+            rowKey = rowKey(tr),
+            subjectId = id(subject(tr)),
+            subject = name(tr),
+            colCode = code(Column c)
+            WHERE template(tableField(tr)) = template(blankTask())
+              AND rowSource(tableField(tr)) = 'template' AND tableField(c) = tableField(tr)),
         subjects = (JSON FROM
             fieldCode = code(Field sf),
             subjectId = id(RefValue v),
             name = name(v),
             kind = kind(v),
             barcodes = barcodes(v)
-            WHERE aSubjects() AND inFilling(readFilling(), sf) AND refKind(sf)
+            WHERE aSubjects() AND inBundle(sf) AND refKind(sf)
               AND kind(v) = refKind(sf)
               // потолок предзагрузки: без него канал 'item' на ERP-хосте — весь каталог
               // (#37637); доступность здесь не считается — см. комментарий над блоком

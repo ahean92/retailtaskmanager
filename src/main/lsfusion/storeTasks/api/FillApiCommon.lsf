@@ -11,8 +11,11 @@ MODULE FillApiCommon;
 // (объектный режим только с правом роли); StoreTaskTextUtils — dateTimeText
 // в отказе «кто заполняет» (#37349) (транзитивному REQUIRE не доверять)
 // StoreTaskRefusal — refuse: отказ по существу кодом 422 вместо 500
+// Template — family (семейство редакций); FormTask — template(Task) для прошлой проверки задачи
+// без выполнения
 REQUIRE ApiCommon, Filling, Execution, FillRow, Field, Column, Resolution, StoreTaskCore, CheckObject,
-        TaskPerformer, StoreTaskAccess, StoreTaskRights, StoreTaskTextUtils, StoreTaskRefusal;
+        TaskPerformer, StoreTaskAccess, StoreTaskRights, StoreTaskTextUtils, StoreTaskRefusal,
+        Template, FormTask;
 
 NAMESPACE StoreTask;
 
@@ -38,16 +41,30 @@ NAMESPACE StoreTask;
 // активное заполнение задачи по id из запроса; само заполнение — Filling.fillingTask
 fillingByTask (STRING[50] id) = fillingTask(taskByAnyId(id));
 
+// Прошлая проверка задачи, по которой выполнения ещё нет: последняя завершённая на том же
+// объекте по тому же чек-листу (семейству редакций) — та, что станет prevFilling, когда
+// выполнение заведут. Без неё ещё не начатая задача не показывала бы прошлую проверку ни на
+// карточке, ни в заготовке бланка (FillReadApi, blank=1).
+prevFillingBeforeStart (Task t) = GROUP LAST Filling p ORDER dateTime(p), p
+    WHERE finished(p) AND checkObject(task(p)) = checkObject(t)
+      AND family(template(p)) = family(template(t));
+
+// прошлая проверка задачи из запроса — начатой или ещё нет
+prevFillingByTask (STRING[50] id) =
+    OVERRIDE prevFilling(fillingByTask(id)),
+             (prevFillingBeforeStart(taskByAnyId(id)) IF NOT fillingByTask(id));
+
 // ===== Прошлая проверка — просмотр только для чтения (#36778) =====
 // Одна адресация на все читающие ручки: по задаче (текущее заполнение), по задаче с
-// prev (прошлая проверка относительно её бланка — prevFilling, см. FillingValue.lsf) или
+// prev (прошлая проверка относительно её бланка — prevFilling, см. FillingValue.lsf, а у задачи
+// без выполнения — prevFillingBeforeStart) или
 // по объекту (последняя завершённая, шаблон любой — решение 2026-08-19). Просмотр
 // прошлой проверки — это чтение ЧУЖОГО заполнения: знать объект — не то же, что видеть
 // результаты его проверок (#36839), поэтому прошлая проверка по задаче, которая человеку
 // не видна, для prev-режима считается отсутствующей, а объектный вход отказывает 403.
 requestedFilling (STRING[50] id, STRING[10] prev, ISTRING[30] objectId) =
     CASE WHEN objectId THEN lastFinishedFilling(checkObject(objectId))
-         WHEN prev THEN (prevFilling(fillingByTask(id)) IF taskVisible(task(prevFilling(fillingByTask(id)))))
+         WHEN prev THEN (prevFillingByTask(id) IF taskVisible(task(prevFillingByTask(id))))
          ELSE fillingByTask(id);
 // the field being answered, resolved from committed template data
 answerField (STRING[50] id, STRING[50] fieldCode) = field(template(fillingByTask(id)), fieldCode);

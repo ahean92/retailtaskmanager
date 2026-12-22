@@ -5,11 +5,13 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 
+import '../models/task_view.dart';
 import 'account_controller.dart';
 import 'api_client.dart';
 import 'chat_controller.dart';
 import 'comment_controller.dart';
 import 'error_journal.dart';
+import 'fill_cache_store.dart';
 import 'fill_controller.dart';
 import 'home_controller.dart';
 import 'local_db.dart';
@@ -186,9 +188,14 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
     await home.refreshChatInfo();
     await chat.refresh();
     await notifications.refresh();
-    // не awaited: спиннер pull-to-refresh не должен ждать догрузку истории, лент,
-    // миниатюр и каталога объектов
-    unawaited(prefetchPastChecks());
+    // не awaited: спиннер pull-to-refresh не должен ждать догрузку бланков, истории,
+    // лент, миниатюр и каталога объектов. Прошлые проверки — после заготовок: их
+    // префетч идёт по шапкам бланков в кэше, и у только что легшей заготовки прошлая
+    // проверка ляжет этой же синхронизацией, а не следующей
+    unawaited(() async {
+      await prefetchFills();
+      await prefetchPastChecks();
+    }());
     unawaited(prefetchComments());
     unawaited(prefetchChatMessages());
     unawaited(prefetchTaskPhotos());
@@ -335,6 +342,55 @@ class SyncCoordinator extends ChangeNotifier with QuietAfterDispose {
       }
     } catch (_) {
       // база закрылась под префетчем (выход из аккаунта) — очередной вход догонит
+    }
+  }
+
+  /// Бланки чек-листов — в кэш заранее: без связи чек-лист открывается из кэша, а
+  /// ещё не начатый кэша не имел — его бланк заводит старт, и до первого открытия
+  /// при связи открыть его было нечем. Префетч кладёт заготовку (агрегат с blank=1:
+  /// поля и строки шаблона без значений, кандидаты справочников) — только тем
+  /// задачам, где кэша нет вовсе и которые этот человек может заполнять: свои и
+  /// свободные открытые, не взятые коллегой и не только для чтения. Заготовка
+  /// выполнения не заводит: старт по-прежнему делает первое открытие бланка, а без
+  /// связи он ложится в очередь с первым ответом (FillController).
+  ///
+  /// Потолок на проход — как у миниатюр: кандидаты справочников весят, и после
+  /// недели без связи синхронизация не должна стать мегабайтами. Остаток заберёт
+  /// следующий проход. Отказ по одной задаче не останавливает остальные, обрыв
+  /// связи — останавливает. Старый сервер заготовок не знает и отвечает «выполнения
+  /// нет» (без полей) — в кэш тогда ничего не ложится.
+  Future<void> prefetchFills({int limit = 20}) async {
+    try {
+      final db = base.db;
+      if (!session.isActive || db == null) return;
+      final store = FillCacheStore(db);
+      var budget = limit;
+      for (final v in repo.tasks) {
+        final t = v.task;
+        if (!t.opensFill ||
+            v.readOnly ||
+            v.closed ||
+            v.locallyFinished ||
+            v.group == TaskGroup.taken) {
+          continue;
+        }
+        // рождённая на телефоне задача всю жизнь адресуется своим UUID — как бланк
+        final key = t.clientId ?? t.id;
+        if (await store.read(key) != null) continue;
+        if (budget-- <= 0) return;
+        final Map<String, dynamic>? b;
+        try {
+          b = await api.fetchExecutionBundle(key, subjects: true, blank: true);
+        } on ApiException catch (e) {
+          if (e.refusal) continue; // отказ по этой задаче — у остальных свой ответ
+          rethrow;
+        }
+        if (((b?['fields'] as List?) ?? const []).isNotEmpty) {
+          await store.saveBlank(key, b!);
+        }
+      }
+    } catch (_) {
+      // связь пропала или база закрылась под префетчем — следующий проход догонит
     }
   }
 

@@ -65,7 +65,14 @@ class _FakeServer {
             ]));
           case 'apiExecutionBundle':
             return okJson(bundleJson(
-              info: {'object': 'Магазин №1', 'template': 'Акт', 'total': 1},
+              // дата — выполнение заведено: без неё кэш читается заготовкой, и
+              // открытие без связи откладывало бы старт до первого ответа
+              info: {
+                'object': 'Магазин №1',
+                'template': 'Акт',
+                'total': 1,
+                'date': '2026-07-01T10:00:00',
+              },
               fields: [
                 {
                   'sectionIndex': 1,

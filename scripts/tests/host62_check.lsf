@@ -84,7 +84,7 @@ IF NOT stop() THEN {
     answer() <- NULL;
     System.exportFile() <- NULL;
     TRY {
-        StoreTask.apiExecutionBundle('ZZZT15-F', NULL, NULL, NULL);
+        StoreTask.apiExecutionBundle('ZZZT15-F', NULL, NULL, NULL, NULL);
         Utils.fileToString(System.exportFile(), 'UTF-8');
         answer() <- Utils.resultString();
     } CATCH { answer() <- 'исключение: ' + System.messageCaughtException(); }

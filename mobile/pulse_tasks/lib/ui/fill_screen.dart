@@ -91,6 +91,10 @@ class _FillScreenState extends State<FillScreen> {
   bool _away(TaskRepository repo) =>
       repo.viewOf(widget.taskId)?.elsewhere ?? false;
 
+  /// Вердикт слушателя сети на прошлой перерисовке: его подъём при открытом бланке
+  /// перечитывает то, что без связи было недоступно (FillController.reconnect).
+  bool? _netOnline;
+
   /// Для dispose: context.read там уже нельзя, а бейдж «не отправлено» на главной
   /// обязан узнать про ответы, оставшиеся в очереди этого бланка (#36916).
   late final TaskRepository _repo;
@@ -237,6 +241,12 @@ class _FillScreenState extends State<FillScreen> {
         if (mounted) _c.load();
       });
     }
+    if (_netOnline == false && repo.online) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_c.reconnect());
+      });
+    }
+    _netOnline = repo.online;
     return ListenableBuilder(
       listenable: _c,
       builder: (context, _) {
@@ -329,6 +339,17 @@ class _FillScreenState extends State<FillScreen> {
                                 DsBanner(
                                   Icons.cloud_off,
                                   '${offlineLead(_c.serverDown)} — данные сохраняются и синхронизируются позже',
+                                ),
+                              // поля, которые без связи не заполнить: сколько их
+                              // и где — прыжком к первому
+                              if (_c.offlineBlockedFields.isNotEmpty)
+                                DsBanner(
+                                  Icons.cloud_off,
+                                  _offlineBlockedLine(
+                                    _c.offlineBlockedFields.length,
+                                  ),
+                                  actionLabel: 'Показать',
+                                  onAction: _jumpToOfflineBlocked,
                                 ),
                               if (_c.online && _c.lastSyncError != null)
                                 DsBanner(
@@ -654,6 +675,42 @@ class _FillScreenState extends State<FillScreen> {
     await _revealTile(f);
   }
 
+  /// «Без связи: 3 поля заполнятся при связи».
+  static String _offlineBlockedLine(int n) {
+    final m = n % 100, d = n % 10;
+    final what =
+        d == 1 && m != 11
+            ? 'поле заполнится'
+            : (d >= 2 && d <= 4 && (m < 12 || m > 14)
+                ? 'поля заполнятся'
+                : 'полей заполнятся');
+    return 'Без связи: $n $what при связи';
+  }
+
+  /// Прыжок к первому полю, которое без связи не заполнить: страница — пейджером,
+  /// плитка — докруткой, как прыжок по обязательным. Фильтр «только …» снимается:
+  /// поле, ждущее связи, он мог прятать.
+  Future<void> _jumpToOfflineBlocked() async {
+    final blocked = _c.offlineBlockedFields;
+    if (blocked.isEmpty) return;
+    final f = blocked.first;
+    final target = _c.pageOfField(f.code);
+    setState(() {
+      if (_focus != _FillFocus.all) {
+        _focus = _FillFocus.all;
+        _shown.clear();
+      }
+    });
+    FocusManager.instance.primaryFocus?.unfocus();
+    await _pager.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
+    if (!mounted) return;
+    await _revealTile(f);
+  }
+
   /// Следующая дыра по кругу: после последней — снова первая.
   void _jumpNextRequired() {
     final miss = _c.missingRequiredFields;
@@ -767,9 +824,11 @@ class _FillScreenState extends State<FillScreen> {
           itemCount: items.length,
           itemBuilder: (context, i) {
             final f = items[i];
+            final offline = _c.offlineLimit(f);
             return FillFieldTile(
               key: _tileKeys.putIfAbsent(f.code, GlobalKey.new),
               field: f,
+              offline: offline,
               // Цель последнего прыжка: рамка живёт, пока поле держит завершение —
               // заполненное (и таблица, где дописали обязательные ячейки) из маршрута
               // само выпадает, рамка с него сходит
@@ -805,13 +864,16 @@ class _FillScreenState extends State<FillScreen> {
                 onPhotoBroken: (i) => _c.evictServerPhoto(f, i),
                 onCell: (row, col, v) => _c.setCellNumber(f, row, col, v),
                 onCellText: (row, col, v) => _c.setCellText(f, row, col, v),
+                // без связи позицию из большого справочника не выбрать
                 onAddRow:
-                    (id, name, {code}) => _c.addRow(
-                      f,
-                      subjectId: id,
-                      subjectName: name,
-                      code: code,
-                    ),
+                    offline == OfflineLimit.addNeedsNetwork
+                        ? null
+                        : (id, name, {code}) => _c.addRow(
+                          f,
+                          subjectId: id,
+                          subjectName: name,
+                          code: code,
+                        ),
                 onDeleteRow: (row) => _c.deleteRow(f, row),
                 scanCode: _scanBarcode,
                 onRowSubjectSearch:
