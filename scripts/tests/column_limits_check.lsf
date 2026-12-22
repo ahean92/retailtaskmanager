@@ -1,0 +1,273 @@
+// ===== Ограничения числовой колонки таблицы: норма, режим сравнения, «Не меньше 0» =====
+//   curl -u admin: -H "Content-Type: text/plain; charset=utf-8" \
+//        --data-binary @scripts/tests/column_limits_check.lsf http://localhost:7681/eval/action
+//
+// Шаблон «Автотест ограничения колонок»: табличное поле, колонка-образец sys и три колонки,
+// сравниваемые с ней: rEq (режим не задан — «равно»), rLe («не больше», и «Не меньше 0»),
+// rGe («не меньше»); у колонки qty — норма 0…10.
+//   L1 норма: 5 — не расхождение, 12 — расхождение, пустая ячейка — нет;
+//   L2 режимы сравнения при образце 10: 8 — расхождение у «равно» и «не меньше»; 12 — у «равно»
+//      и «не больше»; 10 — ни у кого; пустой образец — ни у кого; rowMismatch строки;
+//   L3 «Не меньше 0»: apiSetCell с −1 в rLe — отказ словами, значение не записано; в rEq −1
+//      пишется; включение запрета не трогает уже записанное;
+//   L4 отдача агрегатом бланка: compareMode le / ge / eq (и eq у колонки без режима),
+//      nonNegative true;
+//   L5 копия шаблона (cloneInto) переносит режим сравнения и «Не меньше 0».
+//   L6 противоречивые настройки колонки не сохраняются: «Норма от» больше «Нормы до»; «Не меньше
+//      0» с нормой ниже нуля, у «Только чтение», у текста и у расчётной; сравнение с самой собой
+//      и с текстом. «Обязательная» у «Только чтение» сохраняется (есть в старых шаблонах);
+//      очистка «Сравнивать с» убирает и режим.
+// Ответ — ok / checks / failures. Синтетика удаляется.
+
+LOCAL NESTED fails = STRING ();
+LOCAL NESTED n = INTEGER ();
+LOCAL NESTED err = TEXT ();
+LOCAL NESTED body = TEXT ();
+LOCAL NESTED out = TEXT ();
+LOCAL NESTED blk = TEXT ();
+LOCAL NESTED tpl = StoreTask.Template ();
+LOCAL NESTED fTbl = StoreTask.Field ();
+LOCAL NESTED cQty = StoreTask.Column ();
+LOCAL NESTED cSys = StoreTask.Column ();
+LOCAL NESTED cEq = StoreTask.Column ();
+LOCAL NESTED cLe = StoreTask.Column ();
+LOCAL NESTED cGe = StoreTask.Column ();
+LOCAL NESTED ca = StoreTask.CheckAsset ();
+LOCAL NESTED t = StoreTask.Task ();
+LOCAL NESTED e = StoreTask.Filling ();
+LOCAL NESTED tid = STRING[50] ();
+LOCAL NESTED r1 = StoreTask.FillRow ();
+LOCAL NESTED r2 = StoreTask.FillRow ();
+LOCAL NESTED r3 = StoreTask.FillRow ();
+LOCAL NESTED r4 = StoreTask.FillRow ();
+LOCAL NESTED r5 = StoreTask.FillRow ();
+LOCAL NESTED cp = StoreTask.Template ();
+
+// нумератор ST-номеров живёт в loadDefaultData; без него задача рождается без id
+DefaultData.loadDefaultData();
+APPLY NESTED LOCAL;
+n() <- 0;
+
+NEW x = StoreTask.Template {
+    tpl() <- x; StoreTask.code(x) <- 'AUTOTEST-COLLIM'; StoreTask.name(x) <- 'Автотест ограничения колонок';
+    NEW sc = StoreTask.Section {
+        StoreTask.template(sc) <- x; StoreTask.name(sc) <- 'Автотест раздел';
+        NEW f = StoreTask.Field { fTbl() <- f; StoreTask.section(f) <- sc; StoreTask.code(f) <- 'tb'; StoreTask.name(f) <- 'Автотест таблица';
+            StoreTask.type(f) <- StoreTask.FieldType.table; StoreTask.allowManual(f) <- TRUE; }
+    }
+}
+NEW c = StoreTask.Column { cQty() <- c; StoreTask.tableField(c) <- fTbl(); StoreTask.code(c) <- 'qty'; StoreTask.name(c) <- 'Кол-во'; StoreTask.type(c) <- StoreTask.FieldType.number;
+    StoreTask.minNorm(c) <- 0; StoreTask.maxNorm(c) <- 10; }
+NEW c = StoreTask.Column { cSys() <- c; StoreTask.tableField(c) <- fTbl(); StoreTask.code(c) <- 'sys'; StoreTask.name(c) <- 'Остаток'; StoreTask.type(c) <- StoreTask.FieldType.number; }
+NEW c = StoreTask.Column { cEq() <- c; StoreTask.tableField(c) <- fTbl(); StoreTask.code(c) <- 'req'; StoreTask.name(c) <- 'Равно'; StoreTask.type(c) <- StoreTask.FieldType.number;
+    StoreTask.compareTo(c) <- 'sys'; }
+NEW c = StoreTask.Column { cLe() <- c; StoreTask.tableField(c) <- fTbl(); StoreTask.code(c) <- 'rle'; StoreTask.name(c) <- 'Не больше'; StoreTask.type(c) <- StoreTask.FieldType.number;
+    StoreTask.compareTo(c) <- 'sys'; StoreTask.compareMode(c) <- StoreTask.CompareMode.le; StoreTask.nonNegative(c) <- TRUE; }
+NEW c = StoreTask.Column { cGe() <- c; StoreTask.tableField(c) <- fTbl(); StoreTask.code(c) <- 'rge'; StoreTask.name(c) <- 'Не меньше'; StoreTask.type(c) <- StoreTask.FieldType.number;
+    StoreTask.compareTo(c) <- 'sys'; StoreTask.compareMode(c) <- StoreTask.CompareMode.ge; }
+NEW a = StoreTask.CheckAsset { ca() <- a; StoreTask.assetId(a) <- 'AUTOTEST-COLLIM'; StoreTask.assetName(a) <- 'Автотест объект ограничений'; }
+NEW k = StoreTask.Task {
+    t() <- k; StoreTask.checkObject(k) <- ca(); StoreTask.type(k) <- StoreTask.taskType('checklist');
+    StoreTask.template(k) <- tpl(); StoreTask.name(k) <- 'Автотест ограничения колонок';
+    // ручки пишут в бланк только назначенному — назначаем текущего
+    StoreTask.assignedTo(k) <- StoreTask.currentPerformer();
+}
+NEW z = StoreTask.Filling { e() <- z; StoreTask.task(z) <- t(); StoreTask.template(z) <- tpl(); }
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'посев: ' + (OVERRIDE System.applyMessage(), '?');
+tid() <- STRING[50](StoreTask.id(t()));
+
+// ячейки пишутся ручкой телефона: строки k1…k5 рождаются по rowKey (allowManual)
+// k1 — образец 10, всё по 8; k2 — образец 10, всё по 12; k3 — без образца, всё по 5;
+// k4 — образец 10, всё по 10; k5 — qty пустая
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k1","col":"qty","number":5}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k2","col":"qty","number":12}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k1","col":"sys","number":10}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k1","col":"req","number":8}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k1","col":"rle","number":8}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k1","col":"rge","number":8}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k2","col":"sys","number":10}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k2","col":"req","number":12}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k2","col":"rle","number":12}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k2","col":"rge","number":12}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k3","col":"req","number":5}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k3","col":"rle","number":5}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k3","col":"rge","number":5}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k4","col":"sys","number":10}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k4","col":"req","number":10}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k4","col":"rle","number":10}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k4","col":"rge","number":10}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k5","col":"sys","number":1}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); StoreTask.apiSetCell(Utils.resultFile());
+
+// строки — в локальных: mismatch(row(e(), 'k1'), …) прямо в условии на 6.2 разбирается ~20 с
+r1() <- StoreTask.row(e(), 'k1');
+r2() <- StoreTask.row(e(), 'k2');
+r3() <- StoreTask.row(e(), 'k3');
+r4() <- StoreTask.row(e(), 'k4');
+r5() <- StoreTask.row(e(), 'k5');
+
+// ---------- L1. норма ----------
+n() <- n() + 1;
+IF StoreTask.mismatch(r1(), cQty()) THEN
+    fails() <- CONCAT '\n', fails(), 'L1.5 при норме 0…10 — расхождение';
+n() <- n() + 1;
+IF NOT StoreTask.mismatch(r2(), cQty()) THEN
+    fails() <- CONCAT '\n', fails(), 'L1.12 при норме 0…10 — не расхождение';
+n() <- n() + 1;
+IF StoreTask.mismatch(r5(), cQty()) THEN
+    fails() <- CONCAT '\n', fails(), 'L1.пустая ячейка с нормой — расхождение';
+
+// ---------- L2. режимы сравнения ----------
+n() <- n() + 1;
+IF NOT (StoreTask.mismatch(r1(), cEq()) AND NOT StoreTask.mismatch(r1(), cLe())
+        AND StoreTask.mismatch(r1(), cGe())) THEN
+    fails() <- CONCAT '\n', fails(), 'L2.8 при образце 10: равно ' + (IF StoreTask.mismatch(r1(), cEq()) THEN 'да' ELSE 'нет')
+        + ', не больше ' + (IF StoreTask.mismatch(r1(), cLe()) THEN 'да' ELSE 'нет')
+        + ', не меньше ' + (IF StoreTask.mismatch(r1(), cGe()) THEN 'да' ELSE 'нет') + ' (ждали да/нет/да)';
+n() <- n() + 1;
+IF NOT (StoreTask.mismatch(r2(), cEq()) AND StoreTask.mismatch(r2(), cLe())
+        AND NOT StoreTask.mismatch(r2(), cGe())) THEN
+    fails() <- CONCAT '\n', fails(), 'L2.12 при образце 10: равно ' + (IF StoreTask.mismatch(r2(), cEq()) THEN 'да' ELSE 'нет')
+        + ', не больше ' + (IF StoreTask.mismatch(r2(), cLe()) THEN 'да' ELSE 'нет')
+        + ', не меньше ' + (IF StoreTask.mismatch(r2(), cGe()) THEN 'да' ELSE 'нет') + ' (ждали да/да/нет)';
+n() <- n() + 1;
+IF StoreTask.rowMismatch(r3()) THEN
+    fails() <- CONCAT '\n', fails(), 'L2.без образца строка с расхождением';
+n() <- n() + 1;
+IF StoreTask.rowMismatch(r4()) THEN
+    fails() <- CONCAT '\n', fails(), 'L2.всё равно образцу — строка с расхождением';
+n() <- n() + 1;
+IF NOT StoreTask.rowMismatch(r1()) THEN
+    fails() <- CONCAT '\n', fails(), 'L2.строка с расхождением в ячейке не отмечена (rowMismatch)';
+
+// ---------- L3. «Не меньше 0» ----------
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k1","col":"rle","number":-1}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); err() <- NULL;
+TRY { StoreTask.apiSetCell(Utils.resultFile()); } CATCH { err() <- System.messageCaughtException(); }
+n() <- n() + 1;
+IF NOT (err() LIKE '%меньше 0%') OR NOT StoreTask.cellNumber(r1(), cLe()) = 8 THEN
+    fails() <- CONCAT '\n', fails(), 'L3.−1 в колонке «Не меньше 0»: ' + (OVERRIDE err(), 'без отказа')
+        + ', в ячейке ' + (OVERRIDE STRING(StoreTask.cellNumber(r1(), cLe())), 'пусто');
+body() <- r'{"id":"' + tid() + r'","field":"tb","rowKey":"k1","col":"req","number":-1}';
+Utils.stringToFile(body(), 'UTF-8', 'json'); err() <- NULL;
+TRY { StoreTask.apiSetCell(Utils.resultFile()); } CATCH { err() <- System.messageCaughtException(); }
+n() <- n() + 1;
+IF err() OR NOT StoreTask.cellNumber(r1(), cEq()) = -1 THEN
+    fails() <- CONCAT '\n', fails(), 'L3.−1 в колонке без запрета: ' + (OVERRIDE err(), 'не записано');
+StoreTask.nonNegative(cEq()) <- TRUE;
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN
+    fails() <- CONCAT '\n', fails(), 'L3.запрет не включается при уже записанном −1: ' + (OVERRIDE System.applyMessage(), '?');
+StoreTask.nonNegative(cEq()) <- NULL;
+APPLY NESTED LOCAL;
+
+// ---------- L4. отдача ----------
+// Блок колонок режется по ключам верхнего уровня; порядок ключей внутри объектов на 6.2 от
+// запуска к запуску разный, поэтому ищем значения внутри блока, не по соседству.
+StoreTask.apiExecutionBundle(tid(), NULL, NULL, NULL, NULL);
+Utils.fileToString(System.exportFile(), 'UTF-8'); out() <- Utils.resultString();
+blk() <- Utils.getWord(Utils.getWord(out(), '"columns":[', 2), '"rows":[', 1);
+n() <- n() + 1;
+IF NOT (blk() LIKE '%"compareMode":"le"%' AND blk() LIKE '%"compareMode":"ge"%' AND blk() LIKE '%"compareMode":"eq"%'
+        AND blk() LIKE '%"nonNegative":true%') THEN
+    fails() <- CONCAT '\n', fails(), 'L4.колонки: нет compareMode le/ge/eq или nonNegative';
+
+// ---------- L5. копия шаблона ----------
+NEW c = StoreTask.Template { cp() <- c; StoreTask.code(c) <- 'AUTOTEST-COLLIM-COPY'; StoreTask.name(c) <- 'Автотест ограничения колонок (копия)'; }
+StoreTask.cloneInto(tpl(), cp());
+n() <- n() + 1;
+IF NOT (GROUP SUM 1 IF StoreTask.template(StoreTask.Column c) = cp() AND StoreTask.code(c) = 'rle'
+        AND StoreTask.compareMode(c) = StoreTask.CompareMode.le AND StoreTask.nonNegative(c)) = 1 THEN
+    fails() <- CONCAT '\n', fails(), 'L5.копия шаблона потеряла режим сравнения или «Не меньше 0»';
+CANCEL NESTED LOCAL;
+
+// ---------- L6. противоречивые настройки ----------
+StoreTask.minNorm(cQty()) <- 11;
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() OR NOT (System.applyMessage() LIKE '%больше «Нормы до»%') THEN
+    fails() <- CONCAT '\n', fails(), 'L6.норма от 11 до 10: ' + (IF System.canceled() THEN (OVERRIDE System.applyMessage(), '?') ELSE 'сохранилось');
+CANCEL NESTED LOCAL;
+StoreTask.minNorm(cQty()) <- NULL; StoreTask.maxNorm(cQty()) <- -1; StoreTask.nonNegative(cQty()) <- TRUE;
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() OR NOT (System.applyMessage() LIKE '%исключают друг друга%') THEN
+    fails() <- CONCAT '\n', fails(), 'L6.«Не меньше 0» и норма до −1: ' + (IF System.canceled() THEN (OVERRIDE System.applyMessage(), '?') ELSE 'сохранилось');
+CANCEL NESTED LOCAL;
+StoreTask.readonly(cLe()) <- TRUE;
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() OR NOT (System.applyMessage() LIKE '%только для числовой колонки%') THEN
+    fails() <- CONCAT '\n', fails(), 'L6.«Только чтение» у колонки «Не меньше 0»: ' + (IF System.canceled() THEN (OVERRIDE System.applyMessage(), '?') ELSE 'сохранилось');
+CANCEL NESTED LOCAL;
+StoreTask.type(cSys()) <- StoreTask.FieldType.text; StoreTask.nonNegative(cSys()) <- TRUE;
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() OR NOT (System.applyMessage() LIKE '%числов%') THEN
+    fails() <- CONCAT '\n', fails(), 'L6.«Не меньше 0» у текста: ' + (IF System.canceled() THEN (OVERRIDE System.applyMessage(), '?') ELSE 'сохранилось');
+CANCEL NESTED LOCAL;
+StoreTask.calcKind(cQty()) <- 'sum'; StoreTask.operandA(cQty()) <- 'req'; StoreTask.operandB(cQty()) <- 'rge'; StoreTask.nonNegative(cQty()) <- TRUE;
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() OR NOT (System.applyMessage() LIKE '%расчётную колонку%') THEN
+    fails() <- CONCAT '\n', fails(), 'L6.«Не меньше 0» у расчётной: ' + (IF System.canceled() THEN (OVERRIDE System.applyMessage(), '?') ELSE 'сохранилось');
+CANCEL NESTED LOCAL;
+StoreTask.compareTo(cEq()) <- 'req';
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() OR NOT (System.applyMessage() LIKE '%две разные числовые%') THEN
+    fails() <- CONCAT '\n', fails(), 'L6.сравнение с самой собой: ' + (IF System.canceled() THEN (OVERRIDE System.applyMessage(), '?') ELSE 'сохранилось');
+CANCEL NESTED LOCAL;
+StoreTask.type(cQty()) <- StoreTask.FieldType.text; StoreTask.compareTo(cEq()) <- 'qty';
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF NOT System.canceled() OR NOT (System.applyMessage() LIKE '%две разные числовые%') THEN
+    fails() <- CONCAT '\n', fails(), 'L6.сравнение с текстовой колонкой: ' + (IF System.canceled() THEN (OVERRIDE System.applyMessage(), '?') ELSE 'сохранилось');
+CANCEL NESTED LOCAL;
+StoreTask.required(cSys()) <- TRUE; StoreTask.readonly(cSys()) <- TRUE;
+StoreTask.compareTo(cGe()) <- NULL;
+APPLY NESTED LOCAL;
+n() <- n() + 1;
+IF System.canceled() THEN
+    fails() <- CONCAT '\n', fails(), 'L6.«Обязательная» у «Только чтение» не сохраняется: ' + (OVERRIDE System.applyMessage(), '?');
+n() <- n() + 1;
+IF StoreTask.compareMode(cGe()) THEN
+    fails() <- CONCAT '\n', fails(), 'L6.«Сравнивать с» очищено, а режим сравнения остался';
+CANCEL NESTED LOCAL;
+
+// ---------- уборка ----------
+FOR StoreTask.template(StoreTask.Task k) = tpl() DO {
+    DELETE StoreTask.Notification x WHERE StoreTask.task(x) = k;
+    DELETE StoreTask.TaskHistory x WHERE StoreTask.task(x) = k;
+    DELETE StoreTask.TaskStatusChange x WHERE StoreTask.task(x) = k;
+    DELETE k;
+}
+APPLY NESTED LOCAL;
+DELETE StoreTask.Template x WHERE x = tpl();
+DELETE StoreTask.CheckAsset x WHERE x = ca();
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'уборка: ' + (OVERRIDE System.applyMessage(), '?');
+n() <- n() + 1;
+IF (GROUP SUM 1 IF StoreTask.code(StoreTask.Template x) LIKE 'AUTOTEST-COLLIM%') OR (GROUP SUM 1 IF StoreTask.name(StoreTask.Task k) = 'Автотест ограничения колонок') THEN
+    fails() <- CONCAT '\n', fails(), 'уборка: синтетика «Автотест ограничения колонок» осталась';
+
+EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails();

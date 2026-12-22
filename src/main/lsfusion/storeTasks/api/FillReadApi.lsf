@@ -266,6 +266,10 @@ apiExecutionBundle (STRING[50] id, STRING[10] prev, ISTRING[30] objectId, STRING
             options = (JSON FROM code = code(Option o), name = name(o)
                 WHERE optionSet(o) = optionSet(c) ORDER index(o), o),
             compareTo = compareTo(c),
+            // режим сравнения шлётся всегда ('eq' по умолчанию); nonNegative на 6.2 при false
+            // в ответе отсутствует — телефон читает его с умолчанием false
+            compareMode = compareModeCode(c),
+            nonNegative = (TRUE IF nonNegative(c)),
             calcKind = calcKind(c),
             operandA = operandA(c),
             operandB = operandB(c),

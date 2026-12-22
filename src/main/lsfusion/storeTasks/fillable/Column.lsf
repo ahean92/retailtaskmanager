@@ -52,10 +52,32 @@ required 'Обязательная' = DATA BOOLEAN (Column);
 compareTo 'Сравнивать с' = DATA STRING[50] (Column);
 WHEN SETCHANGED(compareTo(Column c)) AND compareTo(c) = '' DO compareTo(c) <- NULL;
 
+// Как сравнивать с колонкой «Сравнивать с». «Равно» — расхождение при любом отличии;
+// «не больше» — когда значение больше образца (снято больше остатка), «не меньше» — когда
+// меньше. Пусто — «равно»: так сравнивались все колонки до появления настройки.
+CLASS CompareMode 'Сравнение' {
+    eq 'равно',
+    le 'не больше',
+    ge 'не меньше'
+}
+// код для телефона — контракт ручек (FillReadApi, QuickActionApi)
+code (CompareMode m) = OVERRIDE ('eq' IF m = CompareMode.eq), ('le' IF m = CompareMode.le),
+    ('ge' IF m = CompareMode.ge);
+name '{Name}' (CompareMode m) = ISTRING[50](caption(m)) IF m IS CompareMode CHARWIDTH 10;
+compareMode = DATA CompareMode (Column);
+nameCompareMode 'Как сравнивать' (Column c) = name(compareMode(c));
+compareModeCode (Column c) = OVERRIDE code(compareMode(c)), 'eq' IF c IS Column;
+
+// Отрицательное значение в колонке запрещено (снято, пересчитано, отпущено). Это запрет, а не
+// норма: норма вне диапазона — расхождение, которое видно в бланке, а минус в такой колонке —
+// ошибка ввода. Правило записи — у ячейки (FillRow).
+nonNegative 'Не меньше 0' = DATA BOOLEAN (Column);
+
 CONSTRAINT (SET(Column c IS Column) OR DROPPED(c IS Column)
         OR CHANGED(tableField(c)) OR CHANGED(code(c)) OR CHANGED(name(c)) OR CHANGED(type(c)) OR CHANGED(optionSet(c))
         OR CHANGED(unit(c)) OR CHANGED(minNorm(c)) OR CHANGED(maxNorm(c))
-        OR CHANGED(readonly(c)) OR CHANGED(required(c)) OR CHANGED(compareTo(c)))
+        OR CHANGED(readonly(c)) OR CHANGED(required(c)) OR CHANGED(compareTo(c))
+        OR CHANGED(compareMode(c)) OR CHANGED(nonNegative(c)))
     AND (c IS Column OR PREV(tableField(c)) IS Field) AND catalogsLocked()
     MESSAGE 'Править шаблоны может роль с правом «Править шаблоны и справочники»';
 index '№' (Column c) = PARTITION SUM 1 ORDER c BY tableField(c) CHARWIDTH 4;
@@ -63,6 +85,32 @@ index '№' (Column c) = PARTITION SUM 1 ORDER c BY tableField(c) CHARWIDTH 4;
 CONSTRAINT Column c IS Column AND compareTo(c) != '' AND NOT siblingColumn(c, compareTo(c))
     MESSAGE 'Сравнивать с: колонки с таким кодом нет в этом табличном поле.'
     PROPERTIES templateName(c), code(c), name(c);
+
+// Настройки одной колонки не должны противоречить друг другу. Запрещено то, что портит работу
+// бланка; настройка, которая просто ни на что не влияет (норма у текста, «Обязательная» у
+// колонки «Только чтение»), не запрещается — она есть в старых шаблонах, и запрет ломал бы их
+// копии и новые редакции. Такие поля в карточке шаблона закрыты для ввода.
+CONSTRAINT minNorm(Column c) > maxNorm(c)
+    MESSAGE '«Норма от» больше «Нормы до»: расхождением станет любое значение колонки.'
+    PROPERTIES templateName(c), code(c), name(c), minNorm(c), maxNorm(c);
+
+CONSTRAINT nonNegative(Column c) AND maxNorm(c) < 0
+    MESSAGE '«Не меньше 0» и «Норма до» ниже нуля исключают друг друга: допустимого значения у колонки нет.'
+    PROPERTIES templateName(c), code(c), name(c), maxNorm(c);
+
+// Колонку «Только чтение» заполняет сервер, а остаток на объекте бывает отрицательным: запрет
+// на запись не дал бы начать выполнение.
+CONSTRAINT nonNegative(Column c) AND (readonly(c) OR NOT type(c) = FieldType.number)
+    MESSAGE '«Не меньше 0» — только для числовой колонки, которую заполняет сотрудник (не «Только чтение»).'
+    PROPERTIES templateName(c), code(c), name(c);
+
+CONSTRAINT siblingColumn(Column c, compareTo(c)) AND (siblingColumn(c, compareTo(c)) = c
+        OR NOT type(c) = FieldType.number OR NOT type(siblingColumn(c, compareTo(c))) = FieldType.number)
+    MESSAGE 'Сравнивать с: сравниваются две разные числовые колонки.'
+    PROPERTIES templateName(c), code(c), name(c), compareTo(c);
+
+// режим сравнения без «Сравнивать с» не имеет смысла и уходит вместе с ним
+WHEN DROPPED(compareTo(Column c)) AND c IS Column DO compareMode(c) <- NULL;
 
 CONSTRAINT Column c IS Column AND hasOptions(c) AND NOT optionSet(c)
     MESSAGE 'Шкале и выбору нужен набор вариантов.'
@@ -74,7 +122,16 @@ EXTEND FORM template
     OBJECTS col = Column
     PROPERTIES(col) index READONLY, code, name, nameType,
                     nameOptionSet SHOWIF hasOptions(col),
-                    unit, minNorm, maxNorm, readonly, required, compareTo
+                    unit,
+                    // закрыты настройки, которые при остальных ни на что не влияют; заполненную
+                    // раньше можно очистить
+                    minNorm READONLYIF NOT type(col) = FieldType.number AND NOT minNorm(col),
+                    maxNorm READONLYIF NOT type(col) = FieldType.number AND NOT maxNorm(col),
+                    nonNegative READONLYIF (readonly(col) OR NOT type(col) = FieldType.number) AND NOT nonNegative(col),
+                    readonly,
+                    required READONLYIF readonly(col) AND NOT required(col),
+                    compareTo READONLYIF NOT type(col) = FieldType.number AND NOT compareTo(col),
+                    nameCompareMode READONLYIF NOT compareTo(col) AND NOT compareMode(col)
     PROPERTIES(col) NEW, DELETE
     FILTERS tableField(col) = fld
     ORDERS index(col)

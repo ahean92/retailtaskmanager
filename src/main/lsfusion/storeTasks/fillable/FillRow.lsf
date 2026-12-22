@@ -48,6 +48,12 @@ cellFilled (FillRow r, Column c) = cellNumber(r, c) OR cellText(r, c) OR cellOpt
 // same shape as inNorm(Filling, Field) — an unset bound cannot be violated
 cellInNorm (FillRow r, Column c) = NOT (cellValue(r, c) < minNorm(c)) AND NOT (cellValue(r, c) > maxNorm(c));
 
+// Только при записи ячейки: включённый у колонки запрет не трогает уже записанные значения.
+// Ручка записи ячейки (FillWriteApi.apiSetCell) отдаёт это сообщение телефону отказом.
+CONSTRAINT SETCHANGED(cellNumber(FillRow r, Column c)) AND cellNumber(r, c) < 0 AND nonNegative(c)
+    MESSAGE 'В этой колонке значение не может быть меньше 0'
+    PROPERTIES name(c), name(r), cellNumber(r, c);
+
 // a row counts as filled once any of its editable cells has a value
 rowFilled (FillRow r) = GROUP SUM 1 IF cellFilled(r, Column c) AND tableField(c) = tableField(r) AND NOT readonly(c);
 

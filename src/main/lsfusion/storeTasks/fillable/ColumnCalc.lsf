@@ -42,6 +42,11 @@ CONSTRAINT Column c IS Column AND operandB(c) != '' AND NOT siblingColumn(c, ope
     MESSAGE 'Операнд B: колонки с таким кодом нет в этом табличном поле.'
     PROPERTIES templateName(c), code(c), name(c);
 
+// запрет стоит на записи ячейки, а расчётная колонка не пишется — он бы молча не работал
+CONSTRAINT nonNegative(Column c) AND calcKind(c)
+    MESSAGE '«Не меньше 0» не действует на расчётную колонку: её значение не вводят.'
+    PROPERTIES templateName(c), code(c), name(c), calcKind(c);
+
 operandValue (FillRow r, Column c, STRING[50] col, NUMERIC[18,4] const) =
     IF col THEN cellNumber(r, siblingColumn(c, col)) ELSE const;
 opA (FillRow r, Column c) = operandValue(r, c, operandA(c), constA(c));
@@ -99,8 +104,17 @@ columnEmpty 'Без значения' (Filling e, Column c) = GROUP SUM 1 IF fil
 tableIncomplete (Filling e, Field f) += TRUE IF (GROUP SUM 1 IF filling(FillRow r) = e AND tableField(r) = f
     AND tableField(Column c) = f AND required(c) AND NOT readonly(c) AND NOT calcKind(c) AND NOT cellFilled(r, c));
 
-mismatch 'Расхождение' (FillRow r, Column c) = TRUE IF [FORMULA INTEGER 'sign(abs(($1) - ($2)))::integer'](
-    cellValue(r, c), cellValue(r, siblingColumn(c, compareTo(c)))) = 1;
+// Расхождение ячейки: значение вне нормы колонки или не прошло сравнение с колонкой
+// «Сравнивать с» в её режиме (Column.compareMode, пусто — «равно»). Пустая ячейка и пустой
+// образец расхождения не дают. Телефон считает то же (table_field.dart, _cellMismatch).
+compareValue (FillRow r, Column c) = cellValue(r, siblingColumn(c, compareTo(c)));
+// Знак разности — формулой, а не сравнениями > и <: в cellValue сидят все виды расчёта, и на
+// 6.2 прямые сравнения двух cellValue разбирались при первом запросе ~10 с против ~2 с.
+compareSign (FillRow r, Column c) = [FORMULA INTEGER 'sign(($1) - ($2))::integer'](cellValue(r, c), compareValue(r, c));
+mismatch 'Расхождение' (FillRow r, Column c) = TRUE IF
+    (cellValue(r, c) AND NOT cellInNorm(r, c))
+    OR (compareSign(r, c) = 1 AND NOT compareMode(c) = CompareMode.ge)
+    OR (compareSign(r, c) = -1 AND NOT compareMode(c) = CompareMode.le);
 rowMismatch 'Расхождение' (FillRow r) = TRUE IF (GROUP SUM 1 IF mismatch(r, Column c));
 
 // Расчёт колонки при клонировании шаблона (TemplateClone). Здесь, а не в общем списке

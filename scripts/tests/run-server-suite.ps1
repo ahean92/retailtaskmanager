@@ -73,12 +73,14 @@ $suite = @(
     @{ Name = 'fb36779_check';              Host = '62' }
     @{ Name = 'fb36781_check';              Host = '62' }
     @{ Name = 'fill_settings_check';        Host = '62' }
+    @{ Name = 'column_limits_check';        Host = '62' }
     @{ Name = 'offline_blank_check';        Host = '62' }
     @{ Name = 'task_rules_check';           Host = '62' }
     @{ Name = 'familiarize_check';          Host = '62' }
     @{ Name = 'intake_check';               Host = '62' }
     @{ Name = 'mail_intake_check';          Host = '62' }
     @{ Name = 'rules_check';                Host = '62' }
+    @{ Name = 'batch_subjects_check';       Host = '62' }
     @{ Name = 'template_publish_check';     Host = '62' }
     @{ Name = 'hypothesis_check';           Host = '62' }
     @{ Name = 'reports_check';              Host = '62' }

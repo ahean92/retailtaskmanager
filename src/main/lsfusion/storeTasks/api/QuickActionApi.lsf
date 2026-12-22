@@ -129,6 +129,10 @@ apiTemplates () {
             options = (JSON FROM code = code(Option o), name = name(o)
                 WHERE optionSet(o) = optionSet(c) ORDER index(o), o),
             compareTo = compareTo(c),
+            // режим сравнения шлётся всегда ('eq' по умолчанию); nonNegative на 6.2 при false
+            // в ответе отсутствует — телефон читает его с умолчанием false
+            compareMode = compareModeCode(c),
+            nonNegative = (TRUE IF nonNegative(c)),
             // расчёт колонки — тем же составом, что в apiExecutionBundle: бланк, посеянный
             // пресетом офлайн, иначе принимал бы ввод в расчётную колонку, который сервер
             // потом отвергает, и не показывал бы ни расчёт, ни итог
