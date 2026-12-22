@@ -49,9 +49,14 @@ EXTEND FORM taskBatch
     PROPERTIES READONLY loadBar(b, o) BACKGROUND RGB(255, 200, 200) IF batchOverloaded(b, o)
 ;
 
+// Нагрузка — на вкладке «Объекты»: на закрытой вкладке платформа её не читает.
 DESIGN taskBatch {
-    tally {
-        MOVE PROPERTY(batchDay(b));
-        MOVE PROPERTY(countOverloaded(b)) { background = RGB(255, 200, 200); }
+    objectsHead {
+        NEW load {
+            caption = 'Нагрузка';
+            horizontal = TRUE;
+            MOVE PROPERTY(batchDay(b));
+            MOVE PROPERTY(countOverloaded(b)) { background = RGB(255, 200, 200); }
+        }
     }
 }

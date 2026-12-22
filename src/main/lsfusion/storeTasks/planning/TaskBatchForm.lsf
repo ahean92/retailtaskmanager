@@ -1,8 +1,10 @@
 MODULE TaskBatchForm;
 
-// Форма пачки задач (operations → «Пачка задач») и её запуск.
+// Форма пачки задач (operations → «Пачка задач») и её запуск. Сводка и «Создать» — вне
+// вкладок: при любой длине списка объектов и на любой вкладке они на экране.
+// ObjectRole — роль на объекте; Icon — badged, число в подписи вкладки; Utils — mod.
 REQUIRE TaskBatch, StoreTaskRights, CheckObject, ObjectDimension, StoreTaskType, StoreTaskPriority, FormTask,
-        Template, TaskPerformer, StoreTaskForms, StoreTaskSettings, Time;
+        Template, TaskPerformer, StoreTaskForms, StoreTaskSettings, Time, ObjectRole, Icon, Utils;
 
 NAMESPACE StoreTask;
 
@@ -13,21 +15,60 @@ nameBatchPriority 'Приоритет' (TaskBatch b) = name(priority(b));
 
 changeBatchType (TaskBatch b) {
     INPUT tt = type(b) CHANGE LIST name(tt) WHERE id(tt) DO
-        IF NOT usesTemplate(tt) THEN template(b) <- NULL;
+        IF NOT usesTemplate(tt) THEN {
+            template(b) <- NULL;
+            dropForeignSubjects(b);
+        }
 }
 
 templateHint 'Внимание' (TaskBatch b) = templateMissing(type(b)) IF NOT template(b) CHARWIDTH 50;
 
 changeBatchTemplate (TaskBatch b) {
-    INPUT tp = template(b) LIST name(tp) WHERE published(tp) DO template(b) <- tp;
+    INPUT tp = template(b) LIST name(tp) WHERE published(tp) DO {
+        template(b) <- tp;
+        dropForeignSubjects(b);
+    }
 }
 
 changeBatchDimension (TaskBatch b) {
-    INPUT dm = dimension(b) CHANGE LIST name(dm) WHERE active(dm) DO value(b) <- NULL;
+    INPUT dm = dimension(b) CHANGE LIST name(dm) WHERE active(dm) DO {
+        value(b) <- NULL;
+        resetExcluded(b);
+    }
 }
 
 changeBatchValue (TaskBatch b) {
-    INPUT v = value(b) CHANGE LIST dimensionValues(dimension(b), v);
+    INPUT v = value(b) CHANGE LIST dimensionValues(dimension(b), v) DO
+        resetExcluded(b);
+}
+
+changeBatchActiveOnly (TaskBatch b) {
+    activeOnly(b) <- NOT activeOnly(b);
+    resetExcluded(b);
+}
+
+changeBatchRole (TaskBatch b) {
+    INPUT r = assignByRole(b) CHANGE LIST name(r) WHERE active(r) DO
+        resetExcluded(b);
+}
+
+excludeNoPerformer 'Исключить объекты без ответственного' (TaskBatch b) {
+    excluded(b, CheckObject o) <- TRUE WHERE noPerformer(b, o);
+}
+
+tasksWord (INTEGER n) = CASE
+    WHEN mod(n, 10) = 1 AND NOT mod(n, 100) = 11 THEN 'задачу'
+    WHEN mod(n, 10) >= 2 AND mod(n, 10) <= 4 AND NOT (mod(n, 100) >= 12 AND mod(n, 100) <= 14) THEN 'задачи'
+    ELSE 'задач';
+
+// Вопрос перед рассылкой — на форме, а не в createBatch: отозвать разосланные задачи задним
+// числом нельзя, а сценарии и AI зовут createBatch без человека у экрана.
+confirmCreateBatch 'Создать' (TaskBatch b) {
+    IF batchDenied(b) THEN {
+        MESSAGE batchDenied(b);
+        RETURN;
+    }
+    ASK CONCAT ' ', 'Создать', countToCreate(b), tasksWord(countToCreate(b)) + '?' DO createBatch(b);
 }
 
 FORM taskBatch 'Пачка задач'
@@ -40,63 +81,101 @@ FORM taskBatch 'Пачка задач'
     PROPERTIES(b) READONLY templateHint SHOWIF templateHint(b)
     PROPERTIES(b) READONLYIF countBatchTask(b) nameBatchDimension ON CHANGE changeBatchDimension(b),
                  value ON CHANGE changeBatchValue(b) SHOWIF dimension(b),
-                 activeOnly
-    PROPERTIES(b) READONLY batchCriterion, countInBatch, countToCreate, countNoPerformer
+                 activeOnly ON CHANGE changeBatchActiveOnly(b),
+                 nameAssignByRole ON CHANGE changeBatchRole(b)
+    PROPERTIES(b) excludeNoPerformer DISABLEIF NOT countNoPerformer(b) OR countBatchTask(b)
+    PROPERTIES(b) READONLY batchCriterion
+    PROPERTIES READONLY inBatchCount 'Попало' = (OVERRIDE countInBatch(b), 0),
+                 toCreateCount 'К созданию' = (OVERRIDE countToCreate(b), 0),
+                 noPerformerCount 'Без ответственного' = (OVERRIDE countNoPerformer(b), 0)
     PROPERTIES(b) READONLY batchDenied SHOWIF batchDenied(b) AND NOT batchDenied(b) = templateHint(b)
     PROPERTIES(b) READONLY countBatchTask SHOWIF countBatchTask(b)
 
     OBJECTS o = CheckObject
-    PROPERTIES(o) READONLY name, address, nameBatchPerformer
-    PROPERTIES READONLY noPerformer(b, o)
     PROPERTIES excluded(b, o) READONLYIF countBatchTask(b)
+    PROPERTIES(o) READONLY name BACKGROUND RGB(255, 230, 170) IF noPerformer(b, o) AND NOT excluded(b, o),
+                 address
+    PROPERTIES READONLY nameBatchPerformer(b, o) BACKGROUND RGB(255, 230, 170) IF noPerformer(b, o) AND NOT excluded(b, o)
     FILTERS inBatch(b, o)
     ORDERS name(o)
 
-    PROPERTIES createBatch(b)
+    PROPERTIES(b) confirmCreateBatch
 ;
 
 DESIGN taskBatch {
     OBJECTS {
-        NEW card {
-            caption = 'Задачи пачки';
-            lines = 3;
-            alignment = STRETCH;
-            MOVE PROPERTY(name(b));
-            MOVE PROPERTY(nameBatchType(b));
-            MOVE PROPERTY(nameBatchTemplate(b));
-            MOVE PROPERTY(deadline(b));
-            MOVE PROPERTY(nameBatchPriority(b));
-            MOVE PROPERTY(requirePhoto(b));
-        }
-        MOVE PROPERTY(templateHint(b)) {
-            alignment = STRETCH;
-        }
-        MOVE PROPERTY(description(b)) {
-            charHeight = 3;
-            captionVertical = TRUE;
-        }
-        NEW criterion {
-            caption = 'Критерий';
+        // Кнопка «Создать» — в шапке справа, рядом с итогами: внизу слева её не находят.
+        NEW summary FIRST {
             horizontal = TRUE;
-            MOVE PROPERTY(nameBatchDimension(b));
-            MOVE PROPERTY(value(b));
-            MOVE PROPERTY(activeOnly(b));
+            alignment = STRETCH;
+            NEW summaryCounts {
+                horizontal = TRUE;
+                flex = 1;
+                MOVE PROPERTY(batchCriterion(b)) { autoSize = TRUE; flex = 0; }
+                MOVE PROPERTY(inBatchCount);
+                MOVE PROPERTY(toCreateCount);
+                MOVE PROPERTY(noPerformerCount);
+                MOVE PROPERTY(countBatchTask(b));
+            }
+            MOVE PROPERTY(confirmCreateBatch(b)) { alignment = CENTER; }
         }
-        NEW tally {
-            horizontal = TRUE;
-            MOVE PROPERTY(batchCriterion(b));
-            MOVE PROPERTY(countInBatch(b));
-            MOVE PROPERTY(countToCreate(b));
-            MOVE PROPERTY(countNoPerformer(b));
+        MOVE PROPERTY(batchDenied(b)) {
+            alignment = STRETCH;
+            foreground = RGB(200, 0, 0);
         }
-        MOVE PROPERTY(batchDenied(b)) { alignment = STRETCH; }
-        MOVE PROPERTY(countBatchTask(b)) { alignment = STRETCH; }
-        MOVE BOX(o) {
-            caption = 'Объекты пачки';
+        NEW pages {
+            tabbed = TRUE;
             fill = 1;
+            alignment = STRETCH;
+            NEW taskPage {
+                caption = 'Задача';
+                NEW card {
+                    lines = 3;
+                    alignment = STRETCH;
+                    MOVE PROPERTY(name(b));
+                    MOVE PROPERTY(nameBatchType(b));
+                    MOVE PROPERTY(nameBatchTemplate(b));
+                    MOVE PROPERTY(deadline(b));
+                    MOVE PROPERTY(nameBatchPriority(b));
+                    MOVE PROPERTY(requirePhoto(b));
+                }
+                MOVE PROPERTY(templateHint(b)) {
+                    alignment = STRETCH;
+                }
+                MOVE PROPERTY(description(b)) {
+                    alignment = STRETCH;
+                    charHeight = 6;
+                    captionVertical = TRUE;
+                }
+            }
+            NEW objectsPage {
+                caption = badged('Объекты', countInBatch(b));
+                fill = 1;
+                NEW objectsHead {
+                    horizontal = TRUE;
+                    alignment = STRETCH;
+                    NEW criterion {
+                        caption = 'Критерий';
+                        horizontal = TRUE;
+                        MOVE PROPERTY(nameBatchDimension(b));
+                        MOVE PROPERTY(value(b));
+                        MOVE PROPERTY(activeOnly(b));
+                    }
+                    NEW assignment {
+                        caption = 'Ответственный';
+                        horizontal = TRUE;
+                        MOVE PROPERTY(nameAssignByRole(b));
+                        MOVE PROPERTY(excludeNoPerformer(b));
+                    }
+                }
+                MOVE BOX(o) {
+                    caption = '';
+                    fill = 1;
+                }
+            }
         }
-        MOVE PROPERTY(createBatch(b));
     }
+    PROPERTY(excluded(b, o)) { changeOnSingleClick = TRUE; }
 }
 
 openTaskBatch 'Пачка задач' () {

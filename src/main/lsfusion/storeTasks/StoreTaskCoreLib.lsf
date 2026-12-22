@@ -78,7 +78,7 @@ REQUIRE StoreTaskSettings,
         // issue is a plain instruction on that same photo-confirmation execution)
         Recount, PriceCheck, Corrective, CorrectiveRecheck, CorrectiveManualRecheck, Issue,
         StoreTaskCreate,
-        TaskBatch, TaskBatchForm,
+        TaskBatch, TaskBatchForm, TaskBatchSubject,
         StoreTaskKanban,
         // оформление десктопа: подписи навигатора и режимы форм — реестр, журнал,
         // карточка. Меняют только вид: состав меню и содержимое форм собирают модули выше

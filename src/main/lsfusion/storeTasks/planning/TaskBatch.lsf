@@ -4,7 +4,7 @@ MODULE TaskBatch;
 // типом, бланком, сроком и приоритетом; создаёт их doCreateTask (StoreTaskCreate).
 // StoreTaskSettings — seedRequiredData, которым снимается ошибочный признак «Внеплановая»
 REQUIRE ObjectDimension, ObjectRole, StoreTaskRights, StoreTaskCreate, StoreTaskSettings, CheckObject,
-        StoreTaskCore, StoreTaskType, StoreTaskPriority, FormTask, Template, TaskPerformer;
+        StoreTaskCore, StoreTaskType, StoreTaskPriority, FormTask, Template, TaskPerformer, RefValue, Field, FieldType;
 
 NAMESPACE StoreTask;
 
@@ -25,7 +25,13 @@ requirePhoto 'Требовать фото' = DATA BOOLEAN (TaskBatch);
 author 'Автор' = DATA TaskPerformer (TaskBatch);
 dateTime 'Дата и время' = DATA DATETIME (TaskBatch) IN id;
 
-excluded 'Выброшен из пачки' = DATA BOOLEAN (TaskBatch, CheckObject) CHARWIDTH 16;
+excluded 'Исключён' = DATA BOOLEAN (TaskBatch, CheckObject) CHARWIDTH 10;
+
+// Исключения отмечают по списку объектов и их ответственным: сменился критерий или роль —
+// список другой, и оставшаяся отметка молча лишила бы объект задачи.
+resetExcluded (TaskBatch b) {
+    excluded(b, CheckObject o) <- NULL WHERE excluded(b, o);
+}
 
 batch = DATA TaskBatch (Task) INDEXED;
 
@@ -42,15 +48,44 @@ countInBatch 'Попало' (TaskBatch b) = GROUP SUM 1 IF inBatch(b, CheckObjec
 countToCreate 'К созданию' (TaskBatch b) = GROUP SUM 1 IF inBatch(b, CheckObject o) AND NOT excluded(b, o);
 countBatchTask 'Создано задач' (TaskBatch b) = GROUP SUM 1 IF batch(Task t) = b;
 
+// Роль, по которой задачи пачки получают исполнителя: одна на все объекты, человек свой на
+// каждом — как у графика и правил назначения. Не выбрана — старшая роль, в которой на
+// объекте есть действующий человек (batchRole(o)), и тогда на разных объектах задача может
+// уйти разным ролям. Выбрана, а в ней на объекте никого — задача без исполнителя: подмена
+// другой ролью унесла бы её тому, кому автор её не адресовал.
+assignByRole = DATA ObjectRole (TaskBatch);
+nameAssignByRole 'Роль на объекте' (TaskBatch b) = name(assignByRole(b));
+
 batchRole (CheckObject o) = GROUP LAST ObjectRole r ORDER DESC order(r), r
     WHERE active(r) AND person(o, r) AND NOT archived(person(o, r));
 
-batchPerformer (CheckObject o) = person(o, batchRole(o));
-nameBatchPerformer 'Ответственный' (CheckObject o) = name(batchPerformer(o)) CHARWIDTH 20;
+batchPerformer (TaskBatch b, CheckObject o) = person(o, OVERRIDE assignByRole(b), batchRole(o));
+nameBatchPerformer 'Ответственный' (TaskBatch b, CheckObject o) = name(batchPerformer(b, o)) CHARWIDTH 20;
 
 noPerformer 'Нет ответственного' (TaskBatch b, CheckObject o) =
-    TRUE IF inBatch(b, o) AND NOT batchPerformer(o) CHARWIDTH 16;
+    TRUE IF inBatch(b, o) AND NOT batchPerformer(b, o) CHARWIDTH 16;
 countNoPerformer 'Без ответственного' (TaskBatch b) = GROUP SUM 1 IF noPerformer(b, CheckObject o) AND NOT excluded(b, o);
+
+// Позиции задания — предметы справочника, которые попадут строками в бланк каждой задачи;
+// перечень один на пачку. Строки бланка заводит хост (fillRows), поэтому и состав задачи
+// хранит он: реализует batchTaskRows и объявляет в keepsTaskRows каналы, для которых это
+// умеет. Канал без такой реализации перечислять незачем — до бланка перечень не дойдёт.
+requestedSubject 'Позиция задания' = DATA BOOLEAN (TaskBatch, RefValue);
+countRequested 'Позиций' (TaskBatch b) = GROUP SUM 1 IF requestedSubject(b, RefValue v);
+
+keepsTaskRows = ABSTRACT CASE BOOLEAN (STRING[30]);
+batchTaskRows ABSTRACT LIST (Task, TaskBatch);
+
+// Канал позиций — у первого по порядку поля бланка, строки которого ставит хост
+subjectKind (TaskBatch b) = GROUP LAST subjectKind(Field f)
+    ORDER DESC sortingOrder(section(f)), sortingOrder(f), f
+    WHERE template(f) = template(b) AND type(f) = FieldType.table AND rowSource(f) = 'host'
+        AND keepsTaskRows(subjectKind(f));
+
+// Бланк сменился — позиции прежнего канала новому не подходят
+dropForeignSubjects (TaskBatch b) {
+    requestedSubject(b, RefValue v) <- NULL WHERE requestedSubject(b, v) AND NOT kind(v) = subjectKind(b);
+}
 
 batchLimit 'Задач в одной пачке, не больше' = DATA INTEGER ();
 batchLimitOrDefault () = OVERRIDE (batchLimit() IF batchLimit() > 0), 50;
@@ -99,10 +134,11 @@ createBatch 'Создать' (TaskBatch b) {
         RETURN;
     }
     FOR inBatch(b, CheckObject o) AND NOT excluded(b, o) ORDER name(o), o DO {
-        doCreateTask(type(b), o, name(b), template(b), batchPerformer(o),
+        doCreateTask(type(b), o, name(b), template(b), batchPerformer(b, o),
                      NULL, deadline(b), priority(b), description(b), requirePhoto(b), NULL, NULL, NULL);
         IF createRefusal() THEN BREAK;
         batch(createdTask()) <- b;
+        batchTaskRows(createdTask(), b);
     }
     IF createRefusal() THEN {
         MESSAGE createRefusal() NOWAIT;
@@ -112,7 +148,7 @@ createBatch 'Создать' (TaskBatch b) {
         IF NOT canceled() THEN
             MESSAGE CONCAT '\n',
                 'Создано задач: ' + countBatchTask(b),
-                'Выброшено из пачки: ' + (countInBatch(b) (-) countToCreate(b)),
+                'Исключено из пачки: ' + (countInBatch(b) (-) countToCreate(b)),
                 'Без ответственного: ' + (GROUP SUM 1 IF batch(Task t) = b AND NOT assignedTo(t))
                     + ' — задачи созданы без исполнителя';
     }

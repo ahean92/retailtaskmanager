@@ -1,0 +1,96 @@
+MODULE TaskBatchSubject;
+
+// Вкладка «Позиции» формы пачки задач и подбор предметов в неё. Вкладка видна, только когда
+// у бланка есть поле, строки которого ставит хост, и хост умеет принять перечень (subjectKind
+// пачки). Свой отбор — дерево групп, например, — хост добавляет расширением формы подбора.
+// Icon — badged, число в подписи вкладки.
+REQUIRE TaskBatch, TaskBatchForm, RefValue, Icon;
+
+NAMESPACE StoreTask;
+
+subjectQuery 'Поиск' = DATA LOCAL ISTRING[100] () CHARWIDTH 40;
+markedSubject 'Отметка' = DATA LOCAL BOOLEAN (RefValue) CHARWIDTH 8;
+// Отметки переживают смену поиска, поэтому отмеченное может быть не на экране
+countMarkedSubject 'Отмечено' () = OVERRIDE (GROUP SUM 1 IF markedSubject(RefValue v)), 0;
+
+FORM batchSubjects 'Подбор позиций'
+    OBJECTS b = TaskBatch PANEL
+    PROPERTIES() subjectQuery, countMarkedSubject READONLY
+
+    OBJECTS v = RefValue
+    PROPERTIES(v) markedSubject
+    PROPERTIES(v) READONLY name, id, barcodes
+    FILTERS kind(v) = subjectKind(b), NOT retired(v), NOT requestedSubject(b, v),
+            NOT subjectQuery() OR matchSubject(v, subjectQuery())
+    ORDERS name(v)
+;
+
+// У хоста с настоящей номенклатурой канал — сотни тысяч позиций: без отбора «все найденные»
+// значило бы весь каталог, а перечень уходит в каждую задачу пачки.
+markFoundSubjects 'Отметить все найденные' () {
+    LOCAL found = INTEGER ();
+    found() <- GROUP SUM 1 IF [FILTER batchSubjects.v](RefValue v);
+    IF found() > 1000 THEN {
+        MESSAGE 'Найдено позиций: ' + found() + '. За раз можно отметить не больше 1000 — сузьте отбор.';
+        RETURN;
+    }
+    markedSubject(RefValue v) <- TRUE WHERE [FILTER batchSubjects.v](v);
+}
+
+EXTEND FORM batchSubjects
+    PROPERTIES() markFoundSubjects DRAW v TOOLBAR
+;
+
+DESIGN batchSubjects {
+    OBJECTS {
+        NEW header FIRST {
+            horizontal = TRUE;
+            MOVE PROPERTY(subjectQuery());
+            MOVE PROPERTY(countMarkedSubject());
+        }
+        MOVE BOX(v) { caption = ''; fill = 1; }
+    }
+    PROPERTY(markedSubject(v)) { changeOnSingleClick = TRUE; }
+}
+
+addSubjects 'Добавить позиции' (TaskBatch b) {
+    subjectQuery() <- NULL;
+    markedSubject(RefValue v) <- NULL WHERE markedSubject(v);
+    DIALOG batchSubjects OBJECTS b = b DO
+        requestedSubject(b, RefValue v) <- TRUE WHERE markedSubject(v);
+}
+
+dropSubject 'Убрать' (TaskBatch b, RefValue v) {
+    requestedSubject(b, v) <- NULL;
+}
+
+subjectHint 'Внимание' (TaskBatch b) =
+    'Позиции не перечислены: в бланк попадёт весь ассортимент объекта' IF b IS TaskBatch AND NOT countRequested(b);
+
+EXTEND FORM taskBatch
+    PROPERTIES(b) READONLY subjectHint SHOWIF subjectHint(b)
+
+    OBJECTS v = RefValue
+    PROPERTIES(v) READONLY name, id
+    PROPERTIES(b) addSubjects DRAW v TOOLBAR DISABLEIF countBatchTask(b)
+    PROPERTIES(b, v) dropSubject TOOLBAR DISABLEIF countBatchTask(b)
+    FILTERS requestedSubject(b, v)
+    ORDERS name(v)
+;
+
+DESIGN taskBatch {
+    pages {
+        NEW subjectsPage {
+            caption = badged('Позиции', countRequested(b));
+            fill = 1;
+            showIf = subjectKind(b);
+            NEW subjectsHead {
+                horizontal = TRUE;
+                alignment = STRETCH;
+                MOVE PROPERTY(addSubjects(b));
+                MOVE PROPERTY(subjectHint(b)) { fill = 1; }
+            }
+            MOVE BOX(v) { caption = ''; fill = 1; }
+        }
+    }
+}

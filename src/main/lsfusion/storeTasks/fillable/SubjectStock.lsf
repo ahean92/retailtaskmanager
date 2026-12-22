@@ -2,8 +2,9 @@ MODULE SubjectStock;
 
 // StoreTaskCore — task/checkObject; Filling — Filling; FillRow — FillRow/rowKey/subjectName;
 // Field — subjectKind; RefValue — available, countsStock; StoreTaskSettings — папка catalogs
-// (транзитивному REQUIRE не доверять)
-REQUIRE SubjectItem, HostRow, StoreTaskCore, Filling, FillRow, Field, RefValue, StoreTaskSettings, StoreTaskRights;
+// TaskBatch — позиции пачки задач (транзитивному REQUIRE не доверять)
+REQUIRE SubjectItem, HostRow, StoreTaskCore, Filling, FillRow, Field, RefValue, StoreTaskSettings, StoreTaskRights,
+        TaskBatch;
 
 NAMESPACE StoreTask;
 
@@ -21,8 +22,19 @@ countsStock (STRING[30] k) += WHEN k = 'item' THEN TRUE;
 CONSTRAINT CHANGED(stockItem(SubjectItem s, CheckObject o)) AND s IS SubjectItem AND o IS CheckObject AND catalogsLocked()
     MESSAGE 'Править справочники может роль с правом «Править шаблоны и справочники»';
 
+// Что перечислил автор пачки — у самой задачи: бланк заводится при старте выполнения, позже
+// её создания. Ничего не перечислено — в бланк идут все остатки объекта.
+requestedSubject 'Позиция задания' = DATA BOOLEAN (Task, SubjectItem);
+countRequested 'Позиций' (Task t) = GROUP SUM 1 IF requestedSubject(t, SubjectItem s);
+
+keepsTaskRows (STRING[30] k) += WHEN k = 'item' THEN TRUE;
+batchTaskRows (Task t, TaskBatch b) + {
+    requestedSubject(t, SubjectItem s) <- TRUE WHERE requestedSubject(b, s);
+}
+
 fillRows (Filling e, Field f) + {
-    FOR subjectKind(f) = 'item' AND stockItem(SubjectItem s, checkObject(task(e))) AND NOT hostRowExists(e, f, s)
+    FOR subjectKind(f) = 'item' AND NOT hostRowExists(e, f, SubjectItem s)
+            AND (IF countRequested(task(e)) THEN requestedSubject(task(e), s) ELSE stockItem(s, checkObject(task(e))))
         NEW r = FillRow DO {
         filling(r) <- e;
         tableField(r) <- f;

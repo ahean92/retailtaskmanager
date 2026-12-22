@@ -1,0 +1,189 @@
+// Пачка задач: роль ответственного и позиции задания на standalone-хосте с остатками.
+LOCAL NESTED fails = STRING();
+LOCAL NESTED n = INTEGER();
+n() <- 0;
+
+LOCAL NESTED o1 = StoreTask.CheckAsset();
+LOCAL NESTED o2 = StoreTask.CheckAsset();
+LOCAL NESTED o3 = StoreTask.CheckAsset();
+LOCAL NESTED dm = StoreTask.ObjectDimension();
+LOCAL NESTED rHead = StoreTask.ObjectRole();
+LOCAL NESTED rDeputy = StoreTask.ObjectRole();
+LOCAL NESTED uHead = CustomUser();
+LOCAL NESTED uDeputy = CustomUser();
+LOCAL NESTED tp = StoreTask.Template();
+LOCAL NESTED tpPlain = StoreTask.Template();
+LOCAL NESTED b1 = StoreTask.TaskBatch();
+LOCAL NESTED b2 = StoreTask.TaskBatch();
+LOCAL NESTED b3 = StoreTask.TaskBatch();
+LOCAL NESTED t1 = StoreTask.Task();
+LOCAL NESTED t2 = StoreTask.Task();
+
+// ===== Синтетика: два объекта, две роли (на втором объекте — только заместитель), 305 позиций =====
+NEW d = StoreTask.ObjectDimension { dm() <- d; StoreTask.id(d) <- r'BATCHTEST'; StoreTask.name(d) <- 'Автотест Разрез'; }
+NEW a = StoreTask.CheckAsset { o1() <- a; StoreTask.assetId(a) <- r'BATCHTEST1'; StoreTask.assetName(a) <- 'Автотест Объект 1'; StoreTask.dimensionData(a, dm()) <- r'Автотест'; }
+NEW a = StoreTask.CheckAsset { o2() <- a; StoreTask.assetId(a) <- r'BATCHTEST2'; StoreTask.assetName(a) <- 'Автотест Объект 2'; StoreTask.dimensionData(a, dm()) <- r'Автотест'; }
+// Другое значение разреза: в пачку по «Автотест» не входит
+NEW a = StoreTask.CheckAsset { o3() <- a; StoreTask.assetId(a) <- r'BATCHTEST3'; StoreTask.assetName(a) <- 'Автотест Объект 3'; StoreTask.dimensionData(a, dm()) <- r'Автотест2'; }
+NEW r = StoreTask.ObjectRole { rHead() <- r; StoreTask.id(r) <- r'batchtest.head'; StoreTask.name(r) <- 'Автотест Заведующий'; StoreTask.order(r) <- 1; }
+NEW r = StoreTask.ObjectRole { rDeputy() <- r; StoreTask.id(r) <- r'batchtest.dep'; StoreTask.name(r) <- 'Автотест Заместитель'; StoreTask.order(r) <- 2; }
+NEW u = CustomUser { uHead() <- u; firstName(u) <- 'Автотест'; lastName(u) <- 'Заведующий'; login(u) <- r'batchtest.head'; }
+NEW u = CustomUser { uDeputy() <- u; firstName(u) <- 'Автотест'; lastName(u) <- 'Заместитель'; login(u) <- r'batchtest.dep'; }
+FOR iterate(INTEGER i, 1, 305) NEW s = StoreTask.SubjectItem DO {
+    StoreTask.itemId(s) <- 'BATCHTEST' + STRING(i);
+    StoreTask.itemName(s) <- 'Автотест Позиция ' + STRING(i);
+}
+NEW x = StoreTask.Template { tp() <- x; StoreTask.code(x) <- r'BATCHTEST'; StoreTask.name(x) <- 'Автотест Пересчёт';
+    NEW sc = StoreTask.Section { StoreTask.template(sc) <- x; StoreTask.name(sc) <- 'Позиции';
+        NEW fd = StoreTask.Field { StoreTask.section(fd) <- sc; StoreTask.code(fd) <- r'tbl';
+            StoreTask.name(fd) <- 'Позиции'; StoreTask.type(fd) <- StoreTask.FieldType.table;
+            StoreTask.subjectKind(fd) <- r'item'; StoreTask.rowSource(fd) <- r'host'; } } }
+NEW x = StoreTask.Template { tpPlain() <- x; StoreTask.code(x) <- r'BATCHTESTP'; StoreTask.name(x) <- 'Автотест Без таблицы';
+    NEW sc = StoreTask.Section { StoreTask.template(sc) <- x; StoreTask.name(sc) <- 'Раздел';
+        NEW fd = StoreTask.Field { StoreTask.section(fd) <- sc; StoreTask.code(fd) <- r'txt';
+            StoreTask.name(fd) <- 'Текст'; StoreTask.type(fd) <- StoreTask.FieldType.text; } } }
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'apply@seed: ' + (OVERRIDE System.applyMessage(), 'canceled');
+
+StoreTask.responsibleData(o1(), rHead()) <- StoreTask.performer[User](uHead());
+StoreTask.responsibleData(o1(), rDeputy()) <- StoreTask.performer[User](uDeputy());
+StoreTask.responsibleData(o2(), rDeputy()) <- StoreTask.performer[User](uDeputy());
+// В остатках обоих объектов — позиции 1..3
+StoreTask.stockItem(StoreTask.SubjectItem s, o1()) <- TRUE
+    WHERE StoreTask.itemId(s) = r'BATCHTEST1' OR StoreTask.itemId(s) = r'BATCHTEST2' OR StoreTask.itemId(s) = r'BATCHTEST3';
+StoreTask.stockItem(StoreTask.SubjectItem s, o2()) <- TRUE
+    WHERE StoreTask.itemId(s) = r'BATCHTEST1' OR StoreTask.itemId(s) = r'BATCHTEST2' OR StoreTask.itemId(s) = r'BATCHTEST3';
+NEW b = StoreTask.TaskBatch { b1() <- b; StoreTask.name(b) <- r'BATCHTEST с позициями'; }
+NEW b = StoreTask.TaskBatch { b2() <- b; StoreTask.name(b) <- r'BATCHTEST без позиций'; }
+NEW b = StoreTask.TaskBatch { b3() <- b; StoreTask.name(b) <- r'BATCHTEST триста'; }
+FOR StoreTask.name(StoreTask.TaskBatch b) LIKE r'BATCHTEST%' DO {
+    StoreTask.type(b) <- StoreTask.taskType(r'checklist');
+    StoreTask.template(b) <- tp();
+    StoreTask.dimension(b) <- dm();
+    StoreTask.value(b) <- r'Автотест';
+}
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'apply@batch: ' + (OVERRIDE System.applyMessage(), 'canceled');
+
+// ===== Роль =====
+n() <- n() + 1;
+IF NOT StoreTask.batchPerformer(b1(), o1()) = StoreTask.performer[User](uHead()) THEN fails() <- CONCAT '\n', fails(), 'R1. роль не выбрана: на объекте 1 ожидалась старшая роль';
+n() <- n() + 1;
+IF NOT StoreTask.batchPerformer(b1(), o2()) = StoreTask.performer[User](uDeputy()) THEN fails() <- CONCAT '\n', fails(), 'R2. роль не выбрана: на объекте 2 ожидался заместитель';
+n() <- n() + 1;
+IF StoreTask.countNoPerformer(b1()) THEN fails() <- CONCAT '\n', fails(), 'R3. роль не выбрана: «Без ответственного» должно быть пусто';
+
+StoreTask.assignByRole(b1()) <- rHead();
+n() <- n() + 1;
+IF StoreTask.batchPerformer(b1(), o2()) THEN fails() <- CONCAT '\n', fails(), 'R4. роль «Заведующий»: на объекте 2 её нет, подменять другой нельзя';
+n() <- n() + 1;
+IF NOT (OVERRIDE StoreTask.countNoPerformer(b1()), 0) = 1 THEN fails() <- CONCAT '\n', fails(), 'R5. «Без ответственного»: ожидался 1, получено ' + (OVERRIDE StoreTask.countNoPerformer(b1()), 0);
+
+// Исключение — на второй пачке, чтобы первая создала задачу и без исполнителя
+StoreTask.assignByRole(b2()) <- rHead();
+StoreTask.excludeNoPerformer(b2());
+n() <- n() + 1;
+IF NOT (OVERRIDE StoreTask.countToCreate(b2()), 0) = 1 OR StoreTask.countNoPerformer(b2()) THEN fails() <- CONCAT '\n', fails(), 'R6. исключение: ожидалась 1 задача к созданию и никого без ответственного';
+
+// ===== Критерий: скрытый разрезом объект и сброс исключений =====
+// Сначала все активные, затем разрез: объект 3 был в пачке не исключённым и ушёл из неё
+StoreTask.activeOnly(b1()) <- TRUE;
+StoreTask.dimension(b1()) <- NULL;
+StoreTask.value(b1()) <- NULL;
+n() <- n() + 1;
+IF NOT StoreTask.inBatch(b1(), o3()) THEN fails() <- CONCAT '\n', fails(), 'K1. все активные: объект 3 должен быть в пачке';
+StoreTask.excluded(b1(), o1()) <- TRUE;
+StoreTask.excluded(b2(), o2()) <- TRUE;
+StoreTask.resetExcluded(b1());
+n() <- n() + 1;
+IF StoreTask.excluded(b1(), o1()) OR NOT StoreTask.excluded(b2(), o2()) THEN fails() <- CONCAT '\n', fails(), 'K2. сброс исключений: свои должны сняться, чужой пачки — остаться';
+StoreTask.dimension(b1()) <- dm();
+StoreTask.value(b1()) <- r'Автотест';
+n() <- n() + 1;
+IF StoreTask.inBatch(b1(), o3()) OR NOT (OVERRIDE StoreTask.countToCreate(b1()), 0) = 2 THEN fails() <- CONCAT '\n', fails(), 'K3. разрез «Автотест»: ожидались 2 объекта к созданию без объекта 3';
+
+// ===== Позиции: канал, сброс при смене бланка =====
+n() <- n() + 1;
+IF NOT StoreTask.subjectKind(b1()) = r'item' THEN fails() <- CONCAT '\n', fails(), 'P1. канал позиций пачки: ожидался item, получено ' + (OVERRIDE StoreTask.subjectKind(b1()), 'NULL');
+StoreTask.requestedSubject(b3(), StoreTask.subjectItem(r'BATCHTEST1')) <- TRUE;
+StoreTask.template(b3()) <- tpPlain();
+n() <- n() + 1;
+IF StoreTask.subjectKind(b3()) THEN fails() <- CONCAT '\n', fails(), 'P2. у бланка без таблицы хоста канала позиций быть не должно';
+StoreTask.dropForeignSubjects(b3());
+n() <- n() + 1;
+IF StoreTask.countRequested(b3()) THEN fails() <- CONCAT '\n', fails(), 'P3. смена бланка не сбросила позиции прежнего канала';
+StoreTask.template(b3()) <- tp();
+
+// ===== Позиции: перенос в задачу и строки бланка =====
+// BATCHTEST2 в остатках, BATCHTEST300 — нет: перечисленное попадает в бланк независимо от остатков
+StoreTask.requestedSubject(b1(), StoreTask.subjectItem(r'BATCHTEST2')) <- TRUE;
+StoreTask.requestedSubject(b1(), StoreTask.subjectItem(r'BATCHTEST300')) <- TRUE;
+StoreTask.dropForeignSubjects(b1());
+n() <- n() + 1;
+IF NOT (OVERRIDE StoreTask.countRequested(b1()), 0) = 2 THEN fails() <- CONCAT '\n', fails(), 'P4. сброс тронул позиции своего канала';
+
+// Отказ: пачка сверх потолка не оставляет ни задач, ни состава
+StoreTask.batchLimit() <- 1;
+StoreTask.createBatch(b1());
+n() <- n() + 1;
+IF (GROUP SUM 1 IF StoreTask.batch(StoreTask.Task t) = b1()) OR (GROUP SUM 1 IF StoreTask.requestedSubject(StoreTask.Task t, StoreTask.SubjectItem s) AND StoreTask.name(t) LIKE r'BATCHTEST%') THEN
+    fails() <- CONCAT '\n', fails(), 'P5. отказ оставил задачи или состав';
+StoreTask.batchLimit() <- NULL;
+
+StoreTask.requestedSubject(b3(), StoreTask.SubjectItem s) <- TRUE WHERE StoreTask.itemId(s) LIKE r'BATCHTEST%' AND NOT StoreTask.itemId(s) LIKE r'BATCHTEST30_';
+StoreTask.requestedSubject(b3(), StoreTask.subjectItem(r'BATCHTEST300')) <- TRUE;
+StoreTask.createBatch(b1());
+StoreTask.createBatch(b2());
+StoreTask.createBatch(b3());
+n() <- n() + 1;
+IF NOT (OVERRIDE StoreTask.countBatchTask(b1()), 0) = 2 THEN fails() <- CONCAT '\n', fails(), 'C1. ожидались 2 задачи, создано ' + (OVERRIDE StoreTask.countBatchTask(b1()), 0);
+t1() <- GROUP MAX StoreTask.Task t IF StoreTask.batch(t) = b1() AND StoreTask.checkObject(t) = o1();
+t2() <- GROUP MAX StoreTask.Task t IF StoreTask.batch(t) = b1() AND StoreTask.checkObject(t) = o2();
+n() <- n() + 1;
+IF (GROUP SUM 1 IF StoreTask.batch(StoreTask.Task t) = b1() AND StoreTask.checkObject(t) = o3()) THEN fails() <- CONCAT '\n', fails(), 'C1a. задача создана объекту, скрытому разрезом';
+n() <- n() + 1;
+IF NOT StoreTask.assignedTo(t1()) = StoreTask.performer[User](uHead()) THEN fails() <- CONCAT '\n', fails(), 'C2. задача объекта 1 ушла не заведующему';
+n() <- n() + 1;
+IF StoreTask.assignedTo(t2()) THEN fails() <- CONCAT '\n', fails(), 'C3. задача объекта 2 — без исполнителя: роли на нём нет';
+n() <- n() + 1;
+IF NOT ((OVERRIDE StoreTask.countRequested(t1()), 0) = 2 AND (OVERRIDE StoreTask.countRequested(t2()), 0) = 2) THEN fails() <- CONCAT '\n', fails(), 'C4. состав дошёл не до каждой задачи пачки';
+
+// Бланк заводится при старте выполнения — позже создания задачи и другой сессией
+FOR StoreTask.batch(StoreTask.Task t) AND StoreTask.checkObject(t) = o1() AND StoreTask.name(t) LIKE r'BATCHTEST%' NEW e = StoreTask.Filling DO {
+    StoreTask.task(e) <- t;
+    StoreTask.template(e) <- tp();
+}
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'apply@filling: ' + (OVERRIDE System.applyMessage(), 'canceled');
+LOCAL rows = INTEGER (StoreTask.Task);
+rows(StoreTask.Task t) <- GROUP SUM 1 IF StoreTask.task(StoreTask.filling(StoreTask.FillRow r)) = t;
+n() <- n() + 1;
+IF NOT ((OVERRIDE rows(t1()), 0) = 2
+        AND (GROUP SUM 1 IF StoreTask.task(StoreTask.filling(StoreTask.FillRow r)) = t1()
+             AND (StoreTask.subject(r) = StoreTask.subjectItem(r'BATCHTEST2') OR StoreTask.subject(r) = StoreTask.subjectItem(r'BATCHTEST300'))) = 2) THEN
+    fails() <- CONCAT '\n', fails(), 'F1. в бланке ожидались ровно 2 перечисленные позиции, строк ' + (OVERRIDE rows(t1()), 0);
+n() <- n() + 1;
+IF NOT (OVERRIDE (GROUP MAX rows(StoreTask.Task t) IF StoreTask.batch(t) = b2()), 0) = 3 THEN
+    fails() <- CONCAT '\n', fails(), 'F2. без перечня ожидались 3 позиции остатков, строк ' + (OVERRIDE (GROUP MAX rows(StoreTask.Task t) IF StoreTask.batch(t) = b2()), 0);
+n() <- n() + 1;
+IF NOT (OVERRIDE (GROUP MAX rows(StoreTask.Task t) IF StoreTask.batch(t) = b3() AND StoreTask.checkObject(t) = o1()), 0) = 300 THEN
+    fails() <- CONCAT '\n', fails(), 'F3. ожидались 300 строк, получено ' + (OVERRIDE (GROUP MAX rows(StoreTask.Task t) IF StoreTask.batch(t) = b3() AND StoreTask.checkObject(t) = o1()), 0);
+
+// ===== Уборка =====
+DELETE StoreTask.Notification nt WHERE StoreTask.performer(nt) = StoreTask.performer[User](uHead())
+    OR StoreTask.performer(nt) = StoreTask.performer[User](uDeputy());
+DELETE StoreTask.Filling e WHERE StoreTask.name(StoreTask.task(e)) LIKE r'BATCHTEST%';
+DELETE StoreTask.Task t WHERE StoreTask.name(t) LIKE r'BATCHTEST%';
+DELETE StoreTask.TaskBatch b WHERE StoreTask.name(b) LIKE r'BATCHTEST%';
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'apply@clean1: ' + (OVERRIDE System.applyMessage(), 'canceled');
+DELETE StoreTask.Template x WHERE StoreTask.code(x) LIKE r'BATCHTEST%';
+DELETE StoreTask.SubjectItem s WHERE StoreTask.itemId(s) LIKE r'BATCHTEST%';
+DELETE StoreTask.CheckAsset a WHERE StoreTask.assetId(a) LIKE r'BATCHTEST%';
+DELETE StoreTask.ObjectRole r WHERE StoreTask.id(r) LIKE r'batchtest.%';
+DELETE StoreTask.ObjectDimension d WHERE StoreTask.id(d) = r'BATCHTEST';
+DELETE CustomUser u WHERE login(u) LIKE r'batchtest.%';
+APPLY NESTED LOCAL;
+IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'apply@clean2: ' + (OVERRIDE System.applyMessage(), 'canceled');
+
+EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails();
