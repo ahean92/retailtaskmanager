@@ -24,13 +24,17 @@ NAMESPACE StoreTask;
 
 assignedLocked = ABSTRACT BOOLEAN (Task);
 
+changeTaskType (Task t) {
+    DIALOG taskTypees OBJECTS o = type(t) INPUT NULL FILTERS canUse(o) DO { type(t) <- o; }
+}
+
 FORM task 'Задача'
     OBJECTS t = Task PANEL
     PROPERTIES(t) id, name, nameStatus SELECT 'buttonGroup',
                   nameObject, addressObject READONLY,
                   nameAuthor READONLYIF assignedLocked(t), nameAssignedTo READONLYIF assignedLocked(t),
                   nameTakenBy READONLY, takenAt READONLY,
-                  nameType, namePriority, tags,
+                  nameType ON CHANGE changeTaskType(t), namePriority, tags,
                   start, deadline, progress READONLY,
                   clientId READONLY, unplanned READONLY,
                   description
@@ -170,7 +174,7 @@ FORM tasks 'Задачи'
     PROPERTIES(t) NEWSESSION NEW, EDIT, DELETE SHOWIF canCloseForeign()
 
     PROPERTIES nameObjectFilter() ON CHANGE { DIALOG checkObjects OBJECTS o = objectFilter() INPUT NULL DO { objectFilter() <- o; } }
-    PROPERTIES nameTypeFilter() ON CHANGE { DIALOG taskTypees OBJECTS o = typeFilter() INPUT NULL DO { typeFilter() <- o; } }
+    PROPERTIES nameTypeFilter() ON CHANGE { DIALOG taskTypees OBJECTS o = typeFilter() INPUT NULL FILTERS canUse(o) DO { typeFilter() <- o; } }
     PROPERTIES nameMyFilter() SELECT 'dropdown'
     PROPERTIES selectMine(), selectAssigned(), selectFree()
 

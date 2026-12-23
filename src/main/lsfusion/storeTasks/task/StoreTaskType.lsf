@@ -1,6 +1,6 @@
 MODULE StoreTaskType;
 
-REQUIRE StoreTaskSettings, StoreTaskStatus, StoreTaskRights;
+REQUIRE StoreTaskSettings, StoreTaskStatus, StoreTaskRights, Security, Authentication;
 
 NAMESPACE StoreTask;
 
@@ -19,6 +19,9 @@ taskType = GROUP AGGR TaskType t BY id(t);
 // модуль отвечает только за свой тип.
 usesTemplate = ABSTRACT CASE BOOLEAN (TaskType);
 
+@roleVisibility(TaskType);
+canUse (TaskType tt) = NOT hasRoleScope(tt) OR inCurrentRole(tt);
+
 in 'Вкл.' = DATA BOOLEAN (TaskType, TaskStatus);
 countStatus (TaskType t) = GROUP SUM 1 IF in(t, TaskStatus l) MATERIALIZED;
 
@@ -32,6 +35,11 @@ FORM taskType 'Тип задачи'
     PROPERTIES(s) READONLY name
     PROPERTIES             in(o, s)
 
+    OBJECTS r = UserRole
+    PROPERTIES(r) READONLY name
+    PROPERTIES roleOn(o, r)
+    ORDERS name(r)
+
     EDIT TaskType OBJECT o;
 ;
 
@@ -42,6 +50,7 @@ DESIGN taskType {
             tabbed = TRUE;
         }
     }
+    BOX(r) { caption = 'Могут ставить задачи'; }
 }
 
 FORM taskTypees 'Типы задач'
