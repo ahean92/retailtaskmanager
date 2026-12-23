@@ -46,6 +46,7 @@ param(
     # -Base указывает на свою новую базу 6.2, поднятую не этим скриптом (например с дефектом,
     # внесённым в копию classes): засеять её и гнать весь набор, а не только проверки 'any'
     [switch]$Own62,
+    [string]$ConflictLog,
     # оставить свой сервер поднятым после набора (разбор упавшей проверки); вывод тогда не
     # передавать в конвейер — сервер наследует его дескрипторы, и конвейер ждал бы остановки
     [switch]$KeepRunning
@@ -108,6 +109,7 @@ $suite = @(
     @{ Name = 'notification_daily_check';   Host = '62'; Kind = 'ps1' }
     @{ Name = 'chat_group_check';           Host = '62'; Kind = 'ps1' }
     @{ Name = 'past_checks_api_check';      Host = '62'; Kind = 'ps1' }
+    @{ Name = 'photo_upload_race_check';    Host = '62'; Kind = 'ps1' }
 )
 
 # из командной строки (-File) список приходит одной строкой «a,b»
@@ -190,6 +192,7 @@ try {
         if ($h.Code -ne 0) { throw "сервер 6.2 не поднялся (код $($h.Code))" }
         $Base = ($h.Out | Where-Object { $_ -match '^Base=' } | Select-Object -Last 1) -replace '^Base=', ''
         if (-not $Base) { $Base = "http://localhost:$HttpPort" }
+        $ConflictLog = Join-Path $workDir 'logs/sqlconflict.log'
         Write-Host "$(Get-Date -Format HH:mm:ss) сервер поднят: $Base; посев"
     }
     if ($own -or $Own62) {
@@ -212,6 +215,10 @@ try {
                 $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $tests ($t.Name + '.ps1')),
                             '-Base', $Base, '-Admin', $User)
                 if ($Pass) { $psArgs += @('-AdminPass', $Pass) }
+                if ($t.Name -eq 'photo_upload_race_check') {
+                    if (-not $ConflictLog) { throw 'Для проверки гонки снимков укажите -ConflictLog с журналом sqlconflict.log этого хоста' }
+                    $psArgs += @('-ConflictLog', $ConflictLog)
+                }
                 $ErrorActionPreference = 'Continue'
                 $out = @(& powershell @psArgs 2>&1 | ForEach-Object { "$_" })
                 $ErrorActionPreference = 'Stop'

@@ -158,34 +158,45 @@ apiSimpleInfo (STRING[50] id) {
 // clientId (#37348) — ключ идемпотентности, как у apiSetFieldPhoto бланка и
 // apiAddTaskFile: повтор известного ключа — 200 без тела ДО гвардов, включая гвард
 // завершённости, — снимок, чей ответ потерялся до завершения, не должен застревать
-// в очереди навсегда. Без ключа снимок пишется без проверки повтора. APPLY
-// SERIALIZABLE: гонку двух одновременных первых постов одного ключа валит
-// уникальность GROUP AGGR, ретрай проигравшего попадает на идемпотентный RETURN.
+// в очереди навсегда. Без ключа снимок пишется без проверки повтора. При конфликте
+// записи APPLY SERIALIZABLE заново проверяет ключ и вычисляет индекс в своём теле:
+// тот же ключ не добавляет дубль, другой получает следующий свободный индекс.
+saveSimplePhoto (STRING[50] id, SimpleExecution e, STRING[36] key, TEXT content) {
+    NEWSESSION NESTED (statusHttpTo, exportFile) {
+        IF NOT (content = '') THEN uprightPhoto(IMAGEFILE(decode(content, r'base64')));
+        APPLY NESTED (statusHttpTo, exportFile) SERIALIZABLE {
+            IF key AND e = simpleByTask(id) AND photoByClientId(e, key) THEN RETURN;
+            requireSimpleWrite(id);
+            IF simpleDenied() THEN RETURN;
+            IF NOT e = simpleByTask(id) THEN refuse('Выполнение задачи сменилось');
+            IF content = '' THEN {
+                // ключ стирается вместе со снимком — правило «ключ есть ⟺ снимок есть»
+                photo(e, INTEGER i) <- NULL;
+                clientId(e, INTEGER i) <- NULL;
+            } ELSE {
+                LOCAL aIndex = INTEGER();
+                // индекс считается один раз: после записи photo он был бы уже «максимум + 2»
+                aIndex() <- (OVERRIDE lastPhotoIndex(e), 0) + 1;
+                photo(e, aIndex()) <- uprightPhotoResult();
+                clientId(e, aIndex()) <- key;
+            }
+        }
+        IF canceled() THEN refuse(applyMessage());
+    }
+}
+
 apiSetSimplePhoto (FILE body) {
     LOCAL aId = STRING[50]();
     LOCAL aClientId = STRING[36]();
     LOCAL aPhoto = TEXT();
-    LOCAL aIndex = INTEGER();
+    LOCAL target = SimpleExecution();
     IMPORT JSON FROM body AS FILE TO() aId = id, aClientId = clientId, aPhoto = photo;
-    IF aClientId() AND photoByClientId(simpleByTask(aId()), aClientId()) THEN RETURN;
+    target() <- simpleByTask(aId());
+    IF aClientId() AND photoByClientId(target(), aClientId()) THEN RETURN;
     requireSimpleWrite(aId());
     IF simpleDenied() THEN RETURN;
     requirePhotoSize(aPhoto());
-    NEWSESSION NESTED (aId, aClientId, aPhoto, aIndex) {
-        IF aPhoto() = '' THEN {
-            // ключ стирается вместе со снимком — правило «ключ есть ⟺ снимок есть»
-            photo(simpleByTask(aId()), INTEGER i) <- NULL;
-            clientId(simpleByTask(aId()), INTEGER i) <- NULL;
-        } ELSE {
-            // индекс считается один раз: после записи photo он был бы уже «максимум + 2»
-            aIndex() <- (OVERRIDE lastPhotoIndex(simpleByTask(aId())), 0) + 1;
-            uprightPhoto(IMAGEFILE(decode(aPhoto(), 'base64')));
-            photo(simpleByTask(aId()), aIndex()) <- uprightPhotoResult();
-            clientId(simpleByTask(aId()), aIndex()) <- aClientId();
-        }
-        APPLY SERIALIZABLE;
-        IF canceled() THEN refuse(applyMessage());
-    }
+    saveSimplePhoto(aId(), target(), aClientId(), aPhoto());
 } @@api;
 
 // --- убрать один снимок по индексу; оставшиеся индексы НЕ уплотняются ---
