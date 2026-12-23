@@ -125,6 +125,10 @@ n() <- n() + 1;
 IF NOT StoreTask.batchDenied(bt()) = StoreTask.templateMissing(StoreTask.taskType('recount')) THEN fails() <- CONCAT '\n', fails(), 'G1. без критерия и без бланка у бланкового типа: отказ про бланк, получено ' + (OVERRIDE STRING(StoreTask.batchDenied(bt())), 'NULL');
 
 StoreTask.batchLimit() <- 1;
+// Объекты пачки отмечают явно; здесь — все, что под критерием
+StoreTask.pickAll(ba());
+StoreTask.pickAll(bdn());
+StoreTask.pickAll(bd());
 
 n() <- n() + 1;
 IF NOT (StoreTask.batchDenied(ba()) LIKE r'%потолок%') THEN fails() <- CONCAT '\n', fails(), 'D1. потолок: отказ «активные» пуст или без потолка, получено ' + (OVERRIDE STRING(StoreTask.batchDenied(ba())), 'NULL');
@@ -136,7 +140,7 @@ n() <- n() + 1;
 IF NOT (StoreTask.batchDenied(bz()) = r'Нет объектов с таким разрезом') THEN fails() <- CONCAT '\n', fails(), 'D4. ноль объектов: отказ словами постановки, получено ' + (OVERRIDE STRING(StoreTask.batchDenied(bz())), 'NULL');
 
 StoreTask.hostClosed(s2()) <- TRUE;
-StoreTask.excluded(bd(), s1()) <- TRUE;
+StoreTask.picked(bd(), s1()) <- NULL;
 StoreTask.name(bd()) <- 'ZZZ Снять с продажи';
 StoreTask.type(bd()) <- tt();
 

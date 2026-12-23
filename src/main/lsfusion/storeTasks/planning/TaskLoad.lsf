@@ -32,7 +32,7 @@ batchDay 'День нагрузки' (TaskBatch b) = OVERRIDE deadline(b),
 batchEffort (TaskBatch b) = OVERRIDE effortNorm(template(b)), effortNorm(type(b));
 
 batchLoad (TaskBatch b, CheckObject o) =
-    (loadMinutes(o, batchDay(b)) (+) (batchEffort(b) IF NOT excluded(b, o) AND NOT countBatchTask(b)))
+    (loadMinutes(o, batchDay(b)) (+) (batchEffort(b) IF included(b, o) AND NOT countBatchTask(b)))
     IF inBatch(b, o);
 
 batchOverloaded (TaskBatch b, CheckObject o) = overloaded(batchLoad(b, o), availableMinutes(o, batchDay(b)));
@@ -41,12 +41,13 @@ loadBar 'Нагрузка дня' (TaskBatch b, CheckObject o) =
     loadText((OVERRIDE batchLoad(b, o), 0), availableMinutes(o, batchDay(b))) IF inBatch(b, o) CHARWIDTH 30;
 
 countOverloaded 'Перегружено объектов' (TaskBatch b) =
-    GROUP SUM 1 IF batchOverloaded(b, CheckObject o) AND NOT excluded(b, o);
+    GROUP SUM 1 IF batchOverloaded(b, CheckObject o) AND included(b, o);
 
 EXTEND FORM taskBatch
     PROPERTIES(b) READONLY batchDay
     PROPERTIES(b) READONLY countOverloaded SHOWIF countOverloaded(b)
-    PROPERTIES READONLY loadBar(b, o) BACKGROUND RGB(255, 200, 200) IF batchOverloaded(b, o)
+    // NOSTICKY — см. TaskBatchForm: разбор этой формулы занимал секунды первого открытия
+    //PROPERTIES READONLY loadBar(b, o) NOSTICKY BACKGROUND RGB(255, 200, 200) IF batchOverloaded(b, o)
 ;
 
 // Нагрузка — на вкладке «Объекты»: на закрытой вкладке платформа её не читает.

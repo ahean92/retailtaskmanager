@@ -21,8 +21,6 @@ changeBatchType (TaskBatch b) {
         }
 }
 
-templateHint 'Внимание' (TaskBatch b) = templateMissing(type(b)) IF NOT template(b) CHARWIDTH 50;
-
 changeBatchTemplate (TaskBatch b) {
     INPUT tp = template(b) LIST name(tp) WHERE published(tp) DO {
         template(b) <- tp;
@@ -33,27 +31,30 @@ changeBatchTemplate (TaskBatch b) {
 changeBatchDimension (TaskBatch b) {
     INPUT dm = dimension(b) CHANGE LIST name(dm) WHERE active(dm) DO {
         value(b) <- NULL;
-        resetExcluded(b);
+        resetPicked(b);
     }
 }
 
 changeBatchValue (TaskBatch b) {
     INPUT v = value(b) CHANGE LIST dimensionValues(dimension(b), v) DO
-        resetExcluded(b);
+        resetPicked(b);
 }
 
 changeBatchActiveOnly (TaskBatch b) {
     activeOnly(b) <- NOT activeOnly(b);
-    resetExcluded(b);
+    resetPicked(b);
 }
 
 changeBatchRole (TaskBatch b) {
-    INPUT r = assignByRole(b) CHANGE LIST name(r) WHERE active(r) DO
-        resetExcluded(b);
+    INPUT r = assignByRole(b) CHANGE LIST name(r) WHERE active(r);
 }
 
-excludeNoPerformer 'Исключить объекты без ответственного' (TaskBatch b) {
-    excluded(b, CheckObject o) <- TRUE WHERE noPerformer(b, o);
+changeIncluded (TaskBatch b, CheckObject o) {
+    picked(b, o) <- NOT included(b, o);
+}
+
+excludeNoPerformer 'Снять объекты без ответственного' (TaskBatch b) {
+    picked(b, CheckObject o) <- NULL WHERE noPerformer(b, o);
 }
 
 tasksWord (INTEGER n) = CASE
@@ -78,7 +79,6 @@ FORM taskBatch 'Пачка задач'
                  nameBatchTemplate ON CHANGE changeBatchTemplate(b) SHOWIF usesTemplate(type(b))
                      BACKGROUND RGB(255, 200, 200) IF NOT template(b),
                  deadline, nameBatchPriority, requirePhoto, description
-    PROPERTIES(b) READONLY templateHint SHOWIF templateHint(b)
     PROPERTIES(b) READONLYIF countBatchTask(b) nameBatchDimension ON CHANGE changeBatchDimension(b),
                  value ON CHANGE changeBatchValue(b) SHOWIF dimension(b),
                  activeOnly ON CHANGE changeBatchActiveOnly(b),
@@ -88,18 +88,29 @@ FORM taskBatch 'Пачка задач'
     PROPERTIES READONLY inBatchCount 'Попало' = (OVERRIDE countInBatch(b), 0),
                  toCreateCount 'К созданию' = (OVERRIDE countToCreate(b), 0),
                  noPerformerCount 'Без ответственного' = (OVERRIDE countNoPerformer(b), 0)
-    PROPERTIES(b) READONLY batchDenied SHOWIF batchDenied(b) AND NOT batchDenied(b) = templateHint(b)
+    PROPERTIES(b) READONLY batchDenied
     PROPERTIES(b) READONLY countBatchTask SHOWIF countBatchTask(b)
 
     OBJECTS o = CheckObject
-    PROPERTIES excluded(b, o) READONLYIF countBatchTask(b)
-    PROPERTIES(o) READONLY name BACKGROUND RGB(255, 230, 170) IF noPerformer(b, o) AND NOT excluded(b, o),
+    // NOSTICKY у расчётных колонок: без него платформа (6.2, 6.3) при первом открытии формы после
+    // старта сервера разбирает формулу целиком, чтобы решить, закреплять ли колонку при прокрутке.
+    PROPERTIES included(b, o) NOSTICKY ON CHANGE changeIncluded(b, o) READONLYIF countBatchTask(b)
+    PROPERTIES(o) READONLY name BACKGROUND RGB(255, 230, 170) IF noPerformer(b, o) AND included(b, o),
                  address
-    PROPERTIES READONLY nameBatchPerformer(b, o) BACKGROUND RGB(255, 230, 170) IF noPerformer(b, o) AND NOT excluded(b, o)
+    PROPERTIES READONLY nameBatchPerformer(b, o) NOSTICKY BACKGROUND RGB(255, 230, 170) IF noPerformer(b, o) AND included(b, o)
     FILTERS inBatch(b, o)
     ORDERS name(o)
 
-    PROPERTIES(b) confirmCreateBatch
+    PROPERTIES(b) confirmCreateBatch DISABLEIF batchDenied(b)
+;
+
+// Только видимые строки: отбор пользователя в таблице сужает и отметку
+pickFound 'Отметить все' (TaskBatch b) {
+    picked(b, CheckObject o) <- TRUE WHERE inBatch(b, o) AND [FILTER taskBatch.o](o);
+}
+
+EXTEND FORM taskBatch
+    PROPERTIES(b) pickFound DRAW o TOOLBAR DISABLEIF countBatchTask(b)
 ;
 
 DESIGN taskBatch {
@@ -110,18 +121,26 @@ DESIGN taskBatch {
             alignment = STRETCH;
             NEW summaryCounts {
                 horizontal = TRUE;
-                flex = 1;
+                alignment = CENTER;
                 MOVE PROPERTY(batchCriterion(b)) { autoSize = TRUE; flex = 0; }
-                MOVE PROPERTY(inBatchCount);
-                MOVE PROPERTY(toCreateCount);
-                MOVE PROPERTY(noPerformerCount);
-                MOVE PROPERTY(countBatchTask(b));
+                MOVE PROPERTY(inBatchCount) { autoSize = TRUE; flex = 0; marginLeft = 12; }
+                MOVE PROPERTY(toCreateCount) { autoSize = TRUE; flex = 0; marginLeft = 12; }
+                MOVE PROPERTY(noPerformerCount) { autoSize = TRUE; flex = 0; marginLeft = 12; }
+                MOVE PROPERTY(countBatchTask(b)) { autoSize = TRUE; flex = 0; marginLeft = 12; }
             }
-            MOVE PROPERTY(confirmCreateBatch(b)) { alignment = CENTER; }
-        }
-        MOVE PROPERTY(batchDenied(b)) {
-            alignment = STRETCH;
-            foreground = RGB(200, 0, 0);
+            // Причина отказа — постоянное место у кнопки: пустая она занимает столько же, и
+            // форма не прыгает, когда причина появляется и пропадает.
+            MOVE PROPERTY(batchDenied(b)) {
+                caption = '';
+                flex = 1;
+                alignment = CENTER;
+                charHeight = 2;
+                wrap = TRUE;
+                valueAlignmentHorz = END;
+                valueAlignmentVert = CENTER;
+                foreground = RGB(200, 0, 0);
+            }
+            MOVE PROPERTY(confirmCreateBatch(b)) { alignment = CENTER; fontSize = 16; charWidth = 14; }
         }
         NEW pages {
             tabbed = TRUE;
@@ -138,9 +157,6 @@ DESIGN taskBatch {
                     MOVE PROPERTY(deadline(b));
                     MOVE PROPERTY(nameBatchPriority(b));
                     MOVE PROPERTY(requirePhoto(b));
-                }
-                MOVE PROPERTY(templateHint(b)) {
-                    alignment = STRETCH;
                 }
                 MOVE PROPERTY(description(b)) {
                     alignment = STRETCH;
@@ -175,7 +191,7 @@ DESIGN taskBatch {
             }
         }
     }
-    PROPERTY(excluded(b, o)) { changeOnSingleClick = TRUE; }
+    PROPERTY(included(b, o)) { changeOnSingleClick = TRUE; }
 }
 
 openTaskBatch 'Пачка задач' () {

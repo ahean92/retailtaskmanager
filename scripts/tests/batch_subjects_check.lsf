@@ -65,6 +65,17 @@ FOR StoreTask.name(StoreTask.TaskBatch b) LIKE r'BATCHTEST%' DO {
 APPLY NESTED LOCAL;
 IF System.canceled() THEN fails() <- CONCAT '\n', fails(), 'apply@batch: ' + (OVERRIDE System.applyMessage(), 'canceled');
 
+// ===== Отметка объектов: без неё пачка пустая =====
+n() <- n() + 1;
+IF NOT (OVERRIDE StoreTask.countInBatch(b1()), 0) = 2 OR StoreTask.countToCreate(b1()) THEN fails() <- CONCAT '\n', fails(), 'S1. новая пачка: ожидались 2 объекта в списке и ни одного выбранного';
+n() <- n() + 1;
+IF NOT StoreTask.batchDenied(b1()) = r'Не выбран ни один объект' THEN fails() <- CONCAT '\n', fails(), 'S2. без выбранных объектов: получено ' + (OVERRIDE STRING(StoreTask.batchDenied(b1())), 'NULL');
+StoreTask.pickAll(b1());
+StoreTask.pickAll(b2());
+StoreTask.pickAll(b3());
+n() <- n() + 1;
+IF NOT (OVERRIDE StoreTask.countToCreate(b1()), 0) = 2 OR StoreTask.picked(b1(), o3()) THEN fails() <- CONCAT '\n', fails(), 'S3. отметить все: ожидались 2 объекта пачки и только они';
+
 // ===== Роль =====
 n() <- n() + 1;
 IF NOT StoreTask.batchPerformer(b1(), o1()) = StoreTask.performer[User](uHead()) THEN fails() <- CONCAT '\n', fails(), 'R1. роль не выбрана: на объекте 1 ожидалась старшая роль';
@@ -79,28 +90,37 @@ IF StoreTask.batchPerformer(b1(), o2()) THEN fails() <- CONCAT '\n', fails(), 'R
 n() <- n() + 1;
 IF NOT (OVERRIDE StoreTask.countNoPerformer(b1()), 0) = 1 THEN fails() <- CONCAT '\n', fails(), 'R5. «Без ответственного»: ожидался 1, получено ' + (OVERRIDE StoreTask.countNoPerformer(b1()), 0);
 
-// Исключение — на второй пачке, чтобы первая создала задачу и без исполнителя
+// Снятие — на второй пачке, чтобы первая создала задачу и без исполнителя
 StoreTask.assignByRole(b2()) <- rHead();
 StoreTask.excludeNoPerformer(b2());
 n() <- n() + 1;
-IF NOT (OVERRIDE StoreTask.countToCreate(b2()), 0) = 1 OR StoreTask.countNoPerformer(b2()) THEN fails() <- CONCAT '\n', fails(), 'R6. исключение: ожидалась 1 задача к созданию и никого без ответственного';
+IF NOT (OVERRIDE StoreTask.countToCreate(b2()), 0) = 1 OR StoreTask.countNoPerformer(b2()) THEN fails() <- CONCAT '\n', fails(), 'R6. снятие: ожидалась 1 задача к созданию и никого без ответственного';
 
-// ===== Критерий: скрытый разрезом объект и сброс исключений =====
-// Сначала все активные, затем разрез: объект 3 был в пачке не исключённым и ушёл из неё
+// ===== Критерий: скрытый разрезом объект и сброс отметок =====
+// Сначала все активные, затем разрез: объект 3 был отмечен и ушёл из пачки
 StoreTask.activeOnly(b1()) <- TRUE;
 StoreTask.dimension(b1()) <- NULL;
 StoreTask.value(b1()) <- NULL;
 n() <- n() + 1;
 IF NOT StoreTask.inBatch(b1(), o3()) THEN fails() <- CONCAT '\n', fails(), 'K1. все активные: объект 3 должен быть в пачке';
-StoreTask.excluded(b1(), o1()) <- TRUE;
-StoreTask.excluded(b2(), o2()) <- TRUE;
-StoreTask.resetExcluded(b1());
+StoreTask.resetPicked(b1());
 n() <- n() + 1;
-IF StoreTask.excluded(b1(), o1()) OR NOT StoreTask.excluded(b2(), o2()) THEN fails() <- CONCAT '\n', fails(), 'K2. сброс исключений: свои должны сняться, чужой пачки — остаться';
+IF StoreTask.picked(b1(), o1()) OR NOT StoreTask.picked(b2(), o1()) THEN fails() <- CONCAT '\n', fails(), 'K2. сброс отметок: свои должны сняться, чужой пачки — остаться';
+StoreTask.pickAll(b1());
 StoreTask.dimension(b1()) <- dm();
 StoreTask.value(b1()) <- r'Автотест';
 n() <- n() + 1;
 IF StoreTask.inBatch(b1(), o3()) OR NOT (OVERRIDE StoreTask.countToCreate(b1()), 0) = 2 THEN fails() <- CONCAT '\n', fails(), 'K3. разрез «Автотест»: ожидались 2 объекта к созданию без объекта 3';
+
+// Галочка «Выбран»: снятый объект задачу не получает
+n() <- n() + 1;
+IF NOT StoreTask.included(b1(), o1()) OR StoreTask.included(b1(), o3()) THEN fails() <- CONCAT '\n', fails(), 'K4. выбран должен быть объект из пачки и только он';
+StoreTask.changeIncluded(b1(), o1());
+n() <- n() + 1;
+IF StoreTask.included(b1(), o1()) OR NOT (OVERRIDE StoreTask.countToCreate(b1()), 0) = 1 THEN fails() <- CONCAT '\n', fails(), 'K5. снятая галочка не убрала объект из создаваемых';
+StoreTask.changeIncluded(b1(), o1());
+n() <- n() + 1;
+IF NOT StoreTask.included(b1(), o1()) OR NOT (OVERRIDE StoreTask.countToCreate(b1()), 0) = 2 THEN fails() <- CONCAT '\n', fails(), 'K6. возвращённая галочка не вернула объект';
 
 // ===== Позиции: канал, сброс при смене бланка =====
 n() <- n() + 1;

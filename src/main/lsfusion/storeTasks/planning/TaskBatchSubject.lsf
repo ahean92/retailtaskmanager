@@ -19,7 +19,7 @@ FORM batchSubjects 'Подбор позиций'
 
     OBJECTS v = RefValue
     PROPERTIES(v) markedSubject
-    PROPERTIES(v) READONLY name, id, barcodes
+    PROPERTIES(v) READONLY name, id, 'Штрихкод' = barcodes
     FILTERS kind(v) = subjectKind(b), NOT retired(v), NOT requestedSubject(b, v),
             NOT subjectQuery() OR matchSubject(v, subjectQuery())
     ORDERS name(v)
@@ -51,16 +51,18 @@ DESIGN batchSubjects {
         MOVE BOX(v) { caption = ''; fill = 1; }
     }
     PROPERTY(markedSubject(v)) { changeOnSingleClick = TRUE; }
+    PROPERTY(name(v)) { charWidth = 40; flex = 3; }
+    PROPERTY(barcodes(v)) { charWidth = 15; flex = 1; }
 }
 
-addSubjects 'Добавить позиции' (TaskBatch b) {
+addSubjects 'Добавить' (TaskBatch b) {
     subjectQuery() <- NULL;
     markedSubject(RefValue v) <- NULL WHERE markedSubject(v);
     DIALOG batchSubjects OBJECTS b = b DO
         requestedSubject(b, RefValue v) <- TRUE WHERE markedSubject(v);
 }
 
-dropSubject 'Убрать' (TaskBatch b, RefValue v) {
+dropSubject 'Удалить' (TaskBatch b, RefValue v) {
     requestedSubject(b, v) <- NULL;
 }
 
@@ -68,12 +70,11 @@ subjectHint 'Внимание' (TaskBatch b) =
     'Позиции не перечислены: в бланк попадёт весь ассортимент объекта' IF b IS TaskBatch AND NOT countRequested(b);
 
 EXTEND FORM taskBatch
-    PROPERTIES(b) READONLY subjectHint SHOWIF subjectHint(b)
-
     OBJECTS v = RefValue
-    PROPERTIES(v) READONLY name, id
-    PROPERTIES(b) addSubjects DRAW v TOOLBAR DISABLEIF countBatchTask(b)
-    PROPERTIES(b, v) dropSubject TOOLBAR DISABLEIF countBatchTask(b)
+    PROPERTIES(v) READONLY name, 'Штрихкод' = barcodes, id
+    PROPERTIES(b) READONLY subjectHint DRAW v TOOLBAR SHOWIF subjectHint(b)
+    PROPERTIES(b, v) dropSubject TOOLBAR IMAGE 'fa fa-minus' DISABLEIF countBatchTask(b)
+    PROPERTIES(b) addSubjects DRAW v TOOLBAR IMAGE 'bi bi-plus' DISABLEIF countBatchTask(b)
     FILTERS requestedSubject(b, v)
     ORDERS name(v)
 ;
@@ -84,13 +85,13 @@ DESIGN taskBatch {
             caption = badged('Позиции', countRequested(b));
             fill = 1;
             showIf = subjectKind(b);
-            NEW subjectsHead {
-                horizontal = TRUE;
-                alignment = STRETCH;
-                MOVE PROPERTY(addSubjects(b));
-                MOVE PROPERTY(subjectHint(b)) { fill = 1; }
-            }
             MOVE BOX(v) { caption = ''; fill = 1; }
         }
     }
+    PROPERTY(name(v)) { charWidth = 40; flex = 3; }
+    PROPERTY(barcodes(v)) { charWidth = 15; flex = 1; }
+    PROPERTY(subjectHint(b)) { caption = ''; autoSize = TRUE; }
+    // Вид — как у стандартных «Добавить» и «Удалить» платформы
+    PROPERTY(addSubjects(b)) { valueClass = 'btn-primary'; }
+    PROPERTY(dropSubject(b, v)) { valueClass = 'btn-outline-secondary'; }
 }

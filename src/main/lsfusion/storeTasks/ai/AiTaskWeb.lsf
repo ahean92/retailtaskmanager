@@ -1,6 +1,6 @@
 MODULE AiTaskWeb;
 
-REQUIRE AiTaskDraft, TaskBatchForm, StoreTaskRights;
+REQUIRE AiTaskDraft, TaskBatch, TaskBatchForm, StoreTaskRights;
 
 NAMESPACE StoreTask;
 
@@ -153,6 +153,7 @@ webOpenBatch 'Открыть пачку' (AiRequest d) {
             value(b) <- batchValue(d);
             activeOnly(b) <- batchActive(d);
             batch(d) <- b;
+            pickAll(b);
             SHOW taskBatch OBJECTS b = b;
         }
     }
