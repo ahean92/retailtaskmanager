@@ -4,8 +4,8 @@
 // На локальном стенде <стенд> — это localhost:<http.port из conf/settings.properties>.
 //
 // Синтетика с кодами zzzsrc / zzzIntakeRole / именами «ZZZ…» заводится и в конце удаляется;
-// реальные данные не трогаются. Площадка и исполнитель берутся существующие — первый по коду
-// магазин и первый активный исполнитель: приём без них не проверить. Вторая площадка — своя, с координатами.
+// реальные заявки не трогаются. Площадки с 30-символьными кодами заводит сценарий;
+// ответственный по роли — первый активный исполнитель.
 //
 // Право на ручку проверяется обеими сторонами: сначала вызов БЕЗ права (ожидается отказ),
 // затем право выдаётся роли администратора на время проверки и снимается в уборке. Дальше
@@ -18,7 +18,7 @@
 // зависит от того, загружали ли на базе данные по умолчанию.
 //
 // Ожидание:
-//   noSite              отсутствует — в каталоге есть хоть одно расположение, есть куда приземлиться
+//   noSite              отсутствует — обе тестовые площадки созданы
 //   integrationRole     true — служебная роль завелась сама на старте сервера
 //   noRightError        содержит «not permitted» (либо пусто, если право уже было выдано)
 //   apiError, apiError2 отсутствуют
@@ -115,23 +115,40 @@ LOCAL leftRules = INTEGER ();
 LOCAL leftMappings = INTEGER ();
 
 LOCAL site = StoreTask.CheckObject ();
+LOCAL site2 = StoreTask.CheckObject ();
+LOCAL siteId = ISTRING[30] ();
 LOCAL who = StoreTask.TaskPerformer ();
 LOCAL req = StoreTask.TaskRequest ();
 
-site() <- GROUP LAST StoreTask.CheckObject o ORDER DESC StoreTask.id(o), o
-    WHERE StoreTask.isSite(o) AND StoreTask.id(o);
+NEW a = StoreTask.CheckAsset {
+    StoreTask.assetId(a) <- r'zzzi0123456789012345678901234x';
+    StoreTask.assetName(a) <- 'ZZZ площадка приёма';
+    StoreTask.assetLatitude(a) <- 53.9;
+    StoreTask.assetLongitude(a) <- 27.56;
+    site() <- a;
+}
+NEW a = StoreTask.CheckAsset {
+    StoreTask.assetId(a) <- r'зззи0123456789012345678901234я';
+    StoreTask.assetName(a) <- 'ZZZ вторая площадка приёма';
+    StoreTask.assetLatitude(a) <- 53.91;
+    StoreTask.assetLongitude(a) <- 27.57;
+    site2() <- a;
+}
 who() <- GROUP LAST StoreTask.TaskPerformer p ORDER DESC StoreTask.id(p), p
     WHERE StoreTask.active(p) AND StoreTask.id(p);
 
-IF NOT site() THEN
-    noSite() <- 'В каталоге нет ни одного расположения с координатами — проверять приём не на чем.';
+IF NOT (StoreTask.isSite(site()) AND StoreTask.isSite(site2()) AND site() != site2()
+        AND length(StoreTask.id(site())) = 30 AND length(StoreTask.id(site2())) = 30) THEN
+    noSite() <- 'Не подготовлены две разные площадки с кодами из 30 символов.';
 
 // --- синтетика: роль на объекте, ответственный, правило приёма ---
 NEW r = StoreTask.ObjectRole {
     StoreTask.id(r) <- 'zzzIntakeRole';
     StoreTask.name(r) <- 'ZZZ служба эксплуатации';
 }
+siteId() <- StoreTask.id(site());
 StoreTask.responsibleData(site(), StoreTask.objectRole('zzzIntakeRole')) <- who();
+StoreTask.responsibleData(site2(), StoreTask.objectRole('zzzIntakeRole')) <- who();
 
 NEW ru = StoreTask.IntakeRule {
     StoreTask.source(ru) <- 'zzzsrc';
@@ -304,13 +321,6 @@ NEW q10 = StoreTask.TaskRequest {
     StoreTask.siteCode(q10) <- 'zzzb05';
     StoreTask.processRequest(q10);
 }
-NEW s2 = StoreTask.CheckAsset {
-    StoreTask.assetId(s2) <- 'zzzsrc:zzzsite2';
-    StoreTask.assetName(s2) <- 'ZZZ площадка для разбора';
-    StoreTask.assetLatitude(s2) <- 2.0;
-    StoreTask.assetLongitude(s2) <- 2.0;
-    StoreTask.responsibleData(s2, StoreTask.objectRole('zzzIntakeRole')) <- who();
-}
 NEW q11 = StoreTask.TaskRequest {
     StoreTask.source(q11) <- 'zzzsrc';
     StoreTask.sourceId(q11) <- 'zzz-11';
@@ -335,7 +345,7 @@ NEW q12 = StoreTask.TaskRequest {
 }
 APPLY NESTED LOCAL;
 
-StoreTask.doResolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-10'), StoreTask.checkAsset('zzzsrc:zzzsite2'));
+StoreTask.doResolveSite(StoreTask.taskRequest('zzzsrc', 'zzz-10'), site2());
 keptMapping() <- StoreTask.id(StoreTask.checkObject(StoreTask.siteMapping('zzzsrc', 'zzzb05')));
 keptReason() <- StoreTask.reason(StoreTask.taskRequest('zzzsrc', 'zzz-10'));
 keptTask() <- StoreTask.idTask(StoreTask.taskRequest('zzzsrc', 'zzz-10'));
@@ -388,12 +398,123 @@ mismatchTasks() <- GROUP SUM 1 IF StoreTask.name(StoreTask.Task t) LIKE 'ZZZ б�
 archivedReason() <- StoreTask.reason(StoreTask.taskRequest('zzzsrc', 'zzz-9'));
 archivedTask() <- StoreTask.idTask(StoreTask.taskRequest('zzzsrc', 'zzz-9'));
 
+LOCAL caseSite = TEXT (STRING[20]);
+LOCAL expectedReason = ISTRING[30] (STRING[20]);
+LOCAL boundaryAnswer = TEXT (STRING[20]);
+LOCAL boundaryFailures = TEXT ();
+LOCAL boundaryResults = TEXT ();
+LOCAL probeBody = TEXT ();
+
+caseSite(r'long') <- r',"site":{"code":"' + StoreTask.id(site()) + r'X"}';
+caseSite(r'cyrillic') <- r',"site":{"code":"' + StoreTask.id(site2()) + r'Ж"},"object":{"code":"38296-sensor"}';
+caseSite(r'exact') <- r',"site":{"code":"' + StoreTask.id(site()) + r'"}';
+caseSite(r'unmappedLong') <- r',"site":{"code":"zzzi-0000000000000000000000000000"}';
+caseSite(r'noSite') <- r' ';
+caseSite(r'emptyObject') <- r',"site":{}';
+caseSite(r'emptySite') <- r',"site":""';
+caseSite(r'emptyCode') <- r',"site":{"code":""}';
+caseSite(r'short') <- r',"site":{"code":"zzzi0123456789012345678901234"}';
+caseSite(r'unicodeUnstorable') <- r',"site":{"code":"zzzi0123456789012345678901234🌱"}';
+caseSite(r'unicodeFits') <- r',"site":{"code":"zzzi012345678901234567890123🌱"}';
+expectedReason(r'unicodeUnstorable') <- r'siteCodeUnstorable';
+expectedReason(r'unicodeFits') <- r'siteNotMapped';
+expectedReason(STRING[20] k) <- r'siteCodeTooLong' WHERE k = r'long' OR k = r'cyrillic' OR k = r'unmappedLong';
+expectedReason(STRING[20] k) <- r'noSiteCode' WHERE k = r'noSite' OR k = r'emptyObject' OR k = r'emptySite' OR k = r'emptyCode';
+expectedReason(r'short') <- r'siteNotMapped';
+
+FOR caseSite(STRING[20] k) ORDER k DO {
+    probeBody() <- r'{"source":"zzzsrc","sourceId":"38296-' + k + r'","kind":"zzz-temp"' + caseSite(k) + r'}';
+    TRY {
+        Utils.stringToFile(probeBody(), r'UTF-8', r'json');
+        StoreTask.apiTaskRequest(Utils.resultFile());
+        Utils.fileToString(System.exportFile(), r'UTF-8');
+        boundaryAnswer(k) <- Utils.resultString();
+    } CATCH {
+        boundaryAnswer(k) <- System.messageCaughtException();
+    }
+    req() <- StoreTask.taskRequest(r'zzzsrc', r'38296-' + k);
+    IF expectedReason(k) THEN {
+        IF NOT (boundaryAnswer(k) LIKE r'%"accepted":true%' AND
+                boundaryAnswer(k) LIKE (r'%"reason":"' + expectedReason(k) + r'"%') AND
+                NOT boundaryAnswer(k) LIKE r'%"taskId"%' AND NOT boundaryAnswer(k) LIKE r'%"created"%' AND
+                StoreTask.quarantined(req()) AND StoreTask.reason(req()) = expectedReason(k) AND NOT StoreTask.task(req())) THEN
+            boundaryFailures() <- CONCAT '\n', boundaryFailures(), k + ': ожидался карантин ' + expectedReason(k);
+    } ELSE {
+        IF NOT (boundaryAnswer(k) LIKE r'%"accepted":true%' AND boundaryAnswer(k) LIKE r'%"created":true%' AND
+                boundaryAnswer(k) LIKE (r'%"taskId":"' + StoreTask.idTask(req()) + r'"%') AND
+                StoreTask.checkObject(StoreTask.task(req())) = site() AND StoreTask.assignedTo(StoreTask.task(req())) = who()) THEN
+            boundaryFailures() <- CONCAT '\n', boundaryFailures(), k + ': задача не создана на площадке с исполнителем по роли';
+    }
+    IF (k = r'long' OR k = r'cyrillic') AND
+        NOT (StoreTask.nameReason(req()) = r'Код площадки длиннее 30 символов (31)' AND NOT StoreTask.siteCode(req())) THEN
+        boundaryFailures() <- CONCAT '\n', boundaryFailures(), k + ': нет причины с длиной 31 или сохранён обрезанный код';
+    IF k = r'unicodeUnstorable' AND StoreTask.siteCode(req()) THEN
+        boundaryFailures() <- CONCAT '\n', boundaryFailures(), k + ': код с потерями не должен сохраняться';
+    IF k = r'unicodeFits' AND NOT (STRING(StoreTask.siteCode(req())) = STRING(r'zzzi012345678901234567890123🌱')) THEN
+        boundaryFailures() <- CONCAT '\n', boundaryFailures(), k + ': код, помещающийся в поле, изменился';
+    boundaryResults() <- CONCAT '\n', boundaryResults(), k + ': ' + (OVERRIDE boundaryAnswer(k), 'нет ответа'), StoreTask.nameReason(req());
+}
+
+req() <- StoreTask.taskRequest(r'zzzsrc', r'38296-long');
+StoreTask.denial(req()) <- r'38296-repeat';
+APPLY NESTED LOCAL;
+IF canceled() THEN { EXPORT JSON FROM error = applyMessage(); RETURN; }
+Utils.stringToFile(r'{"source":"zzzsrc","sourceId":"38296-long","kind":"zzz-temp"' + caseSite(r'long') + r'}', r'UTF-8', r'json');
+StoreTask.apiTaskRequest(Utils.resultFile());
+Utils.fileToString(System.exportFile(), r'UTF-8');
+IF NOT (Utils.resultString() = boundaryAnswer(r'long') AND req() = StoreTask.taskRequest(r'zzzsrc', r'38296-long')) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Повтор: ответ или заявка изменились';
+
+IF NOT StoreTask.denial(req()) = r'38296-repeat' THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Повтор ручки: разбор сбросил контрольную отметку';
+StoreTask.retryRequest(req());
+IF NOT (StoreTask.quarantined(req()) AND StoreTask.reason(req()) = r'siteCodeTooLong' AND NOT StoreTask.task(req()) AND NOT StoreTask.denial(req())) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Повтор разбора: ожидается прежний карантин без задачи';
+
+StoreTask.doResolveSite(req(), site2());
+IF NOT (StoreTask.resolveOutcome() LIKE r'Код площадки длиннее 30 символов (31)%' AND NOT StoreTask.task(req()) AND
+        NOT StoreTask.siteMapping(r'zzzsrc', StoreTask.id(site()))) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Сопоставление: нет отказа или создана задача/строка сопоставления';
+
+LOCAL exceptionMapping = StoreTask.SiteMapping ();
+NEW mapping = StoreTask.SiteMapping {
+    StoreTask.source(mapping) <- r'zzzsrc';
+    StoreTask.foreignCode(mapping) <- StoreTask.id(site2());
+    StoreTask.checkObject(mapping) <- site();
+    exceptionMapping() <- mapping;
+}
+APPLY NESTED LOCAL;
+IF canceled() THEN { EXPORT JSON FROM error = applyMessage(); RETURN; }
+StoreTask.specifySite(req(), site2());
+IF NOT (StoreTask.checkObject(StoreTask.task(req())) = site2() AND StoreTask.siteCode(req()) = StoreTask.id(site2()) AND
+        StoreTask.nameSite(req()) = StoreTask.name(site2()) AND NOT StoreTask.reason(req()) AND
+        NOT StoreTask.siteMapping(r'zzzsrc', StoreTask.id(site()))) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Явный выбор: задача, код и список должны показывать вторую площадку';
+
+req() <- StoreTask.taskRequest(r'zzzsrc', r'38296-cyrillic');
+StoreTask.specifySite(req(), site2());
+IF NOT (StoreTask.checkObject(StoreTask.task(req())) = StoreTask.checkAsset(r'zzzsrc:38296-sensor') AND
+        StoreTask.parentObject(StoreTask.checkAsset(r'zzzsrc:38296-sensor')) = site2() AND
+        StoreTask.nameSite(req()) = StoreTask.name(site2()) AND StoreTask.siteCode(req()) = StoreTask.id(site2()) AND NOT StoreTask.reason(req())) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Прибор: в списке должна быть выбранная площадка';
+IF NOT (StoreTask.siteMapping(r'zzzsrc', StoreTask.id(site2())) = exceptionMapping() AND StoreTask.checkObject(exceptionMapping()) = site()) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Явный выбор изменил сопоставление';
+
+Utils.stringToFile(r'{"source":"zzzsrc","sourceId":"38296-mapped","kind":"zzz-temp","site":{"code":"' + StoreTask.id(site2()) + r'"},"object":{"code":"38296-sensor"}}', r'UTF-8', r'json');
+StoreTask.apiTaskRequest(Utils.resultFile());
+IF NOT (StoreTask.parentObject(StoreTask.checkAsset(r'zzzsrc:38296-sensor')) = site() AND
+        StoreTask.checkObject(StoreTask.task(StoreTask.taskRequest(r'zzzsrc', r'38296-mapped'))) = StoreTask.checkAsset(r'zzzsrc:38296-sensor') AND
+        StoreTask.nameSite(StoreTask.taskRequest(r'zzzsrc', r'38296-mapped')) = StoreTask.name(site())) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Обычная заявка должна переместить прибор по сопоставлению';
+IF NOT StoreTask.nameSite(req()) = StoreTask.name(site2()) THEN
+    boundaryFailures() <- CONCAT '\n', boundaryFailures(), 'Перемещение прибора изменило площадку прежней заявки';
+
 // --- уборка ---
 // Задачи первыми: объект с открытыми задачами платформа удалит молча, обнулив ссылку.
 DELETE StoreTask.Task t WHERE StoreTask.name(t) LIKE 'ZZZ отклонение температуры%' OR StoreTask.name(t) LIKE 'ZZZ пропала связь%'
     OR StoreTask.name(t) LIKE 'ZZZ без бланка%' OR StoreTask.name(t) LIKE 'ZZZ бланк не к типу%' OR StoreTask.name(t) LIKE 'ZZZ архивный бланк%';
 DELETE StoreTask.TaskRequest tr WHERE StoreTask.source(tr) = 'zzzsrc';
-DELETE StoreTask.CheckAsset a WHERE StoreTask.assetId(a) LIKE 'zzzsrc:%';
+DELETE StoreTask.CheckAsset a WHERE StoreTask.assetId(a) LIKE r'zzzsrc:%';
 DELETE StoreTask.IntakeRule ir WHERE StoreTask.source(ir) = 'zzzsrc';
 DELETE StoreTask.Template x WHERE StoreTask.code(x) LIKE 'zzzintake%';
 DELETE StoreTask.SiteMapping sm WHERE StoreTask.source(sm) = 'zzzsrc';
@@ -401,9 +522,15 @@ DELETE StoreTask.ObjectRole orl WHERE StoreTask.id(orl) = 'zzzIntakeRole';
 StoreTask.allowTaskRequestImport(StoreTask.systemAdminRole()) <- hadRight();
 APPLY NESTED LOCAL;
 deleteCanceled() <- System.applyMessage() IF System.canceled();
+IF NOT deleteCanceled() THEN {
+    DELETE StoreTask.CheckAsset a WHERE a = site() OR a = site2();
+    APPLY NESTED LOCAL;
+    deleteCanceled() <- System.applyMessage() IF System.canceled();
+}
 
 leftRequests() <- GROUP SUM 1 IF StoreTask.source(StoreTask.TaskRequest tr) = 'zzzsrc';
-leftAssets() <- GROUP SUM 1 IF StoreTask.assetId(StoreTask.CheckAsset a) LIKE 'zzzsrc:%';
+leftAssets() <- GROUP SUM 1 IF StoreTask.assetId(StoreTask.CheckAsset a) LIKE r'zzzsrc:%'
+    OR StoreTask.assetId(a) = r'zzzi0123456789012345678901234x' OR StoreTask.assetId(a) = r'зззи0123456789012345678901234я';
 leftTasks() <- GROUP SUM 1 IF StoreTask.name(StoreTask.Task t) LIKE 'ZZZ отклонение температуры%' OR StoreTask.name(t) LIKE 'ZZZ пропала связь%'
     OR StoreTask.name(t) LIKE 'ZZZ без бланка%' OR StoreTask.name(t) LIKE 'ZZZ бланк не к типу%' OR StoreTask.name(t) LIKE 'ZZZ архивный бланк%';
 leftRules() <- GROUP SUM 1 IF StoreTask.source(StoreTask.IntakeRule ir) = 'zzzsrc';
@@ -412,7 +539,8 @@ leftMappings() <- GROUP SUM 1 IF StoreTask.source(StoreTask.SiteMapping sm) = 'z
 // --- вердикт: ожидания из шапки ---
 LOCAL fails = STRING ();
 LOCAL n = INTEGER ();
-n() <- 31;
+n() <- 55;
+fails() <- boundaryFailures();
 IF noSite() THEN fails() <- CONCAT '\n', fails(), 'noSite: ' + noSite();
 IF NOT integrationRole() THEN fails() <- CONCAT '\n', fails(), 'integrationRole: служебная роль без права приёма заявок';
 IF NOT noRightError() LIKE '%not permitted%' THEN
@@ -425,7 +553,7 @@ IF NOT (apiAnswer2() LIKE '%"taskId"%') OR apiAnswer2() LIKE '%"created"%' THEN
     fails() <- CONCAT '\n', fails(), 'apiAnswer2: повтор ответил не прежней задачей: ' + (OVERRIDE apiAnswer2(), 'NULL');
 IF NOT tasksForKey1() = 1 THEN
     fails() <- CONCAT '\n', fails(), 'tasksForKey1: ожидалось 1, получено ' + (OVERRIDE STRING(tasksForKey1()), 'NULL');
-IF NOT assetParent() = StoreTask.id(site()) THEN
+IF NOT assetParent() = siteId() THEN
     fails() <- CONCAT '\n', fails(), 'assetParent: прибор не внутри площадки, ' + (OVERRIDE assetParent(), 'NULL');
 IF assetIsSite() THEN fails() <- CONCAT '\n', fails(), 'assetIsSite: прибору записаны координаты';
 IF NOT taskObject() = 'zzzsrc:470303' THEN
@@ -439,7 +567,7 @@ IF NOT taskStart() = 2026_09_14 THEN
 IF NOT (taskDescr() LIKE '%mite_t%' AND taskDescr() LIKE '%-18%' AND taskDescr() LIKE '%zzz-1%') THEN
     fails() <- CONCAT '\n', fails(), 'taskDescr: ' + (OVERRIDE taskDescr(), 'NULL');
 IF NOT noObjDescr() THEN fails() <- CONCAT '\n', fails(), 'noObjDescr: описание заявки без измерения пустое';
-IF NOT noObjTaskObject() = StoreTask.id(site()) THEN
+IF NOT noObjTaskObject() = siteId() THEN
     fails() <- CONCAT '\n', fails(), 'noObjTaskObject: ' + (OVERRIDE noObjTaskObject(), 'NULL');
 IF NOT quarantineSite() = 'siteNotMapped' OR quarantineSiteTask() THEN
     fails() <- CONCAT '\n', fails(), 'quarantineSite: ' + (OVERRIDE quarantineSite(), 'NULL');
@@ -448,13 +576,13 @@ IF NOT quarantineRule() = 'noRule' OR quarantineRuleTask() THEN
 IF NOT quarantineLong() = 'objectCodeTooLong' THEN
     fails() <- CONCAT '\n', fails(), 'quarantineLong: ' + (OVERRIDE quarantineLong(), 'NULL');
 IF NOT resolvedTask() THEN fails() <- CONCAT '\n', fails(), 'resolvedTask: ручное сопоставление не доиграло заявку';
-IF NOT resolvedMapping() = StoreTask.id(site()) THEN
+IF NOT resolvedMapping() = siteId() THEN
     fails() <- CONCAT '\n', fails(), 'resolvedMapping: ' + (OVERRIDE resolvedMapping(), 'NULL');
 IF NOT resolvedOutcome() LIKE 'Создана задача%' THEN
     fails() <- CONCAT '\n', fails(), 'resolvedOutcome: ' + (OVERRIDE resolvedOutcome(), 'NULL');
-IF NOT keptMapping() = StoreTask.id(site()) OR keptTask() OR NOT keptReason() = 'noRule'
+IF NOT keptMapping() = siteId() OR keptTask() OR NOT keptReason() = r'noRule'
         OR NOT (keptOutcome() LIKE '%сопоставление НЕ сохранено%' AND keptOutcome() LIKE '%Нет правила приёма%') THEN
-    fails() <- CONCAT '\n', fails(), 'keptMapping: ожидалось ' + StoreTask.id(site()) + ', получено ' + (OVERRIDE keptMapping(), 'NULL') +
+    fails() <- CONCAT '\n', fails(), 'keptMapping: ожидалось ' + siteId() + ', получено ' + (OVERRIDE keptMapping(), 'NULL') +
         ', задача ' + (OVERRIDE keptTask(), 'нет') + ', причина ' + (OVERRIDE keptReason(), 'NULL') + ', итог ' + (OVERRIDE keptOutcome(), 'NULL');
 IF newCodeMappings() OR newCodeTask() OR NOT newCodeReason() = 'siteNotMapped'
         OR NOT (newCodeOutcome() LIKE '%сопоставление НЕ сохранено%' AND newCodeOutcome() LIKE '%Нет правила приёма%') THEN
@@ -491,7 +619,7 @@ EXPORT JSON FROM ok = NOT fails(), checks = n(), failures = fails(),
     noObjDescr = noObjDescr(), noObjTaskObject = noObjTaskObject(),
     quarantineSite = quarantineSite(), quarantineSiteTask = quarantineSiteTask(),
     quarantineRule = quarantineRule(), quarantineRuleTask = quarantineRuleTask(),
-    quarantineLong = quarantineLong(),
+    quarantineLong = quarantineLong(), siteCodeBoundary = boundaryResults(),
     resolvedTask = resolvedTask(), resolvedMapping = resolvedMapping(), resolvedOutcome = resolvedOutcome(),
     keptMapping = keptMapping(), keptReason = keptReason(), keptTask = keptTask(), keptOutcome = keptOutcome(),
     newCodeMappings = newCodeMappings(), newCodeReason = newCodeReason(), newCodeTask = newCodeTask(), newCodeOutcome = newCodeOutcome(),

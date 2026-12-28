@@ -22,7 +22,7 @@ NAMESPACE StoreTask;
 //     "values": [{"code":"mite_t","value":11.8,"min":-18,"max":-6}],
 //     "text":"Температура выше порога" }
 //   -> 200 {"accepted":true,"taskId":"ST000123","created":true}
-//   -> 200 {"accepted":true,"created":true,"reason":"siteNotMapped"}
+//   -> 200 {"accepted":true,"reason":"siteNotMapped"}
 //
 // Одна точка входа на все источники и все транспорты (design §1.2): сюда же кладут
 // опросчик по расписанию, приём почтой и заведение заявки руками. Проверка правильности
@@ -45,6 +45,17 @@ NAMESPACE StoreTask;
 // является и никогда им не станет.
 @addRoleApplicationSetting(allowTaskRequestImport, 'Разрешить приём заявок извне (apiTaskRequest)', BOOLEAN);
 allowTaskRequestImport () = GROUP SUM 1 IF allowTaskRequestImport(UserRole r) AND has(currentUser(), r);
+
+readRequestSiteCode (TaskRequest r, JSON siteJson) {
+    LOCAL incomingCode = TEXT ();
+    LOCAL codeLength = INTEGER ();
+    incomingCode() <- fieldText(siteJson, r'code');
+    codeLength() <- length(incomingCode());
+    IF codeLength() > 30 OR codeLength() + length(regexpReplace(STRING(incomingCode()), r'[^\U00010000-\U0010FFFF]', r'', r'g')) > 30 THEN
+        rejectedSiteCodeLength(r) <- codeLength();
+    ELSE IF codeLength() > 0 THEN
+        siteCode(r) <- ISTRING[30](incomingCode());
+}
 
 // Повтор по ключу (источник + его id) НИЧЕГО не переписывает и отвечает прежним исходом:
 // ретрай после сетевого обрыва не должен ни создавать вторую задачу, ни перезапускать
@@ -112,7 +123,8 @@ apiTaskRequest (FILE body) {
             text(r()) <- aText();
             body(r()) <- aBody();
 
-            siteCode(r()) <- ISTRING[30](fieldText(JSON(aSite()), 'code'));
+            IF length(aSite()) > 0 THEN
+                readRequestSiteCode(r(), JSON(aSite()));
             objectCode(r()) <- ISTRING[30](fieldText(JSON(aObject()), 'code'));
             objectName(r()) <- ISTRING[150](fieldText(JSON(aObject()), 'name'));
 

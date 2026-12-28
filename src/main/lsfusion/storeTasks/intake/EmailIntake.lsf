@@ -315,17 +315,16 @@ retryEmail 'Создать задачу по письму' (Email e) {
     ELSE MESSAGE CONCAT ' ', 'Задача не создана.', nameReason(taskRequest(e)), nameServiceReason(e), intakeError(e);
 }
 
-// Заявка без кода площадки (у письма — нет кода в теме или их несколько): человек указывает
-// расположение. Код пишется только в саму заявку — в таблицу сопоставлений нечего учить, у
-// письма нет кода источника, — и только вместе с задачей: не получилась задача — откат, заявка
-// остаётся в карантине, как была.
+// Если код площадки отсутствует или отклонён, человек указывает расположение. Код
+// записывается только в заявку, без сопоставления, и только если создаётся задача.
+canSpecifySite (TaskRequest r) = reason(r) = r'noSiteCode' OR rejectedSiteCodeLength(r);
 specifySite 'Указать площадку и создать задачу' (TaskRequest r, CheckObject o) {
     IF byPerson() AND NOT canAdminIntegrations() THEN {
         MESSAGE 'Разбирать карантин может роль с правом «Администрировать интеграции»';
         RETURN;
     }
     IF NOT quarantined(r) THEN { MESSAGE 'Заявка не в карантине.'; RETURN; }
-    IF NOT reason(r) = 'noSiteCode' THEN { MESSAGE 'Площадку указывают заявке без кода площадки. ' + nameReason(r); RETURN; }
+    IF NOT canSpecifySite(r) THEN { MESSAGE 'Указать площадку можно, если код отсутствует или отклонён. ' + nameReason(r); RETURN; }
     IF NOT isSite(o) THEN {
         MESSAGE 'Задачу можно посадить только на расположение — объект с координатами.';
         RETURN;
@@ -333,7 +332,11 @@ specifySite 'Указать площадку и создать задачу' (Ta
     IF NOT id(o) THEN { MESSAGE 'У расположения нет кода — указать его заявке нельзя.'; RETURN; }
     NEWSESSION {
         siteCode(r) <- id(o);
-        processRequest(r);
+        IF rejectedSiteCodeLength(r) THEN {
+            rejectedSiteCodeLength(r) <- NULL;
+            processRequest(r, o);
+        } ELSE
+            processRequest(r);
         IF task(r) THEN
             APPLY;
         ELSE {
@@ -351,7 +354,7 @@ EXTEND FORM taskRequests
 
 EXTEND FORM intakeQuarantine
     PROPERTIES(r) READONLY fromAddress, subject
-    PROPERTIES specifySite(r, o) DRAW o TOOLBAR SHOWIF reason(r) = 'noSiteCode'
+    PROPERTIES specifySite(r, o) DRAW o TOOLBAR SHOWIF canSpecifySite(r)
 ;
 
 // Журнал приёма: каждое письмо ящиков с признаком и его итог — задача, карантин, служебное

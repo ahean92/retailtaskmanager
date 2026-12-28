@@ -49,6 +49,7 @@ body 'Тело заявки' = DATA TEXT (TaskRequest);
 
 // --- разобранные поля канона (design §4) ---
 siteCode 'Код площадки у источника' = DATA ISTRING[30] (TaskRequest);
+rejectedSiteCodeLength = DATA INTEGER (TaskRequest);
 objectCode 'Код объекта у источника' = DATA ISTRING[30] (TaskRequest);
 objectName 'Название объекта' = DATA ISTRING[150] (TaskRequest);
 text 'Текст' = DATA ISTRING[500] (TaskRequest);
@@ -93,12 +94,13 @@ mappedObject (ISTRING[20] src, ISTRING[30] code) =
     OVERRIDE checkObject(siteMapping(src, code)), checkObject(code);
 
 site 'Площадка' (TaskRequest r) = mappedObject(source(r), siteCode(r));
-nameSite 'Площадка' (TaskRequest r) = name(site(r)) CHARWIDTH 25;
+chosenSite = DATA CheckObject (TaskRequest);
 
 // ===== Исход заявки =====
 // Задача — следствие заявки, поэтому ссылка живёт здесь, а не на задаче. С индексом:
 // обратный путь «задача -> заявка» читает карточка задачи (HypothesisTask.hypothesisResult).
 task 'Задача' = DATA Task (TaskRequest) INDEXED;
+nameSite 'Площадка' (TaskRequest r) = name((OVERRIDE chosenSite(r) IF task(r), site(r))) CHARWIDTH 25;
 idTask 'Задача' (TaskRequest r) = id(task(r)) CHARWIDTH 11;
 
 // Нераспознанная заявка — карантин, а не отказ (design §3.4): источник не должен ретраить
@@ -116,7 +118,9 @@ denial 'Почему задача не создаётся' = DATA ISTRING[250] (
 
 nameReason 'Причина' (TaskRequest r) = CASE
     WHEN reason(r) = 'noSiteCode' THEN 'В заявке нет кода площадки (у письма — в теме нет кода или их несколько)'
-    WHEN reason(r) = 'siteNotMapped' THEN 'Площадка не сопоставлена'
+    WHEN reason(r) = r'siteCodeTooLong' THEN 'Код площадки длиннее 30 символов' + ' (' + STRING[10](rejectedSiteCodeLength(r)) + ')'
+    WHEN reason(r) = r'siteCodeUnstorable' THEN 'Код площадки содержит символы, которые не помещаются в поле кода без потерь'
+    WHEN reason(r) = r'siteNotMapped' THEN 'Площадка не сопоставлена'
     WHEN reason(r) = 'noRule' THEN 'Нет правила приёма на этот вид события (у письма — ни слова правила в теме, ни правила по умолчанию у ящика)'
     WHEN reason(r) = 'objectCodeTooLong' THEN 'Код объекта с префиксом источника длиннее 30 символов'
     WHEN reason(r) = 'templateNotPublished' THEN 'Бланк правила не опубликован: он в архиве или это черновик редакции'

@@ -37,10 +37,8 @@ nameRule 'Правило приёма' (TaskRequest r) = name(rule(r));
 // --- ключ прибора, приехавшего в заявке ---
 // Ключ импортированного объекта — с префиксом источника: assetId глобально уникален, и
 // коды двух источников рано или поздно столкнутся. Префикс съедает место: assetId —
-// ISTRING[30], после 'mite:' остаётся 25 символов, и это потолок, а не запас. Проверять
-// длину обязательно здесь: приведение ISTRING[30](...) обрезает МОЛЧА (проверено на
-// стенде), а обрезанный ключ — это два разных прибора, слипшихся в один объект, с общей
-// историей задач и без единого признака, что что-то не так.
+// ISTRING[30], после 'mite:' остаётся 25 символов. Проверка длины до приведения
+// не даёт двум разным приборам получить один ключ и общую историю задач.
 assetKeyText (TaskRequest r) = source(r) + ':' + objectCode(r);
 assetKeyTooLong (TaskRequest r) = TRUE IF length(assetKeyText(r)) > 30;
 assetKey (TaskRequest r) = ISTRING[30](assetKeyText(r)) IF NOT assetKeyTooLong(r);
@@ -89,7 +87,7 @@ fillTask 'Оформить задачу заявки' ABSTRACT LIST (TaskRequest
 // отделены от ручек взятия. Вызов из ручки применяет свою сессию сам, вызов с формы —
 // свою; спрятать APPLY внутрь значило бы повторить дефект #36872, где вложенный APPLY
 // гасил canceled() и отказ доезжал до клиента как успех.
-processRequest (TaskRequest r) {
+processRequest (TaskRequest r, CheckObject specifiedSite) {
     IF task(r) THEN RETURN;
 
     systemFlow() <- TRUE;
@@ -101,8 +99,14 @@ processRequest (TaskRequest r) {
     // проверок — как человек читает заявку сверху вниз; каждая причина названа кодом,
     // по которому её потом отбирают на форме разбора.
     IF adapterReason(r) THEN { reason(r) <- adapterReason(r); RETURN; }
-    IF NOT siteCode(r) THEN { reason(r) <- 'noSiteCode'; RETURN; }
-    IF NOT site(r) THEN { reason(r) <- 'siteNotMapped'; RETURN; }
+    IF NOT siteCode(r) AND NOT rejectedSiteCodeLength(r) THEN { reason(r) <- 'noSiteCode'; RETURN; }
+    IF rejectedSiteCodeLength(r) THEN {
+        reason(r) <- IF rejectedSiteCodeLength(r) > 30 THEN r'siteCodeTooLong' ELSE r'siteCodeUnstorable';
+        RETURN;
+    }
+    LOCAL requestSite = CheckObject ();
+    requestSite() <- OVERRIDE specifiedSite, site(r);
+    IF NOT requestSite() THEN { reason(r) <- 'siteNotMapped'; RETURN; }
     IF NOT rule(r) THEN { reason(r) <- 'noRule'; RETURN; }
     IF assetKeyTooLong(r) THEN { reason(r) <- 'objectCodeTooLong'; RETURN; }
     // Новая редакция перевешивает правило сама (IntakeRule.rebindTemplate), поэтому
@@ -131,12 +135,12 @@ processRequest (TaskRequest r) {
         // объектами»): перевесили датчик в другой магазин — следующая же заявка перевесит
         // его и у нас. Имя не затирается пустым, а у новорождённого прибора без имени
         // остаётся хотя бы ключ — безымянный объект в списке задач не опознать.
-        parentObject(a()) <- site(r);
+        parentObject(a()) <- requestSite();
         IF objectName(r) THEN assetName(a()) <- objectName(r);
         IF NOT assetName(a()) THEN assetName(a()) <- assetKey(r);
         target() <- a();
     }
-    IF NOT target() THEN target() <- site(r);
+    IF NOT target() THEN target() <- requestSite();
 
     // --- задача ---
     // Автор остаётся пустым штатно: событие простановки автора условное и служебная учётка
@@ -175,8 +179,11 @@ processRequest (TaskRequest r) {
     } ELSE {
         fillTask(r);
         IF reason(r) THEN DELETE Task t WHERE t = task(r);
+        ELSE chosenSite(r) <- specifiedSite;
     }
 }
+
+processRequest (TaskRequest r) { processRequest(r, NULL); }
 
 // --- перезапуск разбора руками ---
 // Кнопка на списке заявок. Своя сессия и свой APPLY — см. комментарий к processRequest.
@@ -203,6 +210,7 @@ retryRequest 'Создать задачу' (TaskRequest r) {
 resolveDenied (TaskRequest r, CheckObject o) = CASE
     WHEN byPerson() AND NOT canAdminIntegrations() THEN 'Разбирать карантин может роль с правом «Администрировать интеграции»'
     WHEN NOT quarantined(r) THEN 'Заявка не в карантине.'
+    WHEN rejectedSiteCodeLength(r) THEN nameReason(r) + '. Укажите площадку без сохранения сопоставления.'
     WHEN NOT siteCode(r) THEN 'В заявке нет кода площадки — сопоставлять нечего.'
     WHEN NOT isSite(o) THEN 'Задачу можно посадить только на расположение — объект с координатами.'
     WHEN byPerson() AND NOT canEditCatalogs() THEN 'Сопоставлять площадку может роль с правом «Править шаблоны и справочники»: выбор записывается в таблицу исключений.';
