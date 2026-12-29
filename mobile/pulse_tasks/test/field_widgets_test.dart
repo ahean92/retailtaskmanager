@@ -256,4 +256,111 @@ void main() {
     expect(t.widget<TextField>(cell).controller!.text, '1000');
     expect(find.text('Это не число'), findsOneWidget);
   });
+
+  group('ячейка с «Не меньше 0»', () {
+    Future<(FillRowData, _Log)> pump(WidgetTester t,
+        {required bool nonNegative, double? value}) async {
+      final row = FillRowData(1, rowKey: 'k1', subject: 'Товар')
+        ..numbers['n'] = value;
+      final l = _Log();
+      await t.pumpWidget(_bare(_edit(
+          _field('table', columns: [
+            FillColumn(
+                fieldCode: 'f',
+                code: 'n',
+                name: 'Снято',
+                type: 'number',
+                nonNegative: nonNegative),
+          ], rows: [
+            row
+          ]),
+          l)));
+      return (row, l);
+    }
+
+    final cell = find.byType(TextField).first;
+    String shown(WidgetTester t) => t.widget<TextField>(cell).controller!.text;
+
+    testWidgets('минус не вводится и не вставляется, клавиатура без знака',
+        (t) async {
+      final (row, l) = await pump(t, nonNegative: true);
+      expect(t.widget<TextField>(cell).keyboardType,
+          const TextInputType.numberWithOptions(decimal: true));
+
+      await t.enterText(cell, '-');
+      expect(shown(t), '');
+      await t.enterText(cell, '7');
+      // вставка поверх: «-5» не превращается в 5, остаётся прежнее; то же с
+      // типографским минусом из таблицы
+      for (final pasted in ['-5', '−5', '–5']) {
+        await t.enterText(cell, pasted);
+        expect(shown(t), '7', reason: pasted);
+      }
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pump();
+      expect(l.cells, [7]);
+      expect(row.numbers['n'], 7);
+    });
+
+    testWidgets('без запрета минус вводится', (t) async {
+      final (row, l) = await pump(t, nonNegative: false);
+      await t.enterText(cell, '-5');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pump();
+      expect(l.cells, [-5]);
+      expect(row.numbers['n'], -5);
+    });
+
+    testWidgets('записанный раньше минус стирается; укороченный — не уезжает',
+        (t) async {
+      final (row, l) = await pump(t, nonNegative: true, value: -55);
+      await t.enterText(cell, '-5');
+      expect(shown(t), '-5');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pump();
+      expect(l.cells, isEmpty);
+      expect(row.numbers['n'], -55, reason: 'записанное — на месте');
+      expect(find.text('Значение не может быть меньше 0'), findsOneWidget);
+
+      await t.enterText(cell, '');
+      await t.enterText(cell, '5');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pump();
+      expect(l.cells, [5]);
+    });
+  });
+
+  testWidgets('таблица: норма с единицей — в шапке; вне нормы — счётчик; отказ '
+      'сервера — под строкой', (t) async {
+    final rows = [
+      FillRowData(1, rowKey: 'k1', subject: 'Товар 1')..numbers['n'] = 5,
+      FillRowData(2, rowKey: 'k2', subject: 'Товар 2')..numbers['n'] = 12,
+    ];
+    final f = _field('table',
+        columns: const [
+          FillColumn(
+              fieldCode: 'f',
+              code: 'n',
+              name: 'Снято',
+              type: 'number',
+              unit: 'шт',
+              minNorm: 0,
+              maxNorm: 10),
+          FillColumn(fieldCode: 'f', code: 'm', name: 'Брак', type: 'number'),
+        ],
+        rows: rows);
+    await t.pumpWidget(_bare(_edit(f, _Log())));
+    expect(find.text('норма: от 0 до 10 шт'), findsOneWidget);
+    expect(find.text('Расхождений: 1 из 2'), findsOneWidget);
+    expect(find.textContaining('не принято'), findsNothing);
+
+    // расхождение следует за вводом, до всякой отправки
+    await t.enterText(find.byType(TextField).first, '11');
+    await t.pump();
+    expect(find.text('Расхождений: 2 из 2'), findsOneWidget);
+
+    rows[1].refused['n'] = 'нельзя';
+    await t.pumpWidget(_bare(_edit(f, _Log())));
+    expect(find.text('Снято: не принято — нельзя'), findsOneWidget);
+  });
 }

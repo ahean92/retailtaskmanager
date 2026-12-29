@@ -9,6 +9,25 @@ class FillColumnOption {
   const FillColumnOption(this.code, this.name);
 }
 
+/// Как ячейка сравнивается с колонкой-образцом ([FillColumn.compareTo]): что считать
+/// расхождением. Коды — контракт с сервером (`compareModeCode` в `fillable/Column.lsf`).
+enum CompareMode {
+  /// Равно: расхождение — любое отличие. Он же — когда ключа нет (старый сервер).
+  eq,
+
+  /// Не больше: расхождение — значение больше образца («снято больше остатка»).
+  le,
+
+  /// Не меньше: расхождение — значение меньше образца.
+  ge;
+
+  static CompareMode parse(String? code) => switch (code) {
+        'le' => le,
+        'ge' => ge,
+        _ => eq,
+      };
+}
+
 /// A column of a `table`-typed field (from the bundle's columns).
 class FillColumn {
   final String fieldCode;
@@ -21,6 +40,12 @@ class FillColumn {
   final bool readonly;
   final int colIndex;
   final String? compareTo; // code of the column this one is compared against
+  final CompareMode compareMode;
+
+  /// «Не меньше 0»: минус в колонке — ошибка ввода, сервер такую ячейку не примет. Нет
+  /// ключа — минус разрешён: 6.2 не шлёт BOOLEAN при false, так что о старом сервере
+  /// отсутствие ключа не говорит.
+  final bool nonNegative;
 
   /// Вид расчёта колонки (#36943): `product` / `diff` / `sum` / `reading` /
   /// `readingCost`; null — колонка вводится, а не считается. Набор — контракт с
@@ -102,6 +127,8 @@ class FillColumn {
     this.readonly = false,
     this.colIndex = 0,
     this.compareTo,
+    this.compareMode = CompareMode.eq,
+    this.nonNegative = false,
     this.calcKind,
     this.operandA,
     this.operandB,
@@ -123,6 +150,8 @@ class FillColumn {
         readonly: j['readonly'] == true,
         colIndex: jsonInt(j['colIndex']) ?? 0,
         compareTo: j['compareTo']?.toString(),
+        compareMode: CompareMode.parse(jsonStr(j['compareMode'])),
+        nonNegative: j['nonNegative'] == true,
         calcKind: jsonStr(j['calcKind']),
         operandA: jsonStr(j['operandA']),
         operandB: jsonStr(j['operandB']),
@@ -177,6 +206,10 @@ class FillRowData {
   /// посчитать его не может. Пусто на первой проверке — тогда расход честно пуст.
   final Map<String, double?> prevNumbers = {};
 
+  /// Ячейки, значение которых сервер не принял, — код колонки и его слова. Значение
+  /// остаётся в ячейке, чтобы его исправили, но сохранённым не выглядит.
+  final Map<String, String> refused = {};
+
   FillRowData(this.rowIndex,
       {this.rowKey = '',
       this.subjectId,
@@ -204,6 +237,37 @@ class FillRowData {
     final v = _calc(col);
     return v == null ? null : (v * 10000).roundToDouble() / 10000;
   }
+
+  /// Расхождение ячейки — то же правило, что `mismatch` в `fillable/ColumnCalc.lsf`:
+  /// значение вне нормы колонки либо не прошло сравнение с колонкой-образцом
+  /// ([columns] — колонки таблицы, образец ищется среди них). Незаданная граница, пустая
+  /// ячейка и пустой образец расхождения не дают. Обе стороны — через [cellValue]:
+  /// образец бывает и расчётной колонкой.
+  bool cellMismatch(FillColumn col, List<FillColumn> columns) {
+    final v = _measured(col);
+    if (v == null) return false;
+    if (col.minNorm != null && v < col.minNorm!) return true;
+    if (col.maxNorm != null && v > col.maxNorm!) return true;
+    for (final c in columns) {
+      if (c.code != col.compareTo) continue;
+      final sample = _measured(c);
+      if (sample == null) return false;
+      return switch (col.compareMode) {
+        CompareMode.eq => v != sample,
+        CompareMode.le => v > sample,
+        CompareMode.ge => v < sample,
+      };
+    }
+    return false;
+  }
+
+  /// Расхождение строки — хотя бы в одной ячейке (`rowMismatch` на сервере).
+  bool mismatch(List<FillColumn> columns) =>
+      columns.any((c) => cellMismatch(c, columns));
+
+  /// «Да/нет» лежит в [numbers] единицей и нулём, но числом не является: на сервере это
+  /// отдельное значение, под норму и сравнение оно не попадает.
+  double? _measured(FillColumn col) => col.isBool ? null : cellValue(col);
 
   /// В ячейке есть значение любого вида — введённое (число, текст, вариант, дата,
   /// «да/нет») или посчитанное. По нему итог `count`, как `columnCount` на сервере.

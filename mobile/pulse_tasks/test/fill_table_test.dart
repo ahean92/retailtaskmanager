@@ -33,6 +33,9 @@ class _Server {
   final calls = <String>[];
   bool offline = false;
 
+  /// Дата заполнения: есть — выполнение на сервере уже начато.
+  String? date;
+
   /// Порядок ручек — им проверяется, что строка создаётся раньше правки её ячеек.
   List<String> get order => calls;
 
@@ -124,6 +127,15 @@ class _Server {
           case 'apiSetCell':
             final b = jsonDecode(request.body) as Map<String, dynamic>;
             cellBodies.add(b);
+            // «Не меньше 0» у колонки — отказ словами, ячейка прежняя (CONSTRAINT в
+            // FillRow.lsf)
+            final banned = columns.any(
+                (c) => c['colCode'] == b['col'] && c['nonNegative'] == true);
+            if (banned && ((b['number'] as num?) ?? 0) < 0) {
+              return http.Response.bytes(
+                  utf8.encode(jsonEncode({'message': negativeRefusal})), 422,
+                  headers: {'content-type': 'application/json; charset=utf-8'});
+            }
             final key = b['rowKey'] as String;
             final row = rows.putIfAbsent(
                 key,
@@ -166,6 +178,7 @@ class _Server {
           case 'apiExecutionInfo':
             return okJson(jsonEncode([
               {
+                if (date != null) 'date': date,
                 'object': 'Магазин №1',
                 'template': 'Пересчёт',
                 'answered': 0,
@@ -176,6 +189,7 @@ class _Server {
           case 'apiExecutionBundle':
             return okJson(bundleJson(
               info: {
+                if (date != null) 'date': date,
                 'object': 'Магазин №1',
                 'template': 'Пересчёт',
                 'answered': 0,
@@ -207,6 +221,9 @@ class _Server {
             return okJson('[]');
         }
       });
+
+  static const negativeRefusal =
+      'В этой колонке значение не может быть меньше 0';
 
   static const _columns = [
     {
@@ -260,6 +277,30 @@ FillRowData _row(Map<String, double?> numbers, {Map<String, double?>? prev}) {
   if (prev != null) r.prevNumbers.addAll(prev);
   return r;
 }
+
+/// Табличное поле с одной строкой, разобранное из ответа сервера: [columns] — колонки
+/// как в агрегате, [cells] — числа строки по коду колонки.
+FillField _parsed(
+        List<Map<String, Object?>> columns, Map<String, double?> cells) =>
+    assembleFillFields(
+      const [
+        {'sectionIndex': 1, 'fieldIndex': 1, 'code': 'positions', 'type': 'table'}
+      ],
+      const [],
+      [
+        for (final c in columns) {'fieldCode': 'positions', ...c}
+      ],
+      [
+        for (final c in columns)
+          {
+            'fieldCode': 'positions',
+            'rowIndex': 1,
+            'rowKey': 'k',
+            'colCode': c['colCode'],
+            'number': cells[c['colCode']],
+          }
+      ],
+    ).single;
 
 FillField _tableField(List<FillColumn> columns, List<FillRowData> rows,
         {bool allowManual = false}) =>
@@ -432,6 +473,137 @@ void main() {
   });
 
   // ===== сборка строк: ключ, а не индекс =====
+
+  // ===== расхождение: то же правило, что mismatch в ColumnCalc.lsf =====
+
+  group('расхождение', () {
+    /// Колонка «Снято» из ответа сервера и строка с остатком [stock] и фактом [fact].
+    bool bad(Map<String, Object?> column, {double? stock, double? fact}) {
+      final f = _parsed([
+        {'colCode': 'stock', 'type': 'number', 'colIndex': 1},
+        {'colCode': 'fact', 'type': 'number', 'colIndex': 2, ...column},
+      ], {
+        'stock': stock,
+        'fact': fact
+      });
+      return f.rows.single.cellMismatch(f.columns.last, f.columns);
+    }
+
+    test('норма с одной границей: вторая не проверяется, граница — в норме', () {
+      const from0 = {'minNorm': 0};
+      expect(bad(from0, fact: -0.5), isTrue);
+      expect(bad(from0, fact: 0), isFalse);
+      expect(bad(from0, fact: 1000), isFalse);
+      const to10 = {'maxNorm': 10};
+      expect(bad(to10, fact: 10.5), isTrue);
+      expect(bad(to10, fact: 10), isFalse);
+      expect(bad(to10, fact: -1000), isFalse);
+    });
+
+    test('норма с двумя границами; пустая ячейка — не нарушение', () {
+      const norm = {'minNorm': 2, 'maxNorm': 6};
+      expect(bad(norm, fact: 1.9), isTrue);
+      expect(bad(norm, fact: 2), isFalse);
+      expect(bad(norm, fact: 6), isFalse);
+      expect(bad(norm, fact: 6.1), isTrue);
+      expect(bad(norm), isFalse);
+    });
+
+    test('режимы: равно — любое отличие, не больше — выше образца, не меньше — '
+        'ниже', () {
+      // режим → расхождение при факте 8, 10 и 12 против остатка 10
+      const expected = {
+        'eq': [true, false, true],
+        'le': [false, false, true],
+        'ge': [true, false, false],
+      };
+      for (final MapEntry(key: mode, value: want) in expected.entries) {
+        final column = {'compareTo': 'stock', 'compareMode': mode};
+        expect([for (final v in [8.0, 10.0, 12.0]) bad(column, stock: 10, fact: v)],
+            want,
+            reason: mode);
+      }
+    });
+
+    test('пустой образец и пустая ячейка — не расхождение ни в одном режиме', () {
+      for (final mode in ['eq', 'le', 'ge']) {
+        final column = {'compareTo': 'stock', 'compareMode': mode};
+        expect(bad(column, fact: 5), isFalse, reason: '$mode, нет образца');
+        expect(bad(column, stock: 5), isFalse, reason: '$mode, нет значения');
+      }
+    });
+
+    test('норма проверяется и там, где сравнение прошло', () {
+      const column = {
+        'minNorm': 0,
+        'compareTo': 'stock',
+        'compareMode': 'le',
+      };
+      expect(bad(column, stock: 10, fact: -1), isTrue);
+      expect(bad(column, fact: -1), isTrue, reason: 'образца нет, норма есть');
+    });
+
+    test('образец — расчётная колонка: сравнивается её расчёт', () {
+      final f = _parsed([
+        {'colCode': 'qty', 'type': 'number', 'colIndex': 1},
+        {
+          'colCode': 'sum',
+          'type': 'number',
+          'colIndex': 2,
+          'calcKind': 'product',
+          'operandA': 'qty',
+          'constB': 3,
+        },
+        {
+          'colCode': 'fact',
+          'type': 'number',
+          'colIndex': 3,
+          'compareTo': 'sum',
+          'compareMode': 'le',
+        },
+      ], {
+        'qty': 1.1,
+        'fact': 3.3
+      });
+      final row = f.rows.single;
+      // 1,1 × 3 в двоичной арифметике — 3,3000000000000003
+      expect(row.cellMismatch(f.columns.last, f.columns), isFalse);
+      row.numbers['fact'] = 3.4;
+      expect(row.cellMismatch(f.columns.last, f.columns), isTrue);
+    });
+
+    test('старый сервер: без ключей — сравнение на равенство, минус разрешён', () {
+      const column = {'compareTo': 'stock'};
+      expect(bad(column, stock: 10, fact: 8), isTrue);
+      expect(bad(column, stock: 10, fact: 12), isTrue);
+      expect(bad(column, stock: 10, fact: 10), isFalse);
+      final col = FillColumn.fromJson(const {'colCode': 'fact', 'type': 'number'});
+      expect(col.compareMode, CompareMode.eq);
+      expect(col.nonNegative, isFalse);
+    });
+
+    test('«да/нет» под норму не попадает: единица в модели — не число', () {
+      final f = _parsed([
+        {'colCode': 'tag', 'type': 'boolean', 'colIndex': 1, 'minNorm': 5},
+      ], {
+        'tag': 1
+      });
+      expect(f.mismatchedRows, 0);
+    });
+
+    test('строка считается один раз; на обязательные фото и примечание '
+        'расхождение таблицы не влияет', () {
+      final f = _parsed([
+        {'colCode': 'a', 'type': 'number', 'colIndex': 1, 'minNorm': 0},
+        {'colCode': 'b', 'type': 'number', 'colIndex': 2, 'minNorm': 0},
+      ], {
+        'a': -1,
+        'b': -1
+      });
+      expect(f.mismatchedRows, 1);
+      expect(f.nonconformity, isFalse);
+    });
+  });
 
   test('строки разбираются по ключу: одинаковый индекс не склеивает их', () {
     final fields = assembleFillFields(
@@ -992,6 +1164,103 @@ void main() {
   });
 
   // ===== ячейки: текст и дата =====
+
+  // ===== «Не меньше 0» и сравнение: сервер и офлайн =====
+
+  group('ограничения ячейки', () {
+    const taken = {
+      'fieldCode': 'positions',
+      'colCode': 'taken',
+      'name': 'Снято',
+      'type': 'number',
+      'minNorm': 0,
+      'compareTo': 'plan',
+      'compareMode': 'le',
+      'nonNegative': true,
+      'colIndex': 2,
+    };
+
+    test('отказ по ячейке: его слова — у ячейки и в «Не отправлено»; исправленное '
+        'уезжает, отметка снимается', () async {
+      server.columns = [_Server._columns.first, taken];
+      server.seedRow('host-1', 'ITM-1', 'Молоко 3,2 %',
+          cells: {'plan': 10, 'taken': 3});
+      final db = await openDb();
+      final c = controller(db);
+      await c.load();
+
+      // минус из очереди прежней версии приложения: экран его теперь не вводит
+      await db.fill.enqueueCell('ST1', 'positions', 'host-1', 'taken',
+          number: -5, createdAtIso: DateTime.now().toIso8601String());
+      await c.load();
+      FillRowData row() => f0(c).rows.single;
+      expect(row().numbers['taken'], -5, reason: 'значение на месте — исправить');
+      expect(row().refused, {'taken': _Server.negativeRefusal});
+      expect((server.rows['host-1']!['cells'] as Map)['taken'], 3);
+      final op = (await loadUnsentOps(db)).single;
+      expect(op.refused, isTrue);
+      expect(op.error, 'Отклонено сервером: ${_Server.negativeRefusal}');
+
+      await c.setCellNumber(f0(c), row(), f0(c).columns.last, 5);
+      expect(row().refused, isEmpty);
+      await c.syncAll();
+      expect(row().refused, isEmpty);
+      expect((server.rows['host-1']!['cells'] as Map)['taken'], 5);
+      expect(await loadUnsentOps(db), isEmpty);
+    });
+
+    test('связь вернулась при открытом бланке: очередь дожал другой контроллер, а '
+        'бланк показывает отказ и то, что он снова на связи', () async {
+      server.date = '2026-12-29T09:28:00';
+      server.columns = [_Server._columns.first, taken];
+      server.seedRow('host-1', 'ITM-1', 'Молоко 3,2 %', cells: {'plan': 10});
+      server.seedRow('host-2', 'ITM-2', 'Хлеб', cells: {'plan': 10});
+      final db = await openDb();
+      await controller(db).load();
+
+      server.offline = true;
+      final c = controller(db);
+      await c.load();
+      await db.fill.enqueueCell('ST1', 'positions', 'host-1', 'taken',
+          number: -5, createdAtIso: DateTime.now().toIso8601String());
+      await c.setCellNumber(f0(c), f0(c).rows[1], f0(c).columns.last, 12);
+      await c.syncAll();
+      expect(c.online, isFalse);
+      expect(c.pendingCount, 2);
+
+      // при возврате сети очередь отправляет SyncCoordinator — своим контроллером
+      server.offline = false;
+      await controller(db).syncAll();
+      await c.reconnect();
+      expect(c.online, isTrue);
+      expect(c.pendingCount, 1, reason: 'осталась отвергнутая ячейка');
+      expect(f0(c).rows[0].refused, {'taken': _Server.negativeRefusal});
+      expect(f0(c).rows[1].refused, isEmpty);
+    });
+
+    test('без связи расхождение считается по бланку из кэша', () async {
+      server.columns = [_Server._columns.first, taken];
+      server.seedRow('host-1', 'ITM-1', 'Молоко 3,2 %', cells: {'plan': 10});
+      server.seedRow('host-2', 'ITM-2', 'Хлеб', cells: {'plan': 10});
+      final db = await openDb();
+      await controller(db).load();
+
+      server.offline = true;
+      final c = controller(db);
+      await c.load();
+      final f = f0(c);
+      expect(f.columns.last.nonNegative, isTrue);
+      expect(f.mismatchedRows, 0);
+      await c.setCellNumber(f, f.rows[0], f.columns.last, 12);
+      await c.setCellNumber(f, f.rows[1], f.columns.last, 9);
+      expect(f.mismatchedRows, 1);
+      expect(c.online, isFalse);
+
+      final again = controller(db);
+      await again.load();
+      expect(f0(again).mismatchedRows, 1, reason: 'и после переоткрытия');
+    });
+  });
 
   group('текстовые ячейки и ячейки-даты', () {
     test('правятся текст, код и дата; вариант и расчёт — по-прежнему подписью', () {

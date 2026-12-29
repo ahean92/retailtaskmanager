@@ -101,6 +101,12 @@ String trimNum(double v) => v.abs() < 1e15 && v == v.roundToDouble()
     ? v.toInt().toString()
     : v.toString();
 
+/// Норма словами: «от 2 до 6», «от 0», «до 10»; без границ — пустая строка.
+String normText(double? min, double? max) => [
+      if (min != null) 'от ${trimNum(min)}',
+      if (max != null) 'до ${trimNum(max)}',
+    ].join(' ');
+
 /// Запас докрутки к курсору у поля ввода бланка. Пока идёт набор, страница идёт
 /// под кнопкой «Готово» над клавиатурой (FillScreen), и Scaffold отдаёт высоту
 /// кнопки телу нижним отступом MediaQuery. Без него докрутка останавливает поле у

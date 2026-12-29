@@ -91,10 +91,7 @@ class _NumberInputState extends State<_NumberInput> {
             suffixText: f.unit,
             hintText: f.minNorm == null && f.maxNorm == null
                 ? null
-                : 'норма: ${[
-                    if (f.minNorm != null) 'от ${trimNum(f.minNorm!)}',
-                    if (f.maxNorm != null) 'до ${trimNum(f.maxNorm!)}',
-                  ].join(' ')}',
+                : 'норма: ${normText(f.minNorm, f.maxNorm)}',
           ),
         ),
         actions: [
@@ -126,10 +123,7 @@ class _NumberInputState extends State<_NumberInput> {
   @override
   Widget build(BuildContext context) {
     final f = widget.field;
-    final norm = [
-      if (f.minNorm != null) 'от ${trimNum(f.minNorm!)}',
-      if (f.maxNorm != null) 'до ${trimNum(f.maxNorm!)}',
-    ].join(' ');
+    final norm = normText(f.minNorm, f.maxNorm);
     final value = f.number;
 
     double step(double from) => from == from.roundToDouble() ? 1.0 : 0.5;

@@ -22,6 +22,17 @@ class TableFieldEditor extends FillFieldEditor {
       _TableInput(field: f, actions: actions);
 }
 
+/// Запрет минуса в колонке «Не меньше 0». Правка с минусом отбрасывается целиком, а не
+/// чистится от знака: из вставленного «-5» вышло бы «5» — число, которого человек не
+/// вводил. Укорачивать уже стоящее отрицательное можно — иначе его было бы не стереть.
+final _noMinus = TextInputFormatter.withFunction((old, next) {
+  final minus = RegExp('[-−–]');
+  if (!next.text.contains(minus)) return next;
+  final erasing =
+      old.text.contains(minus) && next.text.length < old.text.length;
+  return erasing ? next : old;
+});
+
 class _TableInput extends StatefulWidget {
   final FillField field;
   final FieldActions actions;
@@ -171,7 +182,9 @@ class _TableInputState extends State<_TableInput> {
     }
     final n = _cellNumber(text);
     final before = _before.remove(key);
-    if (n == null && text.trim().isNotEmpty) {
+    // минус набрать нельзя, но он мог остаться от укороченного старого «-55»
+    final negative = col.nonNegative && n != null && n < 0;
+    if (negative || (n == null && text.trim().isNotEmpty)) {
       // Неразборчивое не стирает записанное: раньше в очередь молча уезжала
       // очистка. Ячейка и расчёт возвращаются к числу до правки, человек узнаёт
       // почему.
@@ -179,33 +192,15 @@ class _TableInputState extends State<_TableInput> {
       _cellCtl(row, col).text = _cellText(row, col);
       if (!_closing) {
         setState(() {});
-        ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(const SnackBar(content: Text('Это не число')));
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+            content: Text(negative
+                ? 'Значение не может быть меньше 0'
+                : 'Это не число')));
       }
       return;
     }
     widget.actions.onCell!(row, col, n);
   }
-
-  // a numeric cell whose column compares against another differs from it
-  //
-  // Обе стороны — через cellValue, как mismatch на сервере: расчётная колонка-образец
-  // раньше читалась сырым числом (пусто), а расчёт 1,1 × 3 без округления не совпадал
-  // с 3,3 и давал ложное расхождение.
-  bool _cellMismatch(FillField f, FillRowData row, FillColumn col) {
-    final other = col.compareTo;
-    if (other == null) return false;
-    FillColumn? oc;
-    for (final c in f.columns) {
-      if (c.code == other) oc = c;
-    }
-    final a = row.cellValue(col);
-    final b = oc == null ? row.numbers[other] : row.cellValue(oc);
-    return a != null && b != null && a != b;
-  }
-
-  bool _rowMismatch(FillField f, FillRowData row) =>
-      f.columns.any((c) => _cellMismatch(f, row, c));
 
   /// У строк этой таблицы есть предмет — тогда он и есть заголовок строки, а колонки
   /// остаются замерами. Проверяется по данным, а не по настройке поля: старые шаблоны
@@ -225,6 +220,13 @@ class _TableInputState extends State<_TableInput> {
     final name = c.name ?? c.code;
     final head = (c.unit == null || c.unit!.isEmpty) ? name : '$name, ${c.unit}';
     return c.requiredInput ? '$head *' : head;
+  }
+
+  /// Норма числовой колонки с единицей — «норма: от 0 шт»; пусто — нормы нет.
+  String _normOf(FillColumn c) {
+    final norm = c.isNumber ? normText(c.minNorm, c.maxNorm) : '';
+    if (norm.isEmpty) return '';
+    return 'норма: $norm${(c.unit ?? '').isEmpty ? '' : ' ${c.unit}'}';
   }
 
   /// Текст ячейки для показа: вариант — подписью, «да/нет» — словом, дата — коротко,
@@ -254,7 +256,7 @@ class _TableInputState extends State<_TableInput> {
       return Text('Нет колонок',
           style: TextStyle(fontSize: 12, color: Wms.muted));
     }
-    final mismatchCount = f.rows.where((r) => _rowMismatch(f, r)).length;
+    final mismatchCount = f.mismatchedRows;
     final subjects = _hasSubjects(f);
     final totals = [
       for (final c in f.columns)
@@ -269,6 +271,7 @@ class _TableInputState extends State<_TableInput> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               for (final col in f.columns)
                 Expanded(
@@ -276,13 +279,23 @@ class _TableInputState extends State<_TableInput> {
                   // единица измерения живёт в ШАПКЕ, а не в ячейке: внутри узкой
                   // колонки суффикс встаёт в две строки и выдавливает набранное
                   // число — человек не видит, что он ввёл (снимок стенда #36943)
-                  child: Text(_headerOf(col),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: Wms.muted,
-                          fontWeight: FontWeight.w600)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_headerOf(col),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11,
+                              color: Wms.muted,
+                              fontWeight: FontWeight.w600)),
+                      if (_normOf(col) case final norm when norm.isNotEmpty)
+                        Text(norm,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 10, color: Wms.muted)),
+                    ],
+                  ),
                 ),
               const SizedBox(width: _gutter),
             ],
@@ -326,7 +339,7 @@ class _TableInputState extends State<_TableInput> {
   /// человек, который о нём не знает, обязан найти способ убрать ошибочную позицию.
   Widget _row(
       BuildContext context, FillField f, FillRowData row, bool subjects) {
-    final bad = _rowMismatch(f, row);
+    final bad = row.mismatch(f.columns);
     final body = Container(
       margin: const EdgeInsets.symmetric(vertical: 2),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
@@ -361,6 +374,15 @@ class _TableInputState extends State<_TableInput> {
               ),
             ],
           ),
+          // Значение, которое сервер не принял, стоит в ячейке до исправления: плашка
+          // «Не принято» над бланком не говорит, какая из строк виновата.
+          for (final col in f.columns)
+            if (row.refused[col.code] case final why?)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text('${col.name ?? col.code}: не принято — $why',
+                    style: TextStyle(fontSize: 12, color: Wms.danger)),
+              ),
         ],
       ),
     );
@@ -567,7 +589,7 @@ class _TableInputState extends State<_TableInput> {
     // обязаны появиться, пока человек стоит у полки, а не после синхронизации
     if (widget.actions.readOnly || !col.editable) {
       final txt = _cellLabel(f, row, col);
-      final bad = _cellMismatch(f, row, col);
+      final bad = row.cellMismatch(col, f.columns);
       return Padding(
         padding: const EdgeInsets.only(right: 8),
         child: Text(txt,
@@ -581,21 +603,26 @@ class _TableInputState extends State<_TableInput> {
     if (col.isChoice) return _choiceCell(context, f, row, col);
     if (col.isBool) return _boolCell(context, row, col);
     if (col.isText) return _textCell(context, row, col);
-    // editable numeric cell — highlighted when it mismatches its compare column
-    final bad = _cellMismatch(f, row, col);
+    // editable numeric cell — highlighted when the server refused it or it mismatches
+    // the column's norm or its compare column
+    final mark = row.refused.containsKey(col.code)
+        ? Wms.danger
+        : (row.cellMismatch(col, f.columns) ? Wms.warn : null);
     return Padding(
       padding: const EdgeInsets.only(right: 6),
       child: TextField(
         controller: _cellCtl(row, col),
         focusNode: _cellFocus(row, col),
-        // со знаком: расхождение, возврат и списание бывают отрицательными
-        keyboardType:
-            const TextInputType.numberWithOptions(decimal: true, signed: true),
+        // со знаком: расхождение, возврат и списание бывают отрицательными — кроме
+        // колонок «Не меньше 0»
+        keyboardType: TextInputType.numberWithOptions(
+            decimal: true, signed: !col.nonNegative),
+        inputFormatters: [if (col.nonNegative) _noMinus],
         scrollPadding: fillScrollPadding(context),
         textAlign: TextAlign.center,
-        style: bad
-            ? TextStyle(color: Wms.warn, fontWeight: FontWeight.w600)
-            : null,
+        style: mark == null
+            ? null
+            : TextStyle(color: mark, fontWeight: FontWeight.w600),
         decoration: InputDecoration(
           isDense: true,
           // ни суффикса, ни просторных отступов: единица ушла в шапку, а ячейка
@@ -603,10 +630,10 @@ class _TableInputState extends State<_TableInput> {
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
           border: const OutlineInputBorder(),
-          enabledBorder: bad
-              ? OutlineInputBorder(
-                  borderSide: BorderSide(color: Wms.warn, width: 1.5))
-              : null,
+          enabledBorder: mark == null
+              ? null
+              : OutlineInputBorder(
+                  borderSide: BorderSide(color: mark, width: 1.5)),
         ),
         // Расчёт следует за вводом, а не за подтверждением: расхождение и стоимость
         // пересчитываются на каждую цифру, поэтому setState — иначе человек увидел бы

@@ -377,6 +377,11 @@ class FillField {
         _ => false,
       };
 
+  /// Строки таблицы с расхождением — счётчик под ней и отбор «Несоответствия». Не часть
+  /// [nonconformity]: от того зависят обязательные фото и примечание, а расхождение в
+  /// таблице их не требует.
+  int get mismatchedRows => rows.where((r) => r.mismatch(columns)).length;
+
   /// A table is answered once any editable (non-readonly) cell has a value.
   bool get tableAnswered {
     final editable = {

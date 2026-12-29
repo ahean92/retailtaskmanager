@@ -74,6 +74,29 @@ class _Server {
     },
   ];
 
+  /// Таблица раздела «Склад»: «Снято» не больше остатка.
+  static const columns = [
+    {
+      'fieldCode': 'tb',
+      'colCode': 'stock',
+      'name': 'Остаток',
+      'type': 'number',
+      'readonly': true,
+      'colIndex': 1,
+    },
+    {
+      'fieldCode': 'tb',
+      'colCode': 'taken',
+      'name': 'Снято',
+      'type': 'number',
+      'compareTo': 'stock',
+      'compareMode': 'le',
+      'colIndex': 2,
+    },
+  ];
+
+  List<Map<String, Object?>> rows = const [];
+
   late final Session session;
   late final ApiClient api;
 
@@ -118,7 +141,14 @@ class _Server {
           case 'apiExecutionInfo':
             return okJson(jsonEncode([info]));
           case 'apiExecutionBundle':
-            return okJson(bundleJson(info: info, fields: fields));
+            return okJson(
+              bundleJson(
+                info: info,
+                fields: fields,
+                columns: columns,
+                rows: rows,
+              ),
+            );
           case 'apiSetField':
             final b = jsonDecode(request.body) as Map<String, dynamic>;
             final t = b['text'] as String?;
@@ -301,6 +331,42 @@ void main() {
       expect(find.text('В разделе всё заполнено'), findsOneWidget);
 
       await closeForm(tester);
+    });
+  });
+
+  testWidgets('таблица попадает в «Несоответствия», только когда в ней есть '
+      'расхождение', (tester) async {
+    server.fields.add({
+      'sectionIndex': 1,
+      'section': 'Зал',
+      'fieldIndex': 4,
+      'code': 'tb',
+      'name': 'Снятие товара',
+      'type': 'table',
+    });
+    List<Map<String, Object?>> cells(double taken) => [
+      for (final (col, v) in [('stock', 10.0), ('taken', taken)])
+        {
+          'fieldCode': 'tb',
+          'rowIndex': 1,
+          'rowKey': 'k1',
+          'colCode': col,
+          'number': v,
+        },
+    ];
+    await tester.runAsync(() async {
+      for (final (taken, listed) in [(12.0, true), (9.0, false)]) {
+        server.rows = cells(taken);
+        final app = await openForm();
+        await pumpForm(tester, app);
+        await openSettled(tester);
+        await until(() => text(taken.toInt().toString()), tester);
+
+        await pick(tester, 'Несоответствия');
+        expect(shown('Снятие товара'), listed, reason: 'снято $taken из 10');
+        expect(shown('Температура витрины'), isTrue);
+        await closeForm(tester);
+      }
     });
   });
 

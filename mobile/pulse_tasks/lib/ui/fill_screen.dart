@@ -538,7 +538,7 @@ class _FillScreenState extends State<FillScreen> {
 
   bool _matches(FillField f) => switch (_focus) {
     _FillFocus.all => true,
-    _FillFocus.nonconformity => f.nonconformity,
+    _FillFocus.nonconformity => f.nonconformity || f.mismatchedRows > 0,
     _FillFocus.missing => !f.answered || f.tableIncomplete,
   };
 

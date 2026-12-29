@@ -106,7 +106,7 @@ tableIncomplete (Filling e, Field f) += TRUE IF (GROUP SUM 1 IF filling(FillRow 
 
 // Расхождение ячейки: значение вне нормы колонки или не прошло сравнение с колонкой
 // «Сравнивать с» в её режиме (Column.compareMode, пусто — «равно»). Пустая ячейка и пустой
-// образец расхождения не дают. Телефон считает то же (table_field.dart, _cellMismatch).
+// образец расхождения не дают. Телефон считает то же (table.dart, cellMismatch).
 compareValue (FillRow r, Column c) = cellValue(r, siblingColumn(c, compareTo(c)));
 // Знак разности — формулой, а не сравнениями > и <: в cellValue сидят все виды расчёта, и на
 // 6.2 прямые сравнения двух cellValue разбирались при первом запросе ~10 с против ~2 с.

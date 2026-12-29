@@ -83,6 +83,34 @@ class FillController extends ChangeNotifier
   @override
   String get syncKey => '${UnsentKind.fill}:$taskId';
 
+  /// Отказы сервера по ячейкам таблиц: строка очереди (поле, строка, колонка, время
+  /// записи) → его слова. Время — в ключе: новое значение той же ячейки, набранное, пока
+  /// ехало старое, отвергнутым не считается.
+  final Map<(String, String, String, String), String> _cellRefusals = {};
+
+  static (String, String, String, String) _cellRef(Map<String, Object?> e) => (
+        e['fieldCode'] as String,
+        e['rowKey'] as String,
+        e['colCode'] as String,
+        e['createdAt'] as String,
+      );
+
+  /// Отметить в строках таблиц ячейки, которые сервер не принял ([FillRowData.refused]).
+  /// По очереди, а не по самому отказу: загрузка бланка заменяет объекты строк.
+  Future<void> _markRefusedCells() async {
+    final cells = await db.fill.getCellOutbox(taskId);
+    for (final f in fields) {
+      for (final r in f.rows) {
+        r.refused.clear();
+        for (final e in cells) {
+          if (e['fieldCode'] != f.code || e['rowKey'] != r.rowKey) continue;
+          final why = _cellRefusals[_cellRef(e)];
+          if (why != null) r.refused[e['colCode'] as String] = why;
+        }
+      }
+    }
+  }
+
   int get sectionCount => fields.sectionCount;
   List<FillField> fieldsOfSection(int page) => fields.ofSection(page);
   String sectionTitle(int page) => fields.sectionTitle(page);
@@ -298,9 +326,14 @@ class FillController extends ChangeNotifier
   /// Перечитывается бланк, которому без неё чего-то не хватало: ещё не начатый
   /// (заготовка из кэша — старт, строки учётной системы, ответы из очереди) или с
   /// полями, ограниченными без связи, — они оживают без переоткрытия экрана.
+  /// Остальным хватает прохода по очереди: её в этот же момент отправляет и
+  /// [SyncCoordinator], но своим контроллером, и отказ по ячейке, счётчик и плашка
+  /// «Офлайн» здесь остались бы прежними.
   Future<void> reconnect() async {
     if (online || loading || disposed) return;
-    if (!started || fields.any((f) => offlineLimit(f) != null)) await load();
+    if (!started || fields.any((f) => offlineLimit(f) != null)) return load();
+    online = true;
+    await syncAll();
   }
 
   /// Возвращает, доказывает ли кэш, что заполнение на сервере уже заведено:
@@ -361,6 +394,7 @@ class FillController extends ChangeNotifier
       rowOutbox: await db.fill.getRowOutbox(taskId),
       cellOutbox: await db.fill.getCellOutbox(taskId),
     );
+    await _markRefusedCells();
     await _shots.rebuild();
     final pendingRes = await db.fill.getResolutionOutbox(taskId);
     if (pendingRes != null) resolution = pendingRes;
@@ -578,6 +612,7 @@ class FillController extends ChangeNotifier
   Future<void> setCellNumber(
       FillField f, FillRowData row, FillColumn col, double? v) {
     row.numbers[col.code] = v;
+    row.refused.remove(col.code);
     return _write(() async {
       await _queueStart();
       await db.fill.enqueueCell(taskId, f.code, row.rowKey, col.code,
@@ -594,6 +629,7 @@ class FillController extends ChangeNotifier
       FillField f, FillRowData row, FillColumn col, String? v) {
     final value = (v == null || v.isEmpty) ? null : v;
     row.texts[col.code] = value;
+    row.refused.remove(col.code);
     return _write(() async {
       await _queueStart();
       await db.fill.enqueueCell(taskId, f.code, row.rowKey, col.code,
@@ -732,6 +768,7 @@ class FillController extends ChangeNotifier
   @override
   Future<void> afterSync(bool refresh) async {
     await _refreshPending();
+    await _markRefusedCells();
     if (pendingCount == 0) lastSyncError = null;
     // The queue is through, so the server has now seen these answers and has
     // rescored the filling: ask it for the new figure instead of waiting for
@@ -832,7 +869,7 @@ class FillController extends ChangeNotifier
           date: asDate ? text : null);
       await db.fill.dequeueCell(taskId, fc, key, col,
           createdAt: e['createdAt'] as String);
-    })) {
+    }, onRefused: (e, ex) => _cellRefusals[_cellRef(e)] = ex.message)) {
       return;
     }
 
